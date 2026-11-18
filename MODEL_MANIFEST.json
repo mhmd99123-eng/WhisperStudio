@@ -42,6 +42,34 @@
       "filename": "ggml-tiny-q5_1.bin",
       "bytes": 32152673,
       "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+    },
+    {
+      "filename": "ggml-medium-q5_0.bin",
+      "bytes": 539212467,
+      "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"
+    },
+    {
+      "filename": "ggml-large-v3-turbo-q8_0.bin",
+      "bytes": 874188075,
+      "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1"
     }
-  ]
+  ],
+  "community": {
+    "source": "https://huggingface.co/linkstar612/polyvox-whisper-ggml",
+    "note": "Community q8_0 conversions; no pinned SHA-256. The app validates the GGML header only.",
+    "models": [
+      {
+        "filename": "ggml-coriollon-ru-turbo-q8_0.bin",
+        "language": "ru",
+        "upstream": "coriollon/whisper-large-v3-turbo-russian",
+        "license": "Apache-2.0"
+      },
+      {
+        "filename": "ggml-oddadmix-ar-turbo-q8_0.bin",
+        "language": "ar",
+        "upstream": "oddadmix/whisper-large-v3-turbo-arabic-dialectal",
+        "license": "Apache-2.0"
+      }
+    ]
+  }
 }

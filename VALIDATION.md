@@ -33,17 +33,17 @@ Validation date: 2026-11-18.
 - Player/editor gestures, SAF model/media import, cancellation during downloads,
   persistence after process death, and actual MediaStore Downloads exports need
   on-device checks. Host tests do not substitute for these checks.
-- Energy VAD is not a trained speech detector. It can reject very quiet speech or
-  keep background music. Its conservative gate skips entire silent source windows.
+- Silero can miss whispered speech at low sensitivity; use high sensitivity or turn
+  detection off for such recordings. The RMS fallback is used only if Silero fails to load.
 - Accurate source offsets prevent silence-removal drift; they cannot guarantee
   frame-accurate speech timing. Whisper timestamps remain model estimates.
 - Fatal driver crashes, native assertions and OS low-memory termination cannot be
   recovered as ordinary Java exceptions. Android 15's six-hour background data-sync
   limit still applies.
-- GitHub repository creation/push and a hosted Actions run were not completed:
-  the connected GitHub tools do not expose repository creation and browser passkey
-  authentication failed with partial passkey support. Local workflow validation is
-  not evidence of a successful hosted GitHub Actions run.
+- Version 2.0 speed and timing changes (whole-file Silero map, packed windows, flash
+  attention, thread choice, cue trimming) are unit-tested on the host for window packing
+  and trimming only; real speed and accuracy on the S23 Ultra still need measurement.
+- Community language-tuned models have no pinned SHA-256 and were not downloaded in CI.
 
 ## Device acceptance checklist before production release
 

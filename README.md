@@ -13,19 +13,23 @@ account, or audio upload. Internet is used only when downloading a model.
   starting points on phones. Model file size is not peak inference memory usage.
 - Android-supported local media codec/container. DRM-protected media is unsupported.
 
-## Version 1.2
+## Version 2.0
 
-The model catalog includes quantized multilingual Tiny, Base, and Small.
-For Arabic, start with Base for speed, or Small as a balanced option.
-Turbo remains available for recordings that need a larger model.
-Fast mode uses the bundled Silero model to find speech on the original timeline.
-It retains short pauses and processes separated groups without altering their timestamps.
-Quality mode retains the full context of each window containing audio. Turn off
-speech detection when very soft utterances must be preserved. CPU is the default
-for new installations, with an optional Vulkan backend.
-In fast mode, Auto can reuse the detected language after a window produces cues.
-Select an explicit language for predictable single-language transcription, or
-enable high accuracy for independent language detection on each window.
+- **Interface**: Arabic, right-to-left, four tabs: Transcribe (file, start, cues and editor),
+  Watch (player with live subtitles and a following cue list), Models, Settings.
+- **Models**: multilingual Tiny/Base/Small/Medium and Large v3 Turbo (Q5 and Q8, pinned SHA-256);
+  language-tuned community Turbo models for Russian and dialectal Arabic (no pinned hash: GGML
+  header validated, source shown); English-only models. Tuned models set their language.
+- **Languages**: 34 Whisper languages in the picker plus Auto.
+- **Decoding**: bulk PCM reads, block polyphase resampling (16 kHz passes through untouched),
+  positional file writes and a non-blocking codec input loop. Decoders that support it downmix to
+  stereo before output.
+- **Transcription**: Silero maps speech over the whole file first, then windows (≤ 28 s) are packed
+  on real pauses so words are not cut and silence is skipped. CPU flash attention; thread count
+  defaults to performance cores (5 on Snapdragon 8 Gen 2). Utterances under one second are padded
+  instead of being dropped. Accuracy mode adds temperature fallback to beam search.
+- **Timing**: optional 42-character word-split cues, and each cue is trimmed to the speech it
+  covers (never past detected speech).
 
 ## Use
 
@@ -55,12 +59,12 @@ sample timeline. Stereo is downmixed and resampled to 16 kHz mono float PCM on d
 timestamp discontinuities create silence at their original position. This avoids
 holding an hour-long recording in the Java heap.
 
-Inference receives **contiguous, non-overlapping source windows**, normally 30 seconds.
-A quiet boundary is preferred in the last five seconds. A 20 ms RMS gate skips
-silent windows before speech detection. Fast mode uses Silero to skip long gaps
-between speech groups and leaves 500 ms of padding. Each group is processed independently
-with its original offset. Whisper-sensitive and boost settings retain the energy-selected
-window when Silero reports no speech. Whisper boost applies bounded gain after speech selection.
+Inference receives **contiguous, non-overlapping source windows** of at most 28 seconds.
+With speech detection on, Silero runs over the whole file in 120 s blocks and produces a padded
+speech map (for windows) and a tight one (for cue trimming). Windows start 300 ms (fast) or 600 ms
+(accurate) before speech, keep pauses up to 3 s, and a long utterance is cut at the quietest 20 ms
+frame of its last six seconds. Without Silero, an RMS gate trims fixed windows. With detection off,
+fixed windows are cut at a quiet point. Whisper boost applies bounded gain after window selection.
 
 The JNI bridge carries each window's exact `startSample` origin. Whisper timestamps
 (10 ms ticks) are converted back with `(startSample + tick * 160) * 1000 / 16000`.
