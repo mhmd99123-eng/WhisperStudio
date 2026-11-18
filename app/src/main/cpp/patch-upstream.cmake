@@ -1,4 +1,4 @@
-# Two build-system-only fixes for pinned whisper.cpp v1.7.6 Android cross-builds.
+# Build-system-only fixes for pinned whisper.cpp v1.7.6 Android cross-builds.
 # No inference code changes. Replacements are idempotent across CMake reconfiguration.
 set(vulkan_file "${whisper_SOURCE_DIR}/ggml/src/ggml-vulkan/CMakeLists.txt")
 file(READ "${vulkan_file}" vulkan_cmake)
@@ -8,3 +8,11 @@ set(cpu_file "${whisper_SOURCE_DIR}/ggml/src/ggml-cpu/CMakeLists.txt")
 file(READ "${cpu_file}" cpu_cmake)
 string(REPLACE "COMMAND \${CMAKE_C_COMPILER} \${ARCH_FLAGS} -dM -E -" "COMMAND \${CMAKE_C_COMPILER} --target=\${CMAKE_C_COMPILER_TARGET} \${ARCH_FLAGS} -dM -E -" cpu_cmake "${cpu_cmake}")
 file(WRITE "${cpu_file}" "${cpu_cmake}")
+
+# Upstream starts up to 16 compiler subprocesses. Serialize them on modest
+# runners to avoid fork failures and partial shader tables.
+set(shader_generator "${whisper_SOURCE_DIR}/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp")
+file(READ "${shader_generator}" shader_source)
+string(REPLACE "uint32_t N = 16;" "uint32_t N = 1;" shader_source "${shader_source}")
+string(REPLACE "std::async(string_to_spv_func," "std::async(std::launch::async, string_to_spv_func," shader_source "${shader_source}")
+file(WRITE "${shader_generator}" "${shader_source}")
