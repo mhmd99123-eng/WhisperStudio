@@ -1,5 +1,6 @@
 #include <jni.h>
 #include "voice_activity.h"
+#include "cue_split.h"
 #include <whisper.h>
 #include <ggml-backend.h>
 #include <algorithm>
@@ -37,9 +38,23 @@ struct Bridge {
  JNIEnv *env; jobject callback; jmethodID segment; jmethodID progress;
  int64_t origin = 0, end = 0;
  const std::vector<studio::SpeechWindow> *speech = nullptr; // tight speech ranges, absolute samples
+ int max_chars = 0;
 };
+void emitCue(Bridge &b, long long start, long long end, const std::string &text) {
+ if (end <= start || studio::trim(text).empty()) return;
+ // Whisper tends to open a cue early and close it late across pauses; trim the
+ // cue to the speech it actually covers (never past detected speech).
+ if (b.speech) studio::snap_to_speech(*b.speech, start, end, 16000 * 3 / 10);
+ // UTF-8 -> Java String: NewStringUTF is modified UTF-8 and corrupts emoji/non-BMP.
+ jbyteArray bytes=b.env->NewByteArray(static_cast<jsize>(text.size()));
+ b.env->SetByteArrayRegion(bytes,0,static_cast<jsize>(text.size()),reinterpret_cast<const jbyte *>(text.data()));
+ b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes);
+ b.env->DeleteLocalRef(bytes);
+ if (b.env->ExceptionCheck()) cancelled=true;
+}
 void emitSegments(whisper_context *ctx, int count, Bridge &b) {
  const int n = whisper_full_n_segments(ctx);
+ const whisper_token eot = whisper_token_eot(ctx);
  for (int i = n-count; i < n && !cancelled; ++i) {
   // Whisper timestamps are 10ms ticks relative to this contiguous window.
   // Add the source sample origin ONCE, never pass a source offset into a sliced buffer.
@@ -47,19 +62,19 @@ void emitSegments(whisper_context *ctx, int count, Bridge &b) {
   long long end = std::min<long long>(b.end, b.origin + whisper_full_get_segment_t1(ctx,i)*160);
   start = std::max<long long>(b.origin, start);
   if (end <= start) continue;
-  const char *txt=whisper_full_get_segment_text(ctx,i);
-  const size_t length=std::char_traits<char>::length(txt);
-  bool blank=true; for(size_t k=0;k<length;++k) if(!std::isspace(static_cast<unsigned char>(txt[k]))) { blank=false; break; }
-  if (blank) continue;
-  // Whisper tends to open a cue early and close it late across pauses; trim the
-  // cue to the speech it actually covers (never past detected speech).
-  if (b.speech) studio::snap_to_speech(*b.speech, start, end, 16000 * 3 / 10);
-  // UTF-8 -> Java String: NewStringUTF is modified UTF-8 and corrupts emoji/non-BMP.
-  jbyteArray bytes=b.env->NewByteArray(static_cast<jsize>(length));
-  b.env->SetByteArrayRegion(bytes,0,static_cast<jsize>(length),reinterpret_cast<const jbyte *>(txt));
-  b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes);
-  b.env->DeleteLocalRef(bytes);
-  if (b.env->ExceptionCheck()) { cancelled=true; return; }
+  const std::string text = whisper_full_get_segment_text(ctx,i);
+  if (b.max_chars <= 0 || studio::utf8_length(studio::trim(text)) <= b.max_chars) { emitCue(b, start, end, studio::trim(text)); continue; }
+  // Long sentence: split into subtitle-sized lines at word boundaries, timed by tokens.
+  std::vector<studio::Piece> pieces;
+  for (int k = 0, tokens = whisper_full_n_tokens(ctx, i); k < tokens; ++k) {
+   const auto data = whisper_full_get_token_data(ctx, i, k);
+   if (data.id >= eot) continue;
+   pieces.push_back({whisper_full_get_token_text(ctx, i, k), b.origin + data.t0 * 160, b.origin + data.t1 * 160});
+  }
+  for (const auto &line : studio::split_cue(pieces, start, end, b.max_chars)) {
+   if (cancelled) return;
+   emitCue(b, line.start, line.end, line.text);
+  }
  }
 }
 bool abortRun(void *) { return cancelled.load(); }
@@ -195,8 +210,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.greedy.best_of=accurate?5:1; params.beam_search.beam_size=accurate?5:1;
    params.language = selected_language;
    params.detect_language = false;
-   // Short subtitle lines: token timestamps split cues on word boundaries.
-   if (max_chars > 0) { params.token_timestamps=true; params.max_len=max_chars; params.split_on_word=true; }
+   // Token timestamps time the lines that split_cue cuts from long sentences.
+   // Whisper's own max_len counts bytes (Arabic letters are 2), so it is not used.
+   params.token_timestamps = max_chars > 0;
    if (!accurate && selected_language) {
     params.audio_ctx = studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
    }
@@ -208,6 +224,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
    b.origin=static_cast<int64_t>(start); b.end=static_cast<int64_t>(stop);
    b.speech = (snap && haveSpeechMap) ? &tight : nullptr;
+   b.max_chars = max_chars;
    int result=-1;
    try { result=whisper_full(ctx,params,input,sample_count); }
    catch(const std::exception &) { if(!cp.use_gpu) throw; }

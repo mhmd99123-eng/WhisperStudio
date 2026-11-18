@@ -29,4 +29,18 @@ class SrtTest {
   Sessions.delete(a.id);assertTrue(Sessions.state.value.cues.isEmpty())
  }
  @Test fun timestampRoundTrip() { listOf(0L,99L,100L,3599999L,3600000L,3600123L,86400000L).forEach { assertEquals(it,Srt.parse(Srt.time(it))) } }
+ @org.junit.Test fun longArabicCueIsSplitIntoBalancedTimedLines() {
+  val text="السلام عليكم ورحمة الله، اليوم نتكلم عن تاريخ ألعاب الفيديو وكيف بدأت أول لعبة في العالم قبل أكثر من خمسين سنة."
+  val parts=Srt.split(Cue(startMs=10_000,endMs=20_500,text=text),42)
+  org.junit.Assert.assertTrue(parts.size>=3)
+  org.junit.Assert.assertEquals(text,parts.joinToString(" ") { it.text })
+  org.junit.Assert.assertEquals(10_000L,parts.first().startMs); org.junit.Assert.assertEquals(20_500L,parts.last().endMs)
+  parts.forEach { org.junit.Assert.assertTrue(it.text.codePointCount(0,it.text.length)<=42) }
+  parts.zipWithNext { a,b -> org.junit.Assert.assertEquals(a.endMs,b.startMs); org.junit.Assert.assertTrue(b.startMs>a.startMs) }
+  org.junit.Assert.assertTrue(parts.none { !it.text.contains(' ') })
+ }
+ @org.junit.Test fun shortCueIsKept() {
+  val c=Cue(startMs=0,endMs=900,text="مرحبا بكم")
+  org.junit.Assert.assertEquals(listOf(c),Srt.split(c,42))
+ }
 }

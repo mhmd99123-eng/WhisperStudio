@@ -28,8 +28,11 @@ account, or audio upload. Internet is used only when downloading a model.
   on real pauses so words are not cut and silence is skipped. CPU flash attention; thread count
   defaults to performance cores (5 on Snapdragon 8 Gen 2). Utterances under one second are padded
   instead of being dropped. Accuracy mode adds temperature fallback to beam search.
-- **Timing**: optional 42-character word-split cues, and each cue is trimmed to the speech it
-  covers (never past detected speech).
+- **Timing**: long sentences are split into balanced lines of at most N letters (default 42,
+  counted in letters, not UTF-8 bytes), at word boundaries with punctuation preferred and no lone
+  trailing word; each line is timed from its first token. Each cue is then trimmed to the speech
+  it covers (never past detected speech). Existing transcripts can be split from the Transcribe tab.
+- **Help**: a short how-to on the empty Transcribe tab and behind «التعليمات» in the top bar.
 
 ## Use
 

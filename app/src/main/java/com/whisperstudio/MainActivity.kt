@@ -91,6 +91,7 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
 @Composable private fun Studio() {
  val s by Sessions.state.collectAsStateWithLifecycle()
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
+ var help by rememberSaveable { mutableStateOf(false) }
  Scaffold(
   modifier=Modifier.fillMaxSize(),
   topBar={
@@ -100,6 +101,7 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
      Text(tab.label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary)
     }
     if(s.running) Text("${s.progress}%",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    TextButton(onClick={help=true}) { Text("التعليمات") }
    } }
   },
   bottomBar={
@@ -120,6 +122,7 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
    Tab.Settings -> SettingsScreen(s,modifier,onModels={tab=Tab.Models})
   }
  }
+ if(help) AlertDialog(onDismissRequest={help=false},title={Text("طريقة الاستخدام")},text={ Column(Modifier.verticalScroll(rememberScrollState())) { Guide() } },confirmButton={TextButton(onClick={help=false}){Text("تمام")}})
  // First launch with nothing installed: start where the user has to begin.
  LaunchedEffect(Unit) { if(s.uri==null && s.selectedModel.isBlank() && Models.files.value.isEmpty()) tab=Tab.Models }
 }
@@ -140,6 +143,8 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
   }
  }
  val problem = startProblem(s)
+ val limit = if(s.options.maxChars>0) s.options.maxChars else 42
+ val hasLong = !s.running && s.cues.any { it.text.codePointCount(0,it.text.length) > limit }
  Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Spacer(Modifier.height(2.dp))
   // File
@@ -180,7 +185,11 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
     TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",s.cues.joinToString("\n") {it.text})); Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() }) { Text("نسخ النص") }
    }
   }
-  CueList(s,Modifier.weight(1f),editable=true,onSelect=onPlayCue)
+  if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit); Toast.makeText(context,"قُسّمت الجمل الطويلة · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
+   Text("تقسيم الجمل الطويلة (أقصى $limit حرف للسطر)")
+  }
+  if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
+  else CueList(s,Modifier.weight(1f),editable=true,onSelect=onPlayCue)
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("فتح ملف جديد؟")},text={Text("سيُمسح تفريغ الملف الحالي. احفظ SRT أولاً للاحتفاظ بالتعديلات.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("فتح الملف")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("إبقاء الجلسة")}}) }
@@ -336,7 +345,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
   Box(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
-   if(text.isNotBlank()) Text(text,Modifier.align(Alignment.BottomCenter).padding(bottom=42.dp,start=12.dp,end=12.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(6.dp)).padding(horizontal=8.dp,vertical=4.dp),color=Color.White,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
+   if(text.isNotBlank()) Text(text,maxLines=3,overflow=TextOverflow.Ellipsis,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=42.dp,start=12.dp,end=12.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(6.dp)).padding(horizontal=8.dp,vertical=4.dp),color=Color.White,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
  }
@@ -532,5 +541,29 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
  Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
   Column(Modifier.weight(1f).padding(end=8.dp)) { Text(label,style=MaterialTheme.typography.bodyMedium); Text(hint,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
   Switch(checked=value,onCheckedChange=onChange,enabled=enabled)
+ }
+}
+
+@Composable private fun Guide() {
+ Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+  Text("طريقة الاستخدام",style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
+  Step("1","النماذج","نزّل نموذجاً واضغط «استخدام». Small سريع، وLarge v3 Turbo أدق للعربي والروسي.")
+  Step("2","الإعدادات","اختر لغة الكلام (أو تلقائي) والوضع: سريع أو دقيق.")
+  Step("3","تفريغ","اختر ملف فيديو أو صوت ثم «ابدأ التفريغ». تقدر تقفل الشاشة، والتفريغ يكمل في الخلفية.")
+  Step("4","مشاهدة","اضغط أي مقطع لتشوفه مع الفيديو، و«تعديل» لتصحيح النص أو الوقت.")
+  Step("5","حفظ","«حفظ SRT» يحفظ الترجمة في مجلد التنزيلات/WhisperStudio.")
+  Text("نصائح",style=MaterialTheme.typography.titleSmall)
+  Hint("• الجمل الطويلة تتقسم تلقائياً حسب «أقصى طول للسطر» في الإعدادات. للتفريغ القديم اضغط «تقسيم الجمل الطويلة».")
+  Hint("• حدّد اللغة يدوياً إذا كان الملف بلغة واحدة؛ أسرع وأدق.")
+  Hint("• إذا ضاع كلام هادئ أو همس: ارفع الحساسية أو فعّل «تعزيز الصوت المنخفض».")
+  Hint("• للملفات الطويلة: أوقف «تحسين البطارية» للتطبيق من إعدادات الجوال.")
+ }
+}
+@Composable private fun Step(number: String, title: String, body: String) {
+ Row(verticalAlignment=Alignment.Top) {
+  Surface(shape=RoundedCornerShape(50),color=MaterialTheme.colorScheme.primaryContainer,modifier=Modifier.size(26.dp)) {
+   Box(contentAlignment=Alignment.Center) { Text(number,style=MaterialTheme.typography.labelLarge) }
+  }
+  Column(Modifier.padding(start=10.dp)) { Text(title,style=MaterialTheme.typography.titleSmall); Text(body,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
  }
 }
