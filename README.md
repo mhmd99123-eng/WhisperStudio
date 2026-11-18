@@ -1,2 +1,130 @@
 # WhisperStudio
-Offline Android audio and video transcription with Whisper and SRT export
+
+Offline Android subtitle workspace built with Kotlin, Jetpack Compose, Material 3,
+Media3, and whisper.cpp v1.7.6 through JNI/NDK. No transcription server, API key,
+account, or audio upload. Internet is used only when downloading a model.
+
+## Requirements
+
+- Android 12+ (API 31), ARM64 CPU with ARMv8.2 FP16 support. Snapdragon 8 Gen 2 /
+  Galaxy S23 Ultra is a target device. Older ARM64 CPUs without FP16 are unsupported.
+- Space for the model plus roughly **230 MB per hour** of decoded float PCM.
+- Sufficient free RAM for the selected model. The tiny/base/small models are safer
+  starting points on phones. Model file size is not peak inference memory usage.
+- Android-supported local media codec/container. DRM-protected media is unsupported.
+
+## Use
+
+1. Open **Models**. Download a model or import a whisper.cpp GGML `.bin` model.
+   GGUF and OpenAI `.pt` models are not supported. Downloads are cancellable,
+   saved atomically, and checked against Hugging Face LFS SHA-256 hashes.
+2. Tap **Use model**, then **Studio → Open media**. The storage picker grants access
+   to only your selected file. Keep that source file available while editing.
+3. Choose language, silence skipping, sensitivity, whisper boost, GPU, and accuracy.
+   Use a multilingual model for Arabic; `.en` models are English-only.
+4. Tap **Transcribe**. Processing runs in a foreground service with a notification,
+   Cancel action, and partial wake lock. Cue results appear as windows complete.
+5. Play the media to see synchronized subtitles and the active highlighted row.
+   Tap a cue to seek. **Edit** changes text and timestamps, nudges by 100 ms,
+   deletes a cue, or merges it with the next cue. Editing is enabled after the run.
+6. **Save .srt** exports the current edits as UTF-8 to
+   `Downloads/WhisperStudio/`. **Copy text** copies the transcript.
+
+The current source, model choice, controls, and cues are saved locally and restored
+on relaunch. Starting another run/file prompts before replacing existing cues.
+Interrupted runs retain completed cues; restarting transcribes from the beginning.
+
+## Timestamp contract
+
+The audio decoder preserves decoded presentation timestamps on an absolute media
+sample timeline. Stereo is downmixed and resampled to 16 kHz mono float PCM on disk;
+timestamp discontinuities create silence at their original position. This avoids
+holding an hour-long recording in the Java heap.
+
+Inference receives **contiguous, non-overlapping source windows**, normally 30 seconds.
+A quiet boundary is preferred in the last five seconds. VAD is a conservative
+20 ms RMS energy gate: only an entire silent window is skipped. No speech fragments
+are spliced together. Low/Medium/Whisper-Sensitive lower the energy threshold;
+whisper boost applies bounded sliding-window RMS gain after the gate.
+
+The JNI bridge carries each window's exact `startSample` origin. Whisper timestamps
+(10 ms ticks) are converted back with `(startSample + tick * 160) * 1000 / 16000`.
+`whisper_full_params.offset_ms` is **zero for the sliced contiguous window**. Setting
+it to the original media offset on a slice would incorrectly skip that much audio
+a second time. Absolute origins are added exactly once to output cues.
+
+This removes drift caused by silence deletion or cumulative window rounding.
+It does **not** promise frame-accurate speech alignment: Whisper estimates timings,
+window boundaries can split words, and energy VAD can miss extremely quiet speech
+or retain noise/music. Turn VAD off for difficult quiet recordings and inspect cues.
+`no_context=true` and `n_max_text_ctx=0` disable previous-window prompt context;
+these reduce repetition but cannot guarantee hallucination-free transcription.
+
+## Native backend
+
+- whisper.cpp commit `a8d002cfd879315632a579e73f0148d06959de36` (v1.7.6).
+- Vulkan headers v1.3.296; CMake downloads source dependencies on first build.
+- `patch-upstream.cmake` applies two idempotent build-system fixes to the pinned
+  source: forward Ninja to the host shader build, and supply the Android target
+  to the ARM feature diagnostic. Inference source is unchanged.
+- `WHISPER_VULKAN=ON` maps to upstream `GGML_VULKAN=ON`.
+- ARM64 NEON / ARMv8.2 FP16, six CPU threads, greedy best-of 1 or beam search 5.
+- GPU-off chooses CPU explicitly. Unavailable GPU / recoverable initialization or
+  inference failure falls back to CPU. A failed GPU window is discarded before
+  retrying, so callbacks do not duplicate cues.
+- Vulkan driver crashes, fatal upstream assertions, or Android's low-memory killer
+  cannot be caught as recoverable inference errors. Validate the CPU mode on your
+  particular model/device if a GPU driver is unstable.
+- GPU status says “Vulkan requested” because upstream can schedule unsupported ops
+  on CPU internally. This is not a claim that every operation ran on the GPU.
+
+## Build an APK
+
+Install JDK 17 and Android SDK command-line tools. The pinned toolchain is:
+
+```sh
+sdkmanager 'platforms;android-35' 'build-tools;35.0.0' \
+  'ndk;27.2.12479018' 'cmake;3.22.1'
+chmod +x gradlew
+./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+Set `ANDROID_HOME` or `sdk.dir` in your own untracked `local.properties`.
+The NDK's host `glslc` compiles Vulkan shaders. An explicit host CMake toolchain supplies the host compiler and Ninja path
+for the upstream shader-generator sub-build. Linux and macOS hosts are supported.
+16 KB page-size support is enabled for native Android builds.
+
+Output: `app/build/outputs/apk/debug/app-debug.apk`.
+
+`.github/workflows/build-apk.yml` runs on every push, pull request, or manual dispatch
+using Ubuntu, JDK 17, and pinned SDK/NDK/CMake. It runs unit tests and lint, builds
+an APK, and uploads `WhisperStudio-debug-arm64` with `actions/upload-artifact@v4`.
+The first build downloads dependencies and compiles Vulkan shaders; it is not
+instantaneous. The artifact appears after the workflow succeeds.
+
+This debug APK is installable and debug-signed. Store distribution requires your own
+release signing key and release process; no private signing key is checked in.
+
+## Background limits and privacy
+
+Android 15 limits data-sync foreground services to a cumulative six hours per day
+when the app is in the background. The app handles the timeout and saves cues.
+Android/OEM force-stop, reboot, process death, battery restrictions, or exhausted
+storage/RAM can still interrupt work. Do not assume a foreground service can bypass
+OS limits. Models are under the app's private `filesDir/models/`. Uninstalling the
+app removes models/session data; exported SRT files remain in Downloads.
+No analytics, ads, telemetry, or cloud audio processing are included. Backup is disabled.
+
+## Validation and release gate
+
+See `VALIDATION.md` for build evidence and the remaining device acceptance checks.
+Compilation and host unit tests alone do not certify production readiness or
+Snapdragon GPU stability. Validate an hour-long real recording with the screen off,
+Arabic and English models, VAD on/off, quiet speech, cancellation, editing/export,
+and Android 15 timeout behavior before shipping to other users.
+
+## Licensing
+
+Application source: MIT (`LICENSE`). whisper.cpp/ggml: MIT; Vulkan-Headers: Apache-2.0
+and MIT as specified upstream; AndroidX/Material/Media3: Apache-2.0. Model licenses
+and upstream notices remain applicable. See `THIRD_PARTY_NOTICES.md`.

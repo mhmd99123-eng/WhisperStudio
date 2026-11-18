@@ -1,0 +1,32 @@
+package com.whisperstudio
+import org.junit.Assert.*
+import org.junit.Test
+class SrtTest {
+ @Test fun hourLongTimelineIsNotCompressed() {
+  val cues=listOf(Cue(startMs=0,endMs=1200,text="Opening"),Cue(startMs=3600123,endMs=3602123,text="After a long silence"))
+  val srt=Srt.render(cues)
+  assertTrue(srt.contains("01:00:00,123 --> 01:00:02,123"))
+  assertTrue(srt.startsWith("1\n00:00:00,000"))
+ }
+ @Test fun parserRejectsInvalidTimes() {
+  assertNull(Srt.parse("00:60:00,000")); assertNull(Srt.parse("-1")); assertNull(Srt.parse("00:00:60,000"))
+  assertEquals(3723123L,Srt.parse("01:02:03,123"))
+ }
+ @Test fun editsAreExportedInChronologicalOrder() {
+  val s=Srt.render(listOf(Cue(startMs=2200,endMs=3000,text="معدل"),Cue(startMs=100,endMs=1100,text="First")))
+  assertTrue(s.indexOf("First")<s.indexOf("معدل"));assertTrue(s.contains("2\n00:00:02,200"))
+ }
+ @Test fun zeroAndNegativeDurationAreInvalid() {
+  assertFalse(Srt.validate(Cue(startMs=100,endMs=100,text="x")))
+  assertFalse(Srt.validate(Cue(startMs=-1,endMs=100,text="x")))
+  assertTrue(Srt.validate(Cue(startMs=100,endMs=200,text="x")))
+ }
+ @Test fun mergePreservesGapOnSourceTimeline() {
+  val a=Cue(startMs=1000,endMs=2000,text="One"); val b=Cue(startMs=5000,endMs=7000,text="Two")
+  Sessions.update { StudioState(cues=listOf(a,b)) }; Sessions.merge(a.id)
+  val merged=Sessions.state.value.cues.single()
+  assertEquals(1000L,merged.startMs); assertEquals(7000L,merged.endMs);assertEquals("One Two",merged.text)
+  Sessions.delete(a.id);assertTrue(Sessions.state.value.cues.isEmpty())
+ }
+ @Test fun timestampRoundTrip() { listOf(0L,99L,100L,3599999L,3600000L,3600123L,86400000L).forEach { assertEquals(it,Srt.parse(Srt.time(it))) } }
+}
