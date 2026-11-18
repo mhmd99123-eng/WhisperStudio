@@ -5,6 +5,7 @@ import android.content.*
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -31,6 +32,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
@@ -55,14 +57,14 @@ class MainActivity: ComponentActivity() {
  var models by remember { mutableStateOf(false) }
  var confirmStart by remember { mutableStateOf(false) }
  var confirmMedia by remember { mutableStateOf<Uri?>(null) }
+ val scope=rememberCoroutineScope()
  val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
  val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
   if(uri!=null) {
    runCatching { context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-   if(s.cues.isNotEmpty()) confirmMedia=uri else selectMedia(context,uri)
+   if(s.cues.isNotEmpty()) confirmMedia=uri else scope.launch { selectMedia(context,uri) }
   }
  }
- val scope=rememberCoroutineScope()
  var exporting by remember { mutableStateOf(false) }
  Scaffold(modifier=Modifier.fillMaxSize(),topBar={
   Surface { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
@@ -84,7 +86,7 @@ class MainActivity: ComponentActivity() {
    if(s.running) LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
     Button(enabled=s.uri!=null && s.selectedModel.isNotBlank() && !s.running,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) }) { Text("Transcribe") }
-    if(s.running) OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction("cancel"))}) { Text("Cancel") }
+    if(s.running) OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))}) { Text("Cancel") }
     else {
      OutlinedButton(enabled=s.cues.isNotEmpty()&&!exporting,onClick={ exporting=true; val cues=s.cues.toList(); scope.launch { val result=withContext(Dispatchers.IO) { runCatching { export(context,cues,s.name) } }; exporting=false; Toast.makeText(context,result.fold({"Saved to Downloads: $it"},{"Export failed: ${it.message}"}),Toast.LENGTH_LONG).show() } }) { Text("Save .srt") }
      TextButton(enabled=s.cues.isNotEmpty(),onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",s.cues.joinToString("\n") {it.text})); Toast.makeText(context,"Transcript copied",Toast.LENGTH_SHORT).show() }) { Text("Copy text") }
@@ -96,18 +98,33 @@ class MainActivity: ComponentActivity() {
   }
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("Replace current subtitles?")},text={Text("Export your edits first if you want to keep a separate copy.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("Transcribe again")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("Keep edits")}})
- confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("Open a new media file?")},text={Text("This clears the current subtitle session. Save your .srt first to keep these edits.")},confirmButton={TextButton(onClick={selectMedia(context,uri);confirmMedia=null}){Text("Open file")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("Keep session")}}) }
+ confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("Open a new media file?")},text={Text("This clears the current subtitle session. Save your .srt first to keep these edits.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("Open file")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("Keep session")}}) }
 }
-private fun selectMedia(context: Context,uri: Uri) {
- var name="Selected media"
- context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) name=it.getString(0) }
- Sessions.update { it.copy(uri=uri.toString(),name=name,cues=emptyList(),progress=0,status="Ready to transcribe") }
+private suspend fun selectMedia(context: Context, uri: Uri) {
+ val name = withContext(Dispatchers.IO) {
+  runCatching {
+   context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+  }.getOrNull() ?: "Selected media"
+ }
+ Sessions.update {
+  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "Ready to transcribe")
+ }
 }
-private fun start(context: Context,permission: androidx.activity.result.ActivityResultLauncher<String>) {
- val s=Sessions.state.value
- if(s.selectedModel.contains(".en") && s.options.language=="ar") { Sessions.update {it.copy(status="Select the multilingual model for Arabic")}; return }
- if(Build.VERSION.SDK_INT>=33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
- runCatching { ContextCompat.startForegroundService(context,Intent(context,TranscriptionService::class.java)) }.onFailure { Sessions.update { s -> s.copy(status="Cannot start: ${it.message}") } }
+private fun start(context: Context, permission: androidx.activity.result.ActivityResultLauncher<String>) {
+ val session = Sessions.state.value
+ if (session.selectedModel.contains(".en") && session.options.language == "ar") {
+  Sessions.update { it.copy(status = "Select the multilingual model for Arabic") }
+  return
+ }
+ runCatching { ContextCompat.startForegroundService(context, Intent(context, TranscriptionService::class.java)) }
+  .onSuccess {
+   if (Build.VERSION.SDK_INT >= 33 &&
+       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+   }
+  }
+  .onFailure { error -> Sessions.update { it.copy(status = "Cannot start: ${error.message.orEmpty()}") } }
 }
 private fun export(context: Context,cues: List<Cue>,source: String): String {
  val base=source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(80).ifBlank { "subtitles" }
@@ -130,14 +147,14 @@ private fun export(context: Context,cues: List<Cue>,source: String): String {
    OutlinedButton(enabled=!s.running,onClick={expanded=true},modifier=Modifier.fillMaxWidth()) { Text(s.selectedModel.ifBlank {"Select a model in Models"},maxLines=1) }
    DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) { files.forEach { file -> DropdownMenuItem(text={Text(file)},onClick={ Sessions.update {it.copy(selectedModel=file)};expanded=false }) } }
   }
-  OptionSwitch("VAD · skip silent windows",s.options.vad,!s.running) { value -> Sessions.update {it.copy(options=it.options.copy(vad=value))} }
+  OptionSwitch("Skip silence · Silero in Fast mode",s.options.vad,!s.running) { value -> Sessions.update {it.copy(options=it.options.copy(vad=value))} }
   if(s.options.vad) {
    Text("Sensitivity: ${listOf("Low","Medium","Whisper-Sensitive")[s.options.sensitivity]}",style=MaterialTheme.typography.bodySmall)
    Slider(value=s.options.sensitivity.toFloat(),onValueChange={v->Sessions.update {it.copy(options=it.options.copy(sensitivity=v.toInt()))}},steps=1,valueRange=0f..2f,enabled=!s.running)
   }
   OptionSwitch("Whisper / low-volume boost",s.options.boost,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(boost=v))} }
-  OptionSwitch("GPU acceleration · Vulkan",s.options.gpu,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(gpu=v))} }
-  OptionSwitch(if(s.options.accurate) "High accuracy · beam 5" else "Fast · greedy and shorter quiet windows",s.options.accurate,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(accurate=v))} }
+  OptionSwitch("Vulkan acceleration · optional",s.options.gpu,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(gpu=v))} }
+  OptionSwitch(if(s.options.accurate) "High accuracy · beam 5" else "Fast · prioritize speech",s.options.accurate,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(accurate=v))} }
   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
    Text("Language",style=MaterialTheme.typography.bodySmall)
    listOf("auto" to "Auto","en" to "English","ar" to "العربية").forEach { (code,label) -> FilterChip(selected=s.options.language==code,onClick={Sessions.update {it.copy(options=it.options.copy(language=code))}},enabled=!s.running,label={Text(label)}) }
@@ -149,8 +166,32 @@ private fun export(context: Context,cues: List<Cue>,source: String): String {
  Row(Modifier.fillMaxWidth().heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically) { Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall); Switch(checked=value,onCheckedChange=onChange,enabled=enabled) }
 }
 private object Playback {
- val position= kotlinx.coroutines.flow.MutableStateFlow(0L)
- var seek: ((Long)->Unit)?=null
+ val position = kotlinx.coroutines.flow.MutableStateFlow(0L)
+ var seek: ((Long) -> Unit)? = null
+}
+
+private class CueTimeline(private val cues: List<Cue>) {
+ private val latestEnd = LongArray(cues.size)
+ init {
+  var end = 0L
+  for (index in cues.indices) {
+   end = maxOf(end, cues[index].endMs)
+   latestEnd[index] = end
+  }
+ }
+ fun textAt(position: Long): String {
+  var low = 0
+  var high = cues.size
+  while (low < high) {
+   val middle = (low + high) / 2
+   if (cues[middle].startMs <= position) low = middle + 1 else high = middle
+  }
+  var first = low
+  while (first > 0 && latestEnd[first - 1] > position) first--
+  if (first == low) return ""
+  return (first until low).asSequence().map(cues::get)
+   .filter { it.endMs > position }.joinToString("\n") { it.text }
+ }
 }
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable private fun MediaPreview(s: StudioState) {
@@ -158,16 +199,40 @@ private object Playback {
  val owner=LocalLifecycleOwner.current
  val player=remember(s.uri) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(s.uri!!));prepare() } }
  var error by remember(s.uri) { mutableStateOf<String?>(null) }
- DisposableEffect(player,owner) {
-  Playback.seek={player.seekTo(it)}
-  val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_STOP) player.pause() }
-  val listener=object: Player.Listener { override fun onPlayerError(e: androidx.media3.common.PlaybackException) { error=e.localizedMessage } }
-  player.addListener(listener); owner.lifecycle.addObserver(observer)
-  onDispose { Playback.seek=null; owner.lifecycle.removeObserver(observer);player.removeListener(listener);player.release() }
+ DisposableEffect(player, owner) {
+  Playback.position.value = player.currentPosition
+  Playback.seek = player::seekTo
+  val observer = LifecycleEventObserver { _, event ->
+   if (event == Lifecycle.Event.ON_STOP) player.pause()
+  }
+  val listener = object : Player.Listener {
+   override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
+    error = e.localizedMessage
+   }
+   override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+    Playback.position.value = newPosition.positionMs
+   }
+  }
+  player.addListener(listener)
+  owner.lifecycle.addObserver(observer)
+  onDispose {
+   Playback.seek = null
+   owner.lifecycle.removeObserver(observer)
+   player.removeListener(listener)
+   player.release()
+  }
  }
- LaunchedEffect(player) { while(isActive) { Playback.position.value=player.currentPosition; delay(50) } }
- val position by Playback.position.collectAsStateWithLifecycle()
- val text=s.cues.filter {position>=it.startMs && position<it.endMs}.joinToString("\n") {it.text}
+ LaunchedEffect(player, owner) {
+  owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+   while (isActive) {
+    if (player.isPlaying) Playback.position.value = player.currentPosition
+    delay(if (player.isPlaying) 75 else 250)
+   }
+  }
+ }
+ val position = Playback.position.collectAsStateWithLifecycle()
+ val timeline = remember(s.cues) { CueTimeline(s.cues) }
+ val text by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
  Box(Modifier.fillMaxWidth().height(180.dp).background(Color.Black)) {
   AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
   if(text.isNotBlank()) Text(text,Modifier.align(Alignment.BottomCenter).padding(bottom=38.dp,start=10.dp,end=10.dp).background(Color.Black.copy(alpha=.75f)).padding(5.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium)
@@ -175,12 +240,14 @@ private object Playback {
  }
 }
 @Composable private fun CueList(s: StudioState,modifier: Modifier) {
- val position by Playback.position.collectAsStateWithLifecycle()
+ val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  if(s.cues.isEmpty()) Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { Text("Your subtitles will appear here as each window completes.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
  else LazyColumn(modifier,verticalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(bottom=16.dp)) {
   itemsIndexed(s.cues,key={_,c->c.id}) { i,c ->
-   val active=position>=c.startMs && position<c.endMs
+   val active by remember(c.startMs, c.endMs) {
+    derivedStateOf { position.value >= c.startMs && position.value < c.endMs }
+   }
    Surface(color=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().clickable {Playback.seek?.invoke(c.startMs)}) {
     Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
      Column(Modifier.weight(1f)) { Text("${i+1} · ${Srt.time(c.startMs)} → ${Srt.time(c.endMs)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary); Text(c.text,style=MaterialTheme.typography.bodyMedium) }

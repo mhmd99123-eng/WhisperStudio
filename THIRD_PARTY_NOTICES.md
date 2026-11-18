@@ -12,6 +12,11 @@
   https://github.com/JetBrains/kotlin
 - Gradle — Apache-2.0. Wrapper included in source distribution.
   https://github.com/gradle/gradle
+- Silero VAD v5.1.2 — MIT, Silero Team. The license is included in
+  `app/src/main/assets/SILERO_LICENSE.txt`. The GGML model is downloaded and
+  checksum-verified at build time, then bundled in the APK for offline use.
+  https://github.com/snakers4/silero-vad/tree/v5.1.2
+  https://huggingface.co/ggml-org/whisper-vad
 - Whisper model downloads: OpenAI Whisper and ggerganov/whisper.cpp model repository.
   Models are separate downloads, not bundled with the APK. Review the upstream model
   card/license when redistributing models.

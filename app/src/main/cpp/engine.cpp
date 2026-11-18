@@ -1,5 +1,5 @@
 #include <jni.h>
-#include "speech_window.h"
+#include "voice_activity.h"
 #include <whisper.h>
 #include <ggml-backend.h>
 #include <algorithm>
@@ -71,8 +71,9 @@ void agc(std::vector<float> &x) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
-extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jboolean gpu,jboolean vad,jint sensitivity,jboolean boost,jboolean accurate,jstring language,jobject cb) {
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jboolean boost,jboolean accurate,jstring language,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
+ const char *vad_path = env->GetStringUTFChars(vad_model, nullptr);
  whisper_context *ctx=nullptr;
  try {
   Mapping audio(p); size_t total=audio.bytes/sizeof(float);
@@ -80,7 +81,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   Bridge b{env,cb,env->GetMethodID(cls,"onSegment","(JJ[B)V"),env->GetMethodID(cls,"onProgress","(ILjava/lang/String;)V")};
   auto status=[&](int progress,const char *text) { auto s=env->NewStringUTF(text); env->CallVoidMethod(cb,b.progress,progress,s); env->DeleteLocalRef(s); if(env->ExceptionCheck()) cancelled=true; };
   bool hasGpu=false;
-  for(size_t i=0;i<ggml_backend_dev_count();++i) if(ggml_backend_dev_type(ggml_backend_dev_get(i))==GGML_BACKEND_DEVICE_TYPE_GPU) hasGpu=true;
+  if (gpu) {
+   for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+    if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+     hasGpu = true;
+     break;
+    }
+   }
+  }
   auto cp=whisper_context_default_params(); cp.use_gpu=gpu&&hasGpu;
   status(0,cp.use_gpu?"Loading Vulkan model":"Loading model · CPU (6 threads)");
   if(cancelled) throw std::runtime_error("Cancelled");
@@ -91,7 +99,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const bool auto_language = std::string(lang) == "auto";
   const char *selected_language = whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
   const float thresholds[]={0.012f,0.004f,0.0005f};
-  const float threshold=thresholds[std::clamp<int>(sensitivity,0,2)];
+  const int sensitivity_index = std::clamp<int>(sensitivity, 0, 2);
+  const float threshold = thresholds[sensitivity_index];
+  studio::VadModel detector(nullptr, whisper_vad_free);
+  if (vad) {
+   try { detector = studio::load_vad(vad_path); }
+   catch (const std::exception &) { /* The RMS gate remains available. */ }
+   status(0, detector ? "Silero · detecting speech" : "Energy gate · detecting audio");
+  }
   // Non-overlapping contiguous windows; choose a quiet boundary in the last 5s.
   size_t origin=0;
   while(origin<total && !cancelled) {
@@ -104,61 +119,79 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     }
     if(best/320 < 0.0001) end=cut;
    }
-   const auto speech = vad
-       ? studio::find_speech_window(audio.data + origin, end - origin, threshold)
-       : studio::SpeechWindow{0, end - origin, true};
-   const int percent = static_cast<int>(origin * 100 / total);
-   if (!speech.has_voice) {
-    status(percent, "Skipping silent window");
-    origin = end;
-    continue;
-   }
-   status(percent, cp.use_gpu ? "Transcribing · Vulkan requested" : "Transcribing · CPU (6 threads)");
-   const size_t start = origin + (accurate ? 0 : speech.start);
-   const size_t stop = accurate ? end : origin + speech.end;
-   const float *input = audio.data + start;
-   const int sample_count = static_cast<int>(stop - start);
-   std::vector<float> boosted;
-   if (boost) {
-    boosted.assign(input, input + sample_count);
-    agc(boosted);
-    input = boosted.data();
-   }
-   auto params=whisper_full_default_params(accurate?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
-   params.n_threads=6; params.no_context=true; params.n_max_text_ctx=0;
-   params.offset_ms=0; params.duration_ms=0; // JNI callback carries exact source sample offset.
-   params.greedy.best_of=1; params.beam_search.beam_size=accurate?5:1;
-   params.language = selected_language;
-   // Keep the full encoder context in accuracy mode and during auto-detection.
-   // After language selection, short windows need less padding in fast mode.
-   if (!accurate && selected_language) {
-    params.audio_ctx = studio::fast_audio_context(sample_count, whisper_n_audio_ctx(ctx));
-   }
-   params.print_progress=false; params.print_realtime=false; params.print_timestamps=false;
-   params.suppress_nst=true; params.temperature_inc=0;
-   params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
-   // Buffer callbacks until success: a failed GPU window is discarded before CPU retry.
-   b.origin=static_cast<int64_t>(start); b.end=static_cast<int64_t>(stop);
-   int result=-1;
-   try { result=whisper_full(ctx,params,input,sample_count); }
-   catch(const std::exception &) { if(!cp.use_gpu) throw; }
-   if(result!=0 && !cancelled && cp.use_gpu) {
-    whisper_free(ctx); ctx=nullptr; cp.use_gpu=false;
-    status(static_cast<int>(origin*100/total),"Vulkan inference failed · retrying on CPU (6 threads)");
-    ctx=whisper_init_from_file_with_params(m,cp);
-    if(!ctx) throw std::runtime_error("CPU fallback could not load model");
-    result=whisper_full(ctx,params,input,sample_count);
-   }
-   if(result!=0 && !cancelled) throw std::runtime_error("Whisper inference failed");
-   if (!cancelled) {
-    const int segments = whisper_full_n_segments(ctx);
-    if (!accurate && !selected_language && segments > 0 && sample_count >= 3 * 16000) {
-     const int detected = whisper_full_lang_id(ctx);
-     if (detected >= 0 && detected <= whisper_lang_max_id()) {
-      selected_language = whisper_lang_str(detected);
+   const size_t count = end - origin;
+   std::vector<studio::SpeechWindow> ranges;
+   if (!vad) {
+    ranges.push_back({0, count, true});
+   } else {
+    const auto energy = studio::find_speech_window(audio.data + origin, count, threshold);
+    if (energy.has_voice) {
+     if (accurate) {
+      // Preserve context and quiet speech in the quality preset.
+      ranges.push_back({0, count, true});
+     } else {
+      std::optional<std::vector<studio::SpeechWindow>> detected;
+      try { detected = studio::detect_speech(detector.get(), audio.data + origin, count, sensitivity_index); }
+      catch (const std::exception &) { detector.reset(); }
+      if (!detected || (detected->empty() && (boost || sensitivity_index == 2))) {
+       ranges.push_back(energy);
+      } else {
+       ranges = std::move(*detected);
+      }
      }
     }
-    emitSegments(ctx, nullptr, segments, &b);
+   }
+   if (ranges.empty()) status(static_cast<int>(end * 100 / total), "Skipping silence");
+   for (const auto &range : ranges) {
+    if (cancelled) break;
+    const size_t start = origin + range.start;
+    const size_t stop = origin + range.end;
+    const int percent = static_cast<int>(start * 100 / total);
+    status(percent, cp.use_gpu ? "Transcribing · Vulkan" : "Transcribing · CPU");
+    const float *input = audio.data + start;
+    const int sample_count = static_cast<int>(stop - start);
+    std::vector<float> boosted;
+    if (boost) {
+     boosted.assign(input, input + sample_count);
+     agc(boosted);
+     input = boosted.data();
+    }
+    auto params=whisper_full_default_params(accurate?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
+    params.n_threads=6; params.no_context=true; params.n_max_text_ctx=0;
+    params.offset_ms=0; params.duration_ms=0; // JNI callback carries exact source sample offset.
+    params.greedy.best_of=1; params.beam_search.beam_size=accurate?5:1;
+    params.language = selected_language;
+    // Keep the full encoder context in accuracy mode and during auto-detection.
+    // After language selection, short windows need less padding in fast mode.
+    if (!accurate && selected_language) {
+     params.audio_ctx = studio::fast_audio_context(sample_count, whisper_n_audio_ctx(ctx));
+    }
+    params.print_progress=false; params.print_realtime=false; params.print_timestamps=false;
+    params.suppress_nst=true; params.temperature_inc=0;
+    params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
+    // Buffer callbacks until success: a failed GPU window is discarded before CPU retry.
+    b.origin=static_cast<int64_t>(start); b.end=static_cast<int64_t>(stop);
+    int result=-1;
+    try { result=whisper_full(ctx,params,input,sample_count); }
+    catch(const std::exception &) { if(!cp.use_gpu) throw; }
+    if(result!=0 && !cancelled && cp.use_gpu) {
+     whisper_free(ctx); ctx=nullptr; cp.use_gpu=false;
+     status(static_cast<int>(origin*100/total),"Vulkan inference failed · retrying on CPU (6 threads)");
+     ctx=whisper_init_from_file_with_params(m,cp);
+     if(!ctx) throw std::runtime_error("CPU fallback could not load model");
+     result=whisper_full(ctx,params,input,sample_count);
+    }
+    if(result!=0 && !cancelled) throw std::runtime_error("Whisper inference failed");
+    if (!cancelled) {
+     const int segments = whisper_full_n_segments(ctx);
+     if (!accurate && !selected_language && segments > 0 && sample_count >= 3 * 16000) {
+      const int detected = whisper_full_lang_id(ctx);
+      if (detected >= 0 && detected <= whisper_lang_max_id()) {
+       selected_language = whisper_lang_str(detected);
+      }
+     }
+     emitSegments(ctx, nullptr, segments, &b);
+    }
    }
    origin=end;
   }
@@ -169,4 +202,5 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
  }
  if(ctx) whisper_free(ctx);
  env->ReleaseStringUTFChars(model,m); env->ReleaseStringUTFChars(pcm,p); env->ReleaseStringUTFChars(language,lang);
+ env->ReleaseStringUTFChars(vad_model, vad_path);
 }

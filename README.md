@@ -13,13 +13,16 @@ account, or audio upload. Internet is used only when downloading a model.
   starting points on phones. Model file size is not peak inference memory usage.
 - Android-supported local media codec/container. DRM-protected media is unsupported.
 
-## Version 1.1
+## Version 1.2
 
 The model catalog includes quantized multilingual Tiny, Base, and Small.
 For Arabic, start with Base for speed, or Small as a balanced option.
 Turbo remains available for recordings that need a larger model.
-Fast mode leaves speech on its original timeline, trims only quiet window edges
-with safety padding, and uses a shorter encoder context for short windows.
+Fast mode uses the bundled Silero model to find speech on the original timeline.
+It retains short pauses and processes separated groups without altering their timestamps.
+Quality mode retains the full context of each window containing audio. Turn off
+speech detection when very soft utterances must be preserved. CPU is the default
+for new installations, with an optional Vulkan backend.
 In fast mode, Auto can reuse the detected language after a window produces cues.
 Select an explicit language for predictable single-language transcription, or
 enable high accuracy for independent language detection on each window.
@@ -53,11 +56,11 @@ timestamp discontinuities create silence at their original position. This avoids
 holding an hour-long recording in the Java heap.
 
 Inference receives **contiguous, non-overlapping source windows**, normally 30 seconds.
-A quiet boundary is preferred in the last five seconds. VAD is a conservative
-20 ms RMS energy gate skips completely silent windows. Fast mode can also trim quiet
-edges with 800 ms padding. Pauses inside speech stay on the source timeline, and
-no speech fragments are spliced together. Low/Medium/Whisper-Sensitive lower the energy threshold;
-whisper boost applies bounded sliding-window RMS gain after the gate.
+A quiet boundary is preferred in the last five seconds. A 20 ms RMS gate skips
+silent windows before speech detection. Fast mode uses Silero to skip long gaps
+between speech groups and leaves 500 ms of padding. Each group is processed independently
+with its original offset. Whisper-sensitive and boost settings retain the energy-selected
+window when Silero reports no speech. Whisper boost applies bounded gain after speech selection.
 
 The JNI bridge carries each window's exact `startSample` origin. Whisper timestamps
 (10 ms ticks) are converted back with `(startSample + tick * 160) * 1000 / 16000`.
@@ -87,8 +90,8 @@ these reduce repetition but cannot guarantee hallucination-free transcription.
 - Vulkan driver crashes, fatal upstream assertions, or Android's low-memory killer
   cannot be caught as recoverable inference errors. Validate the CPU mode on your
   particular model/device if a GPU driver is unstable.
-- GPU status says “Vulkan requested” because upstream can schedule unsupported ops
-  on CPU internally. This is not a claim that every operation ran on the GPU.
+- Vulkan can schedule unsupported operations on the CPU. After an interrupted
+  run the restored session defaults to the CPU, while keeping its saved cues.
 
 ## Build an APK
 
@@ -99,6 +102,8 @@ sdkmanager 'platforms;android-35' 'build-tools;35.0.0' \
   'ndk;27.2.12479018' 'cmake;3.22.1'
 chmod +x gradlew
 ./gradlew testDebugUnitTest lintDebug assembleDebug
+# Optional side-by-side APK when an earlier signing key is unavailable:
+./gradlew -PstudioParallelInstall=true assembleDebug
 ```
 
 Set `ANDROID_HOME` or `sdk.dir` in your own untracked `local.properties`.
