@@ -14,7 +14,11 @@ import java.util.concurrent.ConcurrentHashMap
 data class ModelSpec(val file: String,val label: String,val size: String)
 data class ModelTransfer(val progress: Float = 0f,val message: String = "",val busy: Boolean = false)
 object Models {
+ private const val MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
  private val sha256=mapOf(
+  "ggml-base-q5_1.bin" to "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+  "ggml-small-q5_1.bin" to "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+  "ggml-tiny-q5_1.bin" to "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7",
   "ggml-tiny.en-q5_1.bin" to "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b",
   "ggml-base.en-q5_1.bin" to "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
   "ggml-small.en-q5_1.bin" to "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
@@ -22,11 +26,14 @@ object Models {
   "ggml-large-v3-turbo-q5_0.bin" to "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
  )
  val catalog=listOf(
+  ModelSpec("ggml-base-q5_1.bin","Arabic / Multilingual · Fast","~60 MB"),
+  ModelSpec("ggml-small-q5_1.bin","Arabic / Multilingual · Balanced","~190 MB"),
+  ModelSpec("ggml-tiny-q5_1.bin","Arabic / Multilingual · Fastest","~32 MB"),
+  ModelSpec("ggml-large-v3-turbo-q5_0.bin","Arabic / Multilingual · Higher quality","~574 MB"),
   ModelSpec("ggml-tiny.en-q5_1.bin","Ultra Fast English","~32 MB"),
   ModelSpec("ggml-base.en-q5_1.bin","Very Fast English","~57 MB"),
   ModelSpec("ggml-small.en-q5_1.bin","Recommended English","~190 MB"),
-  ModelSpec("ggml-medium.en-q5_0.bin","High Accuracy English","~539 MB"),
-  ModelSpec("ggml-large-v3-turbo-q5_0.bin","Arabic / Multilingual","~547 MB")
+  ModelSpec("ggml-medium.en-q5_0.bin","High Accuracy English","~539 MB")
  )
  private lateinit var context: Application
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -68,7 +75,7 @@ object Models {
   jobs[name]=job; job.start()
  }
  fun download(spec: ModelSpec) = launch(spec.file) { part ->
-  val connection=URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${spec.file}").openConnection() as HttpURLConnection
+  val connection=URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/${spec.file}").openConnection() as HttpURLConnection
   connections[spec.file]=connection
   connection.connectTimeout=30000; connection.readTimeout=30000; connection.instanceFollowRedirects=true
   connection.connect()

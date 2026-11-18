@@ -13,6 +13,17 @@ account, or audio upload. Internet is used only when downloading a model.
   starting points on phones. Model file size is not peak inference memory usage.
 - Android-supported local media codec/container. DRM-protected media is unsupported.
 
+## Version 1.1
+
+The model catalog includes quantized multilingual Tiny, Base, and Small.
+For Arabic, start with Base for speed, or Small as a balanced option.
+Turbo remains available for recordings that need a larger model.
+Fast mode leaves speech on its original timeline, trims only quiet window edges
+with safety padding, and uses a shorter encoder context for short windows.
+In fast mode, Auto can reuse the detected language after a window produces cues.
+Select an explicit language for predictable single-language transcription, or
+enable high accuracy for independent language detection on each window.
+
 ## Use
 
 1. Open **Models**. Download a model or import a whisper.cpp GGML `.bin` model.
@@ -43,8 +54,9 @@ holding an hour-long recording in the Java heap.
 
 Inference receives **contiguous, non-overlapping source windows**, normally 30 seconds.
 A quiet boundary is preferred in the last five seconds. VAD is a conservative
-20 ms RMS energy gate: only an entire silent window is skipped. No speech fragments
-are spliced together. Low/Medium/Whisper-Sensitive lower the energy threshold;
+20 ms RMS energy gate skips completely silent windows. Fast mode can also trim quiet
+edges with 800 ms padding. Pauses inside speech stay on the source timeline, and
+no speech fragments are spliced together. Low/Medium/Whisper-Sensitive lower the energy threshold;
 whisper boost applies bounded sliding-window RMS gain after the gate.
 
 The JNI bridge carries each window's exact `startSample` origin. Whisper timestamps

@@ -137,7 +137,7 @@ private fun export(context: Context,cues: List<Cue>,source: String): String {
   }
   OptionSwitch("Whisper / low-volume boost",s.options.boost,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(boost=v))} }
   OptionSwitch("GPU acceleration · Vulkan",s.options.gpu,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(gpu=v))} }
-  OptionSwitch(if(s.options.accurate) "High accuracy · beam 5" else "Fast greedy · beam 1",s.options.accurate,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(accurate=v))} }
+  OptionSwitch(if(s.options.accurate) "High accuracy · beam 5" else "Fast · greedy and shorter quiet windows",s.options.accurate,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(accurate=v))} }
   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
    Text("Language",style=MaterialTheme.typography.bodySmall)
    listOf("auto" to "Auto","en" to "English","ar" to "العربية").forEach { (code,label) -> FilterChip(selected=s.options.language==code,onClick={Sessions.update {it.copy(options=it.options.copy(language=code))}},enabled=!s.running,label={Text(label)}) }
@@ -211,7 +211,7 @@ private object Playback {
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
  LazyColumn(modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=24.dp)) {
-  item {Text("Models",style=MaterialTheme.typography.headlineMedium);Text("Download once, then transcribe offline. Large models need substantial free RAM.",style=MaterialTheme.typography.bodyMedium); OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("Import Local .bin Model")} }
+  item {Text("Models",style=MaterialTheme.typography.headlineMedium);Text("For Arabic, start with Base for speed or Small for a balance of speed and accuracy. Download once, then transcribe offline.",style=MaterialTheme.typography.bodyMedium); OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("Import Local .bin Model")} }
   val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,"Imported GGML model","Local")}
   itemsIndexed(specs,key={_,v->v.file}) {_,m ->
    val t=transfers[m.file];val installed=m.file in files
