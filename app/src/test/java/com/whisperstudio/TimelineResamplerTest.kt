@@ -35,4 +35,24 @@ class TimelineResamplerTest {
   for(i in origin until origin+44100)r.push(i,.1f)
   r.finish();assertEquals(16000,count);assertEquals(57615999L,last)
  }
+ @Test fun sixteenKilohertzIsPassedThroughExactly() {
+  val out=mutableMapOf<Long,Float>()
+  val r=TimelineResampler(16000) {i,v->out[i]=v}
+  for(i in 1000L until 1100) r.push(i,i/1000f)
+  for(i in 5000L until 5010) r.push(i,-1f)
+  r.finish()
+  assertEquals(110,out.size);assertEquals(1.05f,out[1050]!!,0f);assertEquals(-1f,out[5009]!!,0f);assertNull(out[1100])
+ }
+ @Test fun blockPushMatchesSamplePush() {
+  val a=mutableListOf<Pair<Long,Float>>();val b=mutableListOf<Pair<Long,Float>>()
+  val one=TimelineResampler(44100) {i,v->a+=i to v}
+  val block=TimelineResampler(44100) {i,v->b+=i to v}
+  val input=FloatArray(10000) { sin(it*0.01).toFloat() }
+  for(i in input.indices) one.push(500L+i,input[i])
+  var at=0
+  for(size in generateSequence(7) { (it*3)%997+1 }) { if(at>=input.size) break; val n=minOf(size,input.size-at); block.push(500L+at,input,at,n); at+=n }
+  one.finish();block.finish()
+  assertEquals(a.size,b.size)
+  for(k in a.indices) { assertEquals(a[k].first,b[k].first); assertEquals(a[k].second,b[k].second,1e-6f) }
+ }
 }

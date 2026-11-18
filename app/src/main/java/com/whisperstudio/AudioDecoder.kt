@@ -13,8 +13,12 @@ import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 
-/** Disk-backed absolute media timeline. Never concatenates speech across gaps. */
+/** Disk-backed absolute media timeline. Never concatenates speech across gaps.
+ * Bulk PCM reads, block resampling and positional writes keep decoding fast:
+ * no per-sample callbacks or seeks on the hot path. */
 object AudioDecoder {
+ private const val MAX_BYTES = 64L * 1024 * 1024 * 1024
+
  fun decode(context: Context, uri: Uri, output: File, cancelled: ()->Boolean, progress: (Int)->Unit) {
   val extractor=MediaExtractor()
   var decoder: MediaCodec?=null
@@ -26,6 +30,9 @@ object AudioDecoder {
    val duration=if(inputFormat.containsKey(MediaFormat.KEY_DURATION)) inputFormat.getLong(MediaFormat.KEY_DURATION) else 0L
    decoder=MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME)!!)
    inputFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_FLOAT)
+   // Ask decoders that support it (AAC, Opus…) to downmix to stereo themselves:
+   // 5.1 tracks then need a third of the copying. Others simply ignore the key.
+   inputFormat.setInteger("max-output-channel-count", 2)
    decoder.configure(inputFormat,null,null,0); decoder.start()
    val codec=decoder
    var rate=inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -34,63 +41,90 @@ object AudioDecoder {
    var inputEnded=false; var outputEnded=false
    var expectedFrame: Long?=null
    val info=MediaCodec.BufferInfo()
+   var lastPercent = -1
    RandomAccessFile(output,"rw").use { file ->
     file.setLength(0)
-    val pending=ByteBuffer.allocate(64*1024).order(ByteOrder.LITTLE_ENDIAN)
-    var pendingStart=0L
-    fun flush() {
-     if(pending.position()>0) { file.seek(pendingStart); file.write(pending.array(),0,pending.position()); pending.clear() }
-    }
-    fun writeAt(sample: Long, value: Float) {
-     if(sample<0) return
-     val position=sample*4
+    val channel=file.channel
+    val bytes=ByteBuffer.allocateDirect(8192*4).order(ByteOrder.LITTLE_ENDIAN)
+    val floats=bytes.asFloatBuffer()
+    var written = 0L
+    val sink = TimelineResampler.Sink { start, samples, count ->
+     if (start < 0) return@Sink
+     val position = start * 4
      // Sparse gaps read as zero; hard cap catches broken container timestamps.
-     require(position < 64L*1024*1024*1024) { "Invalid media timestamp" }
-     if(pending.position()>0 && pendingStart+pending.position()!=position) flush()
-     if(pending.remaining()<4) flush()
-     if(pending.position()==0) pendingStart=position
-     pending.putFloat(value.coerceIn(-1f,1f))
+     require(position + count * 4L < MAX_BYTES) { "Invalid media timestamp" }
+     floats.clear(); floats.put(samples, 0, count)
+     bytes.clear(); bytes.limit(count * 4)
+     var at = position
+     while (bytes.hasRemaining()) at += channel.write(bytes, at)
+     written = max(written, at)
     }
-    var resampler=TimelineResampler(rate) { sample,value -> writeAt(sample,value) }
+    var resampler=TimelineResampler(rate, sink)
+    var mono = FloatArray(4096)
+    var interleaved = FloatArray(8192)
+    var shorts = ShortArray(8192)
     while(!outputEnded) {
      if(cancelled()) throw CancellationException("Cancelled")
-     if(!inputEnded) {
-      val i=codec.dequeueInputBuffer(10000)
-      if(i>=0) {
-       val buffer=codec.getInputBuffer(i)!!
-       val size=extractor.readSampleData(buffer,0)
-       if(size<0) { codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputEnded=true }
-       else { codec.queueInputBuffer(i,0,size,extractor.sampleTime,0); extractor.advance() }
-      }
+     // Keep the decoder's input queue full without blocking on it.
+     var fed = false
+     while(!inputEnded) {
+      val i=codec.dequeueInputBuffer(0)
+      if(i<0) break
+      val buffer=codec.getInputBuffer(i)!!
+      val size=extractor.readSampleData(buffer,0)
+      if(size<0) { codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputEnded=true }
+      else { codec.queueInputBuffer(i,0,size,extractor.sampleTime,0); extractor.advance() }
+      fed = true
      }
-     when(val i=codec.dequeueOutputBuffer(info,10000)) {
+     when(val i=codec.dequeueOutputBuffer(info, if (fed) 0 else 5000)) {
       MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
        val format=codec.outputFormat
        rate=format.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels=format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
        encoding=if(format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
        require(encoding in listOf(AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_16BIT)) { "Unsupported decoder PCM encoding: $encoding" }
        resampler.finish()
-       resampler=TimelineResampler(rate) { sample,value -> writeAt(sample,value) }
+       resampler=TimelineResampler(rate, sink)
        expectedFrame=null
       }
       else -> if(i>=0) {
        try {
         if(info.size>0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
-         val bytes=codec.getOutputBuffer(i)!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-         bytes.position(info.offset); bytes.limit(info.offset+info.size)
-         val frames=info.size / (channels * if(encoding==AudioFormat.ENCODING_PCM_FLOAT) 4 else 2)
+         val buffer=codec.getOutputBuffer(i)!!.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+         buffer.position(info.offset); buffer.limit(info.offset+info.size)
+         val isFloat = encoding==AudioFormat.ENCODING_PCM_FLOAT
+         val frames=info.size / (channels * if(isFloat) 4 else 2)
+         val values = frames * channels
+         if (mono.size < frames) mono = FloatArray(frames)
+         // Bulk copy, then downmix in a tight loop.
+         if (isFloat) {
+          if (interleaved.size < values) interleaved = FloatArray(values)
+          buffer.asFloatBuffer().get(interleaved, 0, values)
+          if (channels == 1) System.arraycopy(interleaved, 0, mono, 0, frames)
+          else {
+           val scale = 1f / channels
+           var k = 0
+           for (f in 0 until frames) { var sum = 0f; repeat(channels) { sum += interleaved[k++] }; mono[f] = sum * scale }
+          }
+         } else {
+          if (shorts.size < values) shorts = ShortArray(values)
+          buffer.asShortBuffer().get(shorts, 0, values)
+          val scale = 1f / (32768f * channels)
+          var k = 0
+          for (f in 0 until frames) { var sum = 0; repeat(channels) { sum += shorts[k++] }; mono[f] = sum * scale }
+         }
+         for (f in 0 until frames) { val v = mono[f]; mono[f] = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f }
          val ptsFrame=(info.presentationTimeUs*rate/1_000_000.0).roundToLong()
          // PTS rounding can be +/- 1 frame. Larger gaps reset interpolation and
          // remain zeros on the media timeline, rather than shifting later speech.
          val first=expectedFrame?.takeIf { abs(it-ptsFrame)<=2 } ?: ptsFrame
-         for(frame in 0 until frames) {
-          var mono=0f
-          repeat(channels) { mono+=if(encoding==AudioFormat.ENCODING_PCM_FLOAT) bytes.float else bytes.short/32768f }
-          mono=(mono/channels).let { if(it.isFinite()) it else 0f }
-          resampler.push(first+frame,mono)
-         }
+         // Negative timestamps (priming) are dropped, not shifted.
+         val skip = if (first < 0) min(frames.toLong(), -first).toInt() else 0
+         if (frames > skip) resampler.push(first + skip, mono, skip, frames - skip)
          expectedFrame=first+frames
-         if(duration>0) progress((info.presentationTimeUs*100/duration).toInt().coerceIn(0,99))
+         if(duration>0) {
+          val percent = (info.presentationTimeUs*100/duration).toInt().coerceIn(0,99)
+          if (percent != lastPercent) { lastPercent = percent; progress(percent) }
+         }
         }
         outputEnded=info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
        } finally { codec.releaseOutputBuffer(i,false) }
@@ -98,8 +132,7 @@ object AudioDecoder {
      }
     }
     resampler.finish()
-    flush()
-    require(file.length()>0) { "Decoder produced no audio" }
+    require(written>0 && file.length()>0) { "Decoder produced no audio" }
    }
   } finally { runCatching { decoder?.stop() }; decoder?.release(); extractor.release() }
  }

@@ -12,21 +12,37 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -47,17 +63,73 @@ class MainActivity: ComponentActivity() {
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
   setContent {
-   MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF9EBBFF),secondary=Color(0xFF83D4BC),background=Color(0xFF10131C),surface=Color(0xFF181D29))) { Studio() }
+   MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF9EBBFF),secondary=Color(0xFF83D4BC),background=Color(0xFF10131C),surface=Color(0xFF181D29),surfaceVariant=Color(0xFF222838))) {
+    // The interface is Arabic; keep it right-to-left even on an English system locale.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) { Studio() }
+   }
   }
  }
 }
+
+private enum class Tab(val label: String) { Transcribe("تفريغ"), Watch("مشاهدة"), Models("النماذج"), Settings("الإعدادات") }
+
+/** Whisper language codes, with the languages most likely to be used first. */
+private val languages = listOf(
+ "auto" to "تلقائي", "ar" to "العربية", "en" to "English", "ru" to "Русский", "fr" to "Français", "es" to "Español",
+ "de" to "Deutsch", "tr" to "Türkçe", "fa" to "فارسی", "ur" to "اردو", "hi" to "हिन्दी", "bn" to "বাংলা", "id" to "Indonesia",
+ "ms" to "Melayu", "zh" to "中文", "ja" to "日本語", "ko" to "한국어", "it" to "Italiano", "pt" to "Português", "nl" to "Nederlands",
+ "pl" to "Polski", "uk" to "Українська", "he" to "עברית", "sv" to "Svenska", "el" to "Ελληνικά", "ta" to "தமிழ்", "sw" to "Kiswahili",
+ "so" to "Soomaali", "tl" to "Tagalog", "vi" to "Tiếng Việt", "th" to "ไทย", "az" to "Azərbaycan", "kk" to "Қазақ", "uz" to "Oʻzbek"
+)
+private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
+
+/** Bidi-isolated so "start → end" never flips inside Arabic text. */
+private fun range(a: Long, b: Long) = "⁦${Srt.time(a)} → ${Srt.time(b)}⁩"
+
 @Composable private fun Studio() {
- val context=LocalContext.current
  val s by Sessions.state.collectAsStateWithLifecycle()
- var models by remember { mutableStateOf(false) }
+ var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
+ Scaffold(
+  modifier=Modifier.fillMaxSize(),
+  topBar={
+   Surface { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+     Text("WhisperStudio",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+     Text(tab.label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary)
+    }
+    if(s.running) Text("${s.progress}%",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+   } }
+  },
+  bottomBar={
+   NavigationBar {
+    Tab.entries.forEach { t ->
+     NavigationBarItem(selected=tab==t,onClick={tab=t},label={Text(t.label)},icon={
+      Icon(when(t) { Tab.Transcribe->Icons.Default.Edit; Tab.Watch->Icons.Default.PlayArrow; Tab.Models->Icons.Default.List; Tab.Settings->Icons.Default.Settings },contentDescription=null)
+     })
+    }
+   }
+  }
+ ) { insets ->
+  val modifier=Modifier.padding(insets).fillMaxSize()
+  when(tab) {
+   Tab.Transcribe -> TranscribeScreen(s,modifier,onSettings={tab=Tab.Settings},onModels={tab=Tab.Models},onPlayCue={ ms -> Playback.pendingSeek=ms; tab=Tab.Watch })
+   Tab.Watch -> WatchScreen(s,modifier,onOpen={tab=Tab.Transcribe})
+   Tab.Models -> ModelsScreen(modifier,s)
+   Tab.Settings -> SettingsScreen(s,modifier,onModels={tab=Tab.Models})
+  }
+ }
+ // First launch with nothing installed: start where the user has to begin.
+ LaunchedEffect(Unit) { if(s.uri==null && s.selectedModel.isBlank() && Models.files.value.isEmpty()) tab=Tab.Models }
+}
+
+// ───────────────────────── Transcribe ─────────────────────────
+
+@Composable private fun TranscribeScreen(s: StudioState, modifier: Modifier, onSettings: ()->Unit, onModels: ()->Unit, onPlayCue: (Long)->Unit) {
+ val context=LocalContext.current
+ val scope=rememberCoroutineScope()
  var confirmStart by remember { mutableStateOf(false) }
  var confirmMedia by remember { mutableStateOf<Uri?>(null) }
- val scope=rememberCoroutineScope()
+ var exporting by remember { mutableStateOf(false) }
  val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
  val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
   if(uri!=null) {
@@ -65,58 +137,74 @@ class MainActivity: ComponentActivity() {
    if(s.cues.isNotEmpty()) confirmMedia=uri else scope.launch { selectMedia(context,uri) }
   }
  }
- var exporting by remember { mutableStateOf(false) }
- Scaffold(modifier=Modifier.fillMaxSize(),topBar={
-  Surface { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
-   Column { Text("WhisperStudio",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold); Text("OFFLINE SUBTITLE WORKSPACE",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary) }
-   TextButton(onClick={ models=!models }) { Text(if(models) "Studio" else "Models") }
-  } }
- }) { insets ->
-  if(models) { ModelsScreen(Modifier.padding(insets),s.running); return@Scaffold }
-  Column(Modifier.padding(insets).padding(horizontal=12.dp).fillMaxSize()) {
-   Row(verticalAlignment=Alignment.CenterVertically) {
-    OutlinedButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text("Open media") }
-    Text(s.name,Modifier.padding(start=10.dp).weight(1f),maxLines=1,style=MaterialTheme.typography.bodySmall)
+ val problem = startProblem(s)
+ Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+  Spacer(Modifier.height(2.dp))
+  // File
+  Card(Modifier.fillMaxWidth()) {
+   Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+     Text("الملف",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+     Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+    }
+    FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "تغيير") }
    }
-   if(s.uri!=null) MediaPreview(s) else Box(Modifier.fillMaxWidth().height(150.dp).background(MaterialTheme.colorScheme.surface),contentAlignment=Alignment.Center) { Text("Open a video or audio file",color=MaterialTheme.colorScheme.onSurfaceVariant) }
-   var controls by remember { mutableStateOf(true) }
-   TextButton(onClick={ controls=!controls }) { Text(if(controls) "Hide transcription settings ▴" else "Transcription settings ▾") }
-   if(controls) Settings(s)
-   Text(s.status,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=4.dp))
-   if(s.running) LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
-   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-    Button(enabled=s.uri!=null && s.selectedModel.isNotBlank() && !s.running,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) }) { Text("Transcribe") }
-    if(s.running) OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))}) { Text("Cancel") }
-    else {
-     OutlinedButton(enabled=s.cues.isNotEmpty()&&!exporting,onClick={ exporting=true; val cues=s.cues.toList(); scope.launch { val result=withContext(Dispatchers.IO) { runCatching { export(context,cues,s.name) } }; exporting=false; Toast.makeText(context,result.fold({"Saved to Downloads: $it"},{"Export failed: ${it.message}"}),Toast.LENGTH_LONG).show() } }) { Text("Save .srt") }
-     TextButton(enabled=s.cues.isNotEmpty(),onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",s.cues.joinToString("\n") {it.text})); Toast.makeText(context,"Transcript copied",Toast.LENGTH_SHORT).show() }) { Text("Copy text") }
+  }
+  // Current setup, one tap to change it
+  Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.fillMaxWidth()) {
+   AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.label(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1.4f))
+   AssistChip(onClick=onSettings,label={Text(languageName(s.options.language),maxLines=1)},modifier=Modifier.weight(1f))
+   AssistChip(onClick=onSettings,label={Text(if(s.options.accurate) "دقيق" else "سريع",maxLines=1)},modifier=Modifier.weight(.8f))
+  }
+  // Action
+  if(s.running) {
+   Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
+    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+     Text(s.status,style=MaterialTheme.typography.bodyMedium)
+     LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
+     OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))},modifier=Modifier.fillMaxWidth()) { Text("إيقاف") }
     }
    }
-   HorizontalDivider()
-   Text("SUBTITLE EDITOR · ${s.cues.size} CUES",style=MaterialTheme.typography.labelSmall,modifier=Modifier.padding(vertical=8.dp))
-   CueList(s,Modifier.weight(1f))
+  } else {
+   Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
+   Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+   if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
   }
+  // Results
+  Row(verticalAlignment=Alignment.CenterVertically) {
+   Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+   if(!s.running && s.cues.isNotEmpty()) {
+    TextButton(enabled=!exporting,onClick={ exporting=true; val cues=s.cues.toList(); scope.launch { val result=withContext(Dispatchers.IO) { runCatching { export(context,cues,s.name) } }; exporting=false; Toast.makeText(context,result.fold({"حُفظ في التنزيلات: $it"},{"تعذّر الحفظ: ${it.message}"}),Toast.LENGTH_LONG).show() } }) { Text("حفظ SRT") }
+    TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",s.cues.joinToString("\n") {it.text})); Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() }) { Text("نسخ النص") }
+   }
+  }
+  CueList(s,Modifier.weight(1f),editable=true,onSelect=onPlayCue)
  }
- if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("Replace current subtitles?")},text={Text("Export your edits first if you want to keep a separate copy.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("Transcribe again")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("Keep edits")}})
- confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("Open a new media file?")},text={Text("This clears the current subtitle session. Save your .srt first to keep these edits.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("Open file")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("Keep session")}}) }
+ if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
+ confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("فتح ملف جديد؟")},text={Text("سيُمسح تفريغ الملف الحالي. احفظ SRT أولاً للاحتفاظ بالتعديلات.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("فتح الملف")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("إبقاء الجلسة")}}) }
 }
+
+private fun startProblem(s: StudioState): String? = when {
+ s.uri==null -> "اختر ملف فيديو أو صوت"
+ s.selectedModel.isBlank() -> "حمّل نموذجاً من تبويب النماذج"
+ s.selectedModel !in Models.files.value -> "النموذج المختار غير مثبت"
+ Models.isEnglishOnly(s.selectedModel) && s.options.language !in setOf("auto","en") -> "هذا النموذج إنجليزي فقط · اختر نموذجاً متعدد اللغات"
+ else -> null
+}
+
 private suspend fun selectMedia(context: Context, uri: Uri) {
  val name = withContext(Dispatchers.IO) {
   runCatching {
    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
     ?.use { if (it.moveToFirst()) it.getString(0) else null }
-  }.getOrNull() ?: "Selected media"
+  }.getOrNull() ?: "ملف مختار"
  }
  Sessions.update {
-  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "Ready to transcribe")
+  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "جاهز للتفريغ")
  }
 }
-private fun start(context: Context, permission: androidx.activity.result.ActivityResultLauncher<String>) {
- val session = Sessions.state.value
- if (session.selectedModel.contains(".en") && session.options.language == "ar") {
-  Sessions.update { it.copy(status = "Select the multilingual model for Arabic") }
-  return
- }
+private fun start(context: Context, permission: ActivityResultLauncher<String>) {
+ startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  runCatching { ContextCompat.startForegroundService(context, Intent(context, TranscriptionService::class.java)) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
@@ -124,7 +212,7 @@ private fun start(context: Context, permission: androidx.activity.result.Activit
     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
    }
   }
-  .onFailure { error -> Sessions.update { it.copy(status = "Cannot start: ${error.message.orEmpty()}") } }
+  .onFailure { error -> Sessions.update { it.copy(status = "تعذّر البدء: ${error.message.orEmpty()}") } }
 }
 private fun export(context: Context,cues: List<Cue>,source: String): String {
  val base=source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(80).ifBlank { "subtitles" }
@@ -139,35 +227,14 @@ private fun export(context: Context,cues: List<Cue>,source: String): String {
  } catch(e: Exception) { resolver.delete(uri,null,null); throw e }
  return name
 }
-@Composable private fun Settings(s: StudioState) {
- val files by Models.files.collectAsStateWithLifecycle()
- var expanded by remember { mutableStateOf(false) }
- Column(Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState())) {
-  Box {
-   OutlinedButton(enabled=!s.running,onClick={expanded=true},modifier=Modifier.fillMaxWidth()) { Text(s.selectedModel.ifBlank {"Select a model in Models"},maxLines=1) }
-   DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) { files.forEach { file -> DropdownMenuItem(text={Text(file)},onClick={ Sessions.update {it.copy(selectedModel=file)};expanded=false }) } }
-  }
-  OptionSwitch("Skip silence · Silero in Fast mode",s.options.vad,!s.running) { value -> Sessions.update {it.copy(options=it.options.copy(vad=value))} }
-  if(s.options.vad) {
-   Text("Sensitivity: ${listOf("Low","Medium","Whisper-Sensitive")[s.options.sensitivity]}",style=MaterialTheme.typography.bodySmall)
-   Slider(value=s.options.sensitivity.toFloat(),onValueChange={v->Sessions.update {it.copy(options=it.options.copy(sensitivity=v.toInt()))}},steps=1,valueRange=0f..2f,enabled=!s.running)
-  }
-  OptionSwitch("Whisper / low-volume boost",s.options.boost,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(boost=v))} }
-  OptionSwitch("Vulkan acceleration · optional",s.options.gpu,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(gpu=v))} }
-  OptionSwitch(if(s.options.accurate) "High accuracy · beam 5" else "Fast · prioritize speech",s.options.accurate,!s.running) {v->Sessions.update {it.copy(options=it.options.copy(accurate=v))} }
-  Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-   Text("Language",style=MaterialTheme.typography.bodySmall)
-   listOf("auto" to "Auto","en" to "English","ar" to "العربية").forEach { (code,label) -> FilterChip(selected=s.options.language==code,onClick={Sessions.update {it.copy(options=it.options.copy(language=code))}},enabled=!s.running,label={Text(label)}) }
-  }
-  if(s.selectedModel.contains(".en") && s.options.language=="ar") Text("Arabic requires a multilingual model.",color=MaterialTheme.colorScheme.error)
- }
-}
-@Composable private fun OptionSwitch(label: String,value: Boolean,enabled: Boolean,onChange:(Boolean)->Unit) {
- Row(Modifier.fillMaxWidth().heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically) { Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall); Switch(checked=value,onCheckedChange=onChange,enabled=enabled) }
-}
+
+// ───────────────────────── Watch ─────────────────────────
+
 private object Playback {
  val position = kotlinx.coroutines.flow.MutableStateFlow(0L)
  var seek: ((Long) -> Unit)? = null
+ /** Requested from another tab before the player exists. */
+ var pendingSeek: Long? = null
 }
 
 private class CueTimeline(private val cues: List<Cue>) {
@@ -192,16 +259,46 @@ private class CueTimeline(private val cues: List<Cue>) {
   return (first until low).asSequence().map(cues::get)
    .filter { it.endMs > position }.joinToString("\n") { it.text }
  }
+ /** Index of the last cue that has started, or -1. */
+ fun indexAt(position: Long): Int {
+  var low = 0; var high = cues.size
+  while (low < high) { val m = (low + high) / 2; if (cues[m].startMs <= position) low = m + 1 else high = m }
+  return low - 1
+ }
 }
+
+@Composable private fun WatchScreen(s: StudioState, modifier: Modifier, onOpen: ()->Unit) {
+ if (s.uri == null) {
+  Column(modifier.padding(24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
+   Text("لا يوجد ملف للمشاهدة",style=MaterialTheme.typography.titleMedium)
+   Spacer(Modifier.height(8.dp))
+   Button(onClick=onOpen) { Text("اختر ملفاً من تبويب التفريغ") }
+  }
+  return
+ }
+ Column(modifier) {
+  MediaPlayer(s)
+  val position = Playback.position.collectAsStateWithLifecycle()
+  val timeline = remember(s.cues) { CueTimeline(s.cues) }
+  val current by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
+  Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth().heightIn(min=72.dp)) {
+   Text(current.ifBlank { if(s.cues.isEmpty()) "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول" else "…" },
+    modifier=Modifier.padding(16.dp),style=MaterialTheme.typography.titleMedium,textAlign=TextAlign.Center)
+  }
+  CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
+ }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable private fun MediaPreview(s: StudioState) {
+@Composable private fun MediaPlayer(s: StudioState) {
  val context=LocalContext.current
  val owner=LocalLifecycleOwner.current
  val player=remember(s.uri) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(s.uri!!));prepare() } }
  var error by remember(s.uri) { mutableStateOf<String?>(null) }
  DisposableEffect(player, owner) {
+  Playback.pendingSeek?.let { player.seekTo(it); player.play(); Playback.pendingSeek = null }
   Playback.position.value = player.currentPosition
-  Playback.seek = player::seekTo
+  Playback.seek = { player.seekTo(it); Playback.position.value = it }
   val observer = LifecycleEventObserver { _, event ->
    if (event == Lifecycle.Event.ON_STOP) player.pause()
   }
@@ -226,32 +323,49 @@ private class CueTimeline(private val cues: List<Cue>) {
   owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
    while (isActive) {
     if (player.isPlaying) Playback.position.value = player.currentPosition
-    delay(if (player.isPlaying) 75 else 250)
+    delay(if (player.isPlaying) 50 else 250)
    }
   }
  }
  val position = Playback.position.collectAsStateWithLifecycle()
  val timeline = remember(s.cues) { CueTimeline(s.cues) }
  val text by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
- Box(Modifier.fillMaxWidth().height(180.dp).background(Color.Black)) {
-  AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
-  if(text.isNotBlank()) Text(text,Modifier.align(Alignment.BottomCenter).padding(bottom=38.dp,start=10.dp,end=10.dp).background(Color.Black.copy(alpha=.75f)).padding(5.dp),color=Color.White,style=MaterialTheme.typography.bodyMedium)
-  error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
+ // Video surfaces and transport controls stay left-to-right.
+ CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+  Box(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
+   AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
+   if(text.isNotBlank()) Text(text,Modifier.align(Alignment.BottomCenter).padding(bottom=42.dp,start=12.dp,end=12.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(6.dp)).padding(horizontal=8.dp,vertical=4.dp),color=Color.White,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
+   error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
+  }
  }
 }
-@Composable private fun CueList(s: StudioState,modifier: Modifier) {
+
+// ───────────────────────── Cue list & editor ─────────────────────────
+
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, onSelect: (Long)->Unit) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
- if(s.cues.isEmpty()) Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) { Text("Your subtitles will appear here as each window completes.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
- else LazyColumn(modifier,verticalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(bottom=16.dp)) {
+ val list = rememberLazyListState()
+ if (follow) {
+  val timeline = remember(s.cues) { CueTimeline(s.cues) }
+  val active by remember(timeline) { derivedStateOf { timeline.indexAt(position.value) } }
+  LaunchedEffect(active) { if (active >= 0 && !list.isScrollInProgress) list.animateScrollToItem((active - 1).coerceAtLeast(0)) }
+ }
+ if(s.cues.isEmpty()) Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+  Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "ستظهر الترجمة هنا بعد التفريغ.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+ }
+ else LazyColumn(modifier.fillMaxWidth(),state=list,verticalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=8.dp)) {
   itemsIndexed(s.cues,key={_,c->c.id}) { i,c ->
    val active by remember(c.startMs, c.endMs) {
     derivedStateOf { position.value >= c.startMs && position.value < c.endMs }
    }
-   Surface(color=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().clickable {Playback.seek?.invoke(c.startMs)}) {
-    Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-     Column(Modifier.weight(1f)) { Text("${i+1} · ${Srt.time(c.startMs)} → ${Srt.time(c.endMs)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary); Text(c.text,style=MaterialTheme.typography.bodyMedium) }
-     TextButton(onClick={editing=c},enabled=!s.running) {Text("Edit")}
+   Surface(color=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().clickable {onSelect(c.startMs)}) {
+    Row(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+     Column(Modifier.weight(1f)) {
+      Text("${i+1}  ·  ${range(c.startMs,c.endMs)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+      Text(c.text,style=MaterialTheme.typography.bodyLarge)
+     }
+     if(editable) TextButton(onClick={editing=c},enabled=!s.running) {Text("تعديل")}
     }
    }
   }
@@ -261,34 +375,160 @@ private class CueTimeline(private val cues: List<Cue>) {
 @Composable private fun CueEditor(c: Cue,onDismiss:()->Unit,onSave:(Cue)->Unit,onDelete:()->Unit,onMerge:()->Unit,canMerge: Boolean) {
  var text by remember(c.id) { mutableStateOf(c.text) }; var start by remember(c.id) { mutableStateOf(Srt.time(c.startMs)) }; var end by remember(c.id) { mutableStateOf(Srt.time(c.endMs)) }
  val a=Srt.parse(start);val b=Srt.parse(end);val valid=a!=null&&b!=null&&b>a&&text.isNotBlank()
- AlertDialog(onDismissRequest=onDismiss,title={Text("Edit subtitle")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-  OutlinedTextField(value=text,onValueChange={text=it},label={Text("Subtitle text")})
-  TimeField("Start",start,{start=it}); TimeField("End",end,{end=it})
-  if(!valid) Text("Use HH:MM:SS,mmm. End must follow start.",color=MaterialTheme.colorScheme.error)
-  Row { TextButton(onClick=onDelete) { Text("Delete",color=MaterialTheme.colorScheme.error) }; TextButton(onClick=onMerge,enabled=canMerge) {Text("Merge next")} }
- }},confirmButton={TextButton(enabled=valid,onClick={onSave(c.copy(startMs=a!!,endMs=b!!,text=text.trim()))}){Text("Save")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+ AlertDialog(onDismissRequest=onDismiss,title={Text("تعديل المقطع")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+  OutlinedTextField(value=text,onValueChange={text=it},label={Text("النص")})
+  TimeField("البداية",start,{start=it}); TimeField("النهاية",end,{end=it})
+  if(!valid) Text("الصيغة HH:MM:SS,mmm والنهاية بعد البداية.",color=MaterialTheme.colorScheme.error)
+  Row { TextButton(onClick=onDelete) { Text("حذف",color=MaterialTheme.colorScheme.error) }; TextButton(onClick=onMerge,enabled=canMerge) {Text("دمج مع التالي")} }
+ }},confirmButton={TextButton(enabled=valid,onClick={onSave(c.copy(startMs=a!!,endMs=b!!,text=text.trim()))}){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
 @Composable private fun TimeField(label: String,value: String,onChange:(String)->Unit) {
- Column { OutlinedTextField(value=value,onValueChange=onChange,label={Text("$label · HH:MM:SS,mmm")},singleLine=true)
- Row { TextButton(onClick={Srt.parse(value)?.let {onChange(Srt.time((it-100).coerceAtLeast(0)))}}) {Text("−100 ms")}; TextButton(onClick={Srt.parse(value)?.let {onChange(Srt.time(it+100))}}) {Text("+100 ms")} }
+ Column {
+  OutlinedTextField(value=value,onValueChange=onChange,label={Text(label)},singleLine=true,textStyle=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))
+  Row { TextButton(onClick={Srt.parse(value)?.let {onChange(Srt.time((it-100).coerceAtLeast(0)))}}) {Text("−100 ms")}; TextButton(onClick={Srt.parse(value)?.let {onChange(Srt.time(it+100))}}) {Text("+100 ms")} }
  }
 }
-@Composable private fun ModelsScreen(modifier: Modifier,running: Boolean) {
+
+// ───────────────────────── Models ─────────────────────────
+
+@Composable private fun ModelsScreen(modifier: Modifier, s: StudioState) {
  val files by Models.files.collectAsStateWithLifecycle(); val transfers by Models.transfers.collectAsStateWithLifecycle()
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
- LazyColumn(modifier.fillMaxSize().padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=24.dp)) {
-  item {Text("Models",style=MaterialTheme.typography.headlineMedium);Text("For Arabic, start with Base for speed or Small for a balance of speed and accuracy. Download once, then transcribe offline.",style=MaterialTheme.typography.bodyMedium); OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("Import Local .bin Model")} }
-  val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,"Imported GGML model","Local")}
-  itemsIndexed(specs,key={_,v->v.file}) {_,m ->
-   val t=transfers[m.file];val installed=m.file in files
-   Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-    Text(m.label,fontWeight=FontWeight.SemiBold);Text(m.file,style=MaterialTheme.typography.bodySmall);Text(m.size,style=MaterialTheme.typography.labelSmall)
-    if(t?.busy==true) { if(t.progress>0) LinearProgressIndicator(progress={t.progress},modifier=Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth());Text(t.message,style=MaterialTheme.typography.bodySmall); TextButton(onClick={Models.cancel(m.file)}){Text("Cancel")} }
-    else if(installed) Row { TextButton(enabled=!running,onClick={Sessions.update {it.copy(selectedModel=m.file)}}){Text(if(Sessions.state.collectAsStateWithLifecycle().value.selectedModel==m.file)"Selected" else "Use model")};TextButton(enabled=!running,onClick={delete=m.file}){Text("Delete")} }
-    else { t?.message?.takeIf {it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall)};Button(onClick={Models.download(m)}){Text("Download")} }
-   } }
+ val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}
+ LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
+  item {
+   Text("للعربي على S23 Ultra: ابدأ بـ Small للسرعة، أو Large v3 Turbo للدقة. للروسي: Turbo أو النموذج المخصص للروسية.",style=MaterialTheme.typography.bodyMedium)
+   Spacer(Modifier.height(6.dp))
+   OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد نموذج .bin من الجهاز")}
+  }
+  ModelGroup.entries.forEach { group ->
+   val inGroup = specs.filter { it.group == group }
+   if (inGroup.isEmpty()) return@forEach
+   item(key="h-${group.name}") {
+    Column(Modifier.padding(top=8.dp)) {
+     Text(group.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
+     Text(group.note,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+   }
+   items(inGroup,key={it.file}) { m ->
+    val t=transfers[m.file];val installed=m.file in files;val selected=s.selectedModel==m.file
+    Card(Modifier.fillMaxWidth(),colors=if(selected) CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer) else CardDefaults.cardColors()) {
+     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+      Row(verticalAlignment=Alignment.CenterVertically) {
+       Text(m.label,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+       if(m.recommended) Text("موصى به",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+      }
+      if(m.note.isNotBlank()) Text(m.note,style=MaterialTheme.typography.bodySmall)
+      Text("${m.size} · ${m.file}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+      if(t?.busy==true) {
+       if(t.progress>0) LinearProgressIndicator(progress={t.progress},modifier=Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
+       Text(t.message,style=MaterialTheme.typography.bodySmall)
+       TextButton(onClick={Models.cancel(m.file)}){Text("إلغاء")}
+      } else if(installed) Row {
+       if(selected) Text("المستخدم الآن",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
+       else TextButton(enabled=!s.running,onClick={Models.select(m.file)}){Text("استخدام")}
+       TextButton(enabled=!s.running,onClick={delete=m.file}){Text("حذف")}
+      } else {
+       t?.message?.takeIf {it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
+       if(m.url!=null) Button(onClick={Models.download(m)}){Text("تنزيل")}
+      }
+     }
+    }
+   }
   }
  }
- delete?.let {name->AlertDialog(onDismissRequest={delete=null},title={Text("Delete model?")},text={Text(name)},confirmButton={TextButton(onClick={Models.delete(name);delete=null}){Text("Delete")}},dismissButton={TextButton(onClick={delete=null}){Text("Cancel")}})}
+ delete?.let {name->AlertDialog(onDismissRequest={delete=null},title={Text("حذف النموذج؟")},text={Text(name)},confirmButton={TextButton(onClick={Models.delete(name);delete=null}){Text("حذف")}},dismissButton={TextButton(onClick={delete=null}){Text("إلغاء")}})}
+}
+
+// ───────────────────────── Settings ─────────────────────────
+
+@Composable private fun SettingsScreen(s: StudioState, modifier: Modifier, onModels: ()->Unit) {
+ val files by Models.files.collectAsStateWithLifecycle()
+ val o = s.options
+ val enabled = !s.running
+ fun set(f: (Options)->Options) = Sessions.update { it.copy(options=f(it.options)) }
+ var pickLanguage by remember { mutableStateOf(false) }
+ var pickModel by remember { mutableStateOf(false) }
+ Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+  if(s.running) Text("الإعدادات مقفلة أثناء التفريغ.",color=MaterialTheme.colorScheme.secondary,style=MaterialTheme.typography.bodySmall)
+  Section("النموذج واللغة") {
+   SettingRow("النموذج", if(s.selectedModel.isBlank()) "لم يُختر" else Models.label(s.selectedModel)) {
+    Box {
+     TextButton(enabled=enabled,onClick={ if(files.isEmpty()) onModels() else pickModel=true }) { Text(if(files.isEmpty()) "تنزيل" else "تغيير") }
+     DropdownMenu(expanded=pickModel,onDismissRequest={pickModel=false}) {
+      files.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ Models.select(f); pickModel=false }) }
+     }
+    }
+   }
+   SettingRow("لغة الكلام", languageName(o.language)) { TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("تغيير") } }
+   Hint("التحديد اليدوي للغة أسرع وأدق من «تلقائي» عندما يكون الملف بلغة واحدة.")
+   if(Models.isEnglishOnly(s.selectedModel) && o.language !in setOf("auto","en")) Text("النموذج الحالي إنجليزي فقط.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+  }
+  Section("الجودة والسرعة") {
+   Text("الوضع",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FilterChip(selected=!o.accurate,onClick={set { it.copy(accurate=false) }},enabled=enabled,label={Text("سريع")})
+    FilterChip(selected=o.accurate,onClick={set { it.copy(accurate=true) }},enabled=enabled,label={Text("دقيق · Beam 5")})
+   }
+   Hint(if(o.accurate) "يبحث بين عدة احتمالات ويعيد فك المقاطع المشكوك فيها. أبطأ بمرتين إلى ثلاث." else "قراءة واحدة لكل مقطع مع تقصير نافذة المُرمّز للمقاطع القصيرة.")
+   Text("عدد الأنوية · تلقائي = ${Cpu.performanceCores}",style=MaterialTheme.typography.bodyMedium)
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(0,3,4,5,6,8).forEach { n -> FilterChip(selected=o.threads==n,onClick={set { it.copy(threads=n) }},enabled=enabled,label={Text(if(n==0) "تلقائي" else "$n")}) }
+   }
+   Hint("الأنوية الكبيرة فقط أسرع عادة؛ الأنوية الموفّرة للطاقة تبطئ الباقي.")
+   Toggle("تسريع Vulkan · تجريبي",o.vulkanHint(),o.gpu,enabled) { v -> set { it.copy(gpu=v) } }
+  }
+  Section("الصمت والتوقيت") {
+   Toggle("تخطّي الصمت · Silero","يكشف الكلام في الملف كله ثم يقطّع على السكتات الحقيقية، فيسرّع ويمنع قطع الكلمات.",o.vad,enabled) { v -> set { it.copy(vad=v) } }
+   if(o.vad) {
+    Text("الحساسية: ${listOf("منخفضة","متوسطة","عالية · للهمس")[o.sensitivity]}",style=MaterialTheme.typography.bodyMedium)
+    Slider(value=o.sensitivity.toFloat(),onValueChange={v->set { it.copy(sensitivity=v.toInt()) }},steps=1,valueRange=0f..2f,enabled=enabled)
+    Toggle("ضبط التوقيت على الكلام","يقصّ بداية ونهاية كل مقطع على حدود الكلام المكتشف، فلا تظهر الترجمة قبل الكلام أو تبقى بعده.",o.snap,enabled) { v -> set { it.copy(snap=v) } }
+   }
+   Text("أقصى طول للسطر",style=MaterialTheme.typography.bodyMedium)
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(0 to "بلا حد",32 to "32",42 to "42",60 to "60").forEach { (n,label) -> FilterChip(selected=o.maxChars==n,onClick={set { it.copy(maxChars=n) }},enabled=enabled,label={Text(label)}) }
+   }
+   Hint("أسطر أقصر = توقيت أدق لكل جملة. 42 حرفاً معيار الترجمة الشائع.")
+   Toggle("تعزيز الصوت المنخفض","يرفع الأصوات الخافتة قبل التفريغ.",o.boost,enabled) { v -> set { it.copy(boost=v) } }
+  }
+  Section("الخصوصية") {
+   Hint("كل التفريغ يتم على جهازك. الإنترنت يُستخدم فقط لتنزيل النماذج.")
+  }
+ }
+ if(pickLanguage) AlertDialog(onDismissRequest={pickLanguage=false},title={Text("لغة الكلام")},text={
+  LazyColumn(Modifier.heightIn(max=420.dp)) {
+   items(languages,key={it.first}) { (code,label) ->
+    Row(Modifier.fillMaxWidth().clickable { set { it.copy(language=code) }; pickLanguage=false }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+     RadioButton(selected=o.language==code,onClick=null)
+     Text(label,Modifier.padding(start=10.dp).weight(1f))
+     Text(code,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+   }
+  }
+ },confirmButton={TextButton(onClick={pickLanguage=false}){Text("إغلاق")}})
+}
+private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المعالج على بعض الأجهزة؛ يعود للمعالج تلقائياً عند الفشل." else "المعالج مع Flash Attention هو الأسرع والأكثر ثباتاً عادة."
+
+@Composable private fun Section(title: String, content: @Composable ColumnScope.()->Unit) {
+ Card(Modifier.fillMaxWidth()) {
+  Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+   Text(title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
+   content()
+  }
+ }
+}
+@Composable private fun SettingRow(label: String, value: String, action: @Composable ()->Unit) {
+ Row(verticalAlignment=Alignment.CenterVertically) {
+  Column(Modifier.weight(1f)) { Text(label,style=MaterialTheme.typography.bodyMedium); Text(value,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis) }
+  action()
+ }
+}
+@Composable private fun Hint(text: String) = Text(text,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+@Composable private fun Toggle(label: String, hint: String, value: Boolean, enabled: Boolean, onChange: (Boolean)->Unit) {
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+  Column(Modifier.weight(1f).padding(end=8.dp)) { Text(label,style=MaterialTheme.typography.bodyMedium); Text(hint,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+  Switch(checked=value,onCheckedChange=onChange,enabled=enabled)
+ }
 }

@@ -2,7 +2,9 @@
 
 #include "speech_window.h"
 #include <whisper.h>
+#include <atomic>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -10,47 +12,70 @@
 namespace studio {
 using VadModel = std::unique_ptr<whisper_vad_context, decltype(&whisper_vad_free)>;
 
-inline VadModel load_vad(const char *path) {
+inline VadModel load_vad(const char *path, int threads) {
     auto settings = whisper_vad_default_context_params();
-    settings.n_threads = 1;
+    settings.n_threads = std::max(1, threads);
     settings.use_gpu = false;
     return VadModel(path && *path ? whisper_vad_init_from_file_with_params(path, settings) : nullptr,
                     whisper_vad_free);
 }
 
-inline std::optional<std::vector<SpeechWindow>> detect_speech(
-    whisper_vad_context *model, const float *pcm, std::size_t count, int sensitivity) {
-    if (!model) return std::nullopt;
+struct SpeechMap {
+    std::vector<SpeechWindow> tight;  // close to the spoken words: used to trim cue times
+    std::vector<SpeechWindow> padded; // generous: used to choose transcription windows
+};
 
-    constexpr float thresholds[] = {0.65f, 0.45f, 0.25f};
-    auto options = whisper_vad_default_params();
-    options.threshold = thresholds[sensitivity];
-    options.min_speech_duration_ms = 130;
-    options.min_silence_duration_ms = 300;
-    options.speech_pad_ms = 500;
-    auto segments = std::unique_ptr<whisper_vad_segments, decltype(&whisper_vad_free_segments)>(
-        whisper_vad_segments_from_samples(model, options, pcm, static_cast<int>(count)),
-        whisper_vad_free_segments);
-    if (!segments) return std::nullopt;
-
-    std::vector<SpeechWindow> ranges;
-    // Keep short gaps between phrases for context; only avoid long pauses.
-    constexpr std::size_t join_gap = 3 * WHISPER_SAMPLE_RATE;
-    const auto sample = [count](float centiseconds) {
-        return static_cast<std::size_t>(std::clamp(
-            std::llround(centiseconds * (WHISPER_SAMPLE_RATE / 100.0)),
-            0LL, static_cast<long long>(count)));
+namespace detail {
+inline void append_segments(whisper_vad_segments *segments, std::size_t origin, std::size_t limit,
+                            std::vector<SpeechWindow> &out) {
+    const auto sample = [](float centiseconds) {
+        return static_cast<std::size_t>(std::max(0LL, std::llround(centiseconds * (WHISPER_SAMPLE_RATE / 100.0))));
     };
-    for (int i = 0, n = whisper_vad_segments_n_segments(segments.get()); i < n; ++i) {
-        const auto start = sample(whisper_vad_segments_get_segment_t0(segments.get(), i));
-        const auto end = sample(whisper_vad_segments_get_segment_t1(segments.get(), i));
-        if (end <= start) continue;
-        if (!ranges.empty() && start <= ranges.back().end + join_gap) {
-            ranges.back().end = std::max(ranges.back().end, end);
-        } else {
-            ranges.push_back({start, end, true});
-        }
+    for (int i = 0, n = whisper_vad_segments_n_segments(segments); i < n; ++i) {
+        const auto start = std::min(limit, origin + sample(whisper_vad_segments_get_segment_t0(segments, i)));
+        const auto end = std::min(limit, origin + sample(whisper_vad_segments_get_segment_t1(segments, i)));
+        if (end > start) out.push_back({start, end, true});
     }
-    return ranges;
+}
+}
+
+// Runs Silero over the whole decoded file once, in blocks, so the transcriber
+// can place windows on real pauses instead of at fixed 30 s marks.
+inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const float *pcm, std::size_t total,
+                                           int sensitivity, const std::atomic<bool> &cancelled,
+                                           const std::function<void(int)> &progress) {
+    if (!model) return std::nullopt;
+    constexpr float thresholds[] = {0.6f, 0.45f, 0.3f};
+    auto tight = whisper_vad_default_params();
+    tight.threshold = thresholds[std::clamp(sensitivity, 0, 2)];
+    tight.min_speech_duration_ms = 120;
+    tight.min_silence_duration_ms = 120;
+    tight.max_speech_duration_s = 25.0f;
+    tight.speech_pad_ms = 80;
+    tight.samples_overlap = 0.0f;
+    auto padded = tight;
+    padded.min_silence_duration_ms = 400;
+    padded.speech_pad_ms = 250;
+
+    // Blocks end on a 512-sample Silero frame boundary. Speech that crosses a
+    // block edge is re-joined by merge_ranges below.
+    constexpr std::size_t block = 512 * 3750; // 120 s
+    SpeechMap map;
+    for (std::size_t origin = 0; origin < total; origin += block) {
+        if (cancelled) return std::nullopt;
+        const std::size_t count = std::min(block, total - origin);
+        if (count < 512) break;
+        if (!whisper_vad_detect_speech(model, pcm + origin, static_cast<int>(count))) return std::nullopt;
+        using Segments = std::unique_ptr<whisper_vad_segments, decltype(&whisper_vad_free_segments)>;
+        Segments a(whisper_vad_segments_from_probs(model, tight), whisper_vad_free_segments);
+        Segments b(whisper_vad_segments_from_probs(model, padded), whisper_vad_free_segments);
+        if (!a || !b) return std::nullopt;
+        detail::append_segments(a.get(), origin, total, map.tight);
+        detail::append_segments(b.get(), origin, total, map.padded);
+        progress(static_cast<int>(std::min<std::size_t>(100, (origin + count) * 100 / total)));
+    }
+    map.tight = merge_ranges(std::move(map.tight), 0);
+    map.padded = merge_ranges(std::move(map.padded), WHISPER_SAMPLE_RATE / 5);
+    return map;
 }
 }

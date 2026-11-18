@@ -11,8 +11,9 @@ import java.util.Locale
 import java.util.UUID
 
 data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long, val endMs: Long, val text: String)
-data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val boost: Boolean = false, val gpu: Boolean = false, val accurate: Boolean = false, val language: String = "auto")
-data class StudioState(val uri: String? = null, val name: String = "No media selected", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "Ready · all transcription stays on this device", val selectedModel: String = "", val options: Options = Options())
+/** threads = 0 means automatic (performance cores). maxChars = 0 keeps Whisper's own sentence-length cues. */
+data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val boost: Boolean = false, val gpu: Boolean = false, val accurate: Boolean = false, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true)
+data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options())
 
 object Srt {
  fun time(ms: Long): String { val v = ms.coerceAtLeast(0); return String.format(Locale.US,"%02d:%02d:%02d,%03d",v/3600000,v/60000%60,v/1000%60,v%1000) }
@@ -41,7 +42,7 @@ object Sessions {
    val a=j.optJSONArray("cues")?:JSONArray()
    val cues=(0 until a.length()).map { val v=a.getJSONObject(it); Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text")) }
    val o=j.optJSONObject("options")?:JSONObject()
-   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","No media selected"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),o.optBoolean("boost"),o.optBoolean("gpu", false) && !j.optBoolean("running"),o.optBoolean("accurate"),o.optString("language","auto")),status=if(j.optBoolean("running")) "Previous run was interrupted; saved cues restored" else "Saved session restored")
+   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),o.optBoolean("boost"),o.optBoolean("gpu", false) && !j.optBoolean("running"),o.optBoolean("accurate"),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true)),status=if(j.optBoolean("running")) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
   scope.launch {
    state.map { it.copy(progress = 0, status = "") }.distinctUntilChanged()
@@ -69,16 +70,30 @@ object Sessions {
   val s = state.value
   val o=s.options
   val j=JSONObject().put("uri",s.uri?:"").put("name",s.name).put("model",s.selectedModel).put("running",s.running)
-   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("boost",o.boost).put("gpu",o.gpu).put("accurate",o.accurate).put("language",o.language))
+   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("boost",o.boost).put("gpu",o.gpu).put("accurate",o.accurate).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
    .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
  }
 }
+/** Big-core count: Snapdragon 8 Gen 2 (S23 Ultra) has 1+2+2 fast cores and 3 efficiency
+ * cores. Whisper threads synchronise every layer, so slow cores hold everyone back. */
+object Cpu {
+ val performanceCores: Int by lazy {
+  val freqs = (0 until Runtime.getRuntime().availableProcessors()).mapNotNull { cpu ->
+   runCatching { File("/sys/devices/system/cpu/cpu$cpu/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
+  }
+  val top = freqs.maxOrNull()
+  val count = if (top == null) 4 else freqs.count { it >= top * 7 / 10 }
+  count.coerceIn(2, 8)
+ }
+ fun threads(option: Int) = if (option in 1..8) option else performanceCores
+}
+
 object NativeEngine {
  init { System.loadLibrary("whisperstudio") }
  external fun reset()
  external fun cancel()
- external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, boost: Boolean, accurate: Boolean, language: String, callback: Callback)
+ external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, boost: Boolean, accurate: Boolean, language: String, threads: Int, maxChars: Int, snap: Boolean, callback: Callback)
  interface Callback {
   fun onSegment(start: Long, end: Long, utf8: ByteArray)
   fun onProgress(percent: Int, message: String)

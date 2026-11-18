@@ -43,13 +43,15 @@ class TranscriptionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var destroyed = false
     private var lastNotificationMs = 0L
+    private var decodeSeconds = 0.0
+    private var runStarted = 0L
 
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
         notificationManager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Transcription", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL, "التفريغ", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -64,7 +66,7 @@ class TranscriptionService : Service() {
         val source = session.uri
         val model = File(Models.directory, session.selectedModel)
         if (source == null || session.selectedModel.isBlank() || !model.isFile) {
-            Sessions.update { it.copy(status = "Select media and an installed model first") }
+            Sessions.update { it.copy(status = "اختر ملفاً ونموذجاً مثبتاً أولاً") }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -75,17 +77,18 @@ class TranscriptionService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
         try {
-            startForeground(NOTIFICATION_ID, notification("Preparing offline transcription", 0), serviceType)
+            startForeground(NOTIFICATION_ID, notification("تجهيز التفريغ", 0), serviceType)
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WhisperStudio:transcribe")
                 .apply { acquire(6 * 60 * 60 * 1000L) }
         } catch (e: RuntimeException) {
-            Sessions.update { it.copy(status = "Unable to start transcription: ${e.message.orEmpty()}") }
+            Sessions.update { it.copy(status = "تعذّر بدء التفريغ: ${e.message.orEmpty()}") }
             finishService()
             return START_NOT_STICKY
         }
 
-        Sessions.update { it.copy(running = true, cues = emptyList(), progress = 0, status = "Preparing audio") }
+        runStarted = SystemClock.elapsedRealtime()
+        Sessions.update { it.copy(running = true, cues = emptyList(), progress = 0, status = "تجهيز الصوت") }
         worker = scope.launch {
             var failure: Exception? = null
             try {
@@ -101,9 +104,9 @@ class TranscriptionService : Service() {
                     val error = failure
                     Sessions.update {
                         when {
-                            cancelled.get() -> it.copy(running = false, status = "Cancelled · completed cues kept")
-                            error != null -> it.copy(running = false, status = "Transcription failed: ${error.message.orEmpty()}")
-                            else -> it.copy(running = false, progress = 100, status = "Complete · ${it.cues.size} cues ready")
+                            cancelled.get() -> it.copy(running = false, status = "أُلغي · احتُفظ بالمقاطع المكتملة")
+                            error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}")
+                            else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}")
                         }
                     }
                     try {
@@ -121,9 +124,11 @@ class TranscriptionService : Service() {
         val pcm = File.createTempFile("studio-audio-", ".pcm", cacheDir)
         try {
             Sessions.save()
+            val started = SystemClock.elapsedRealtime()
             AudioDecoder.decode(this, uri, pcm, cancelled::get) { percent ->
-                report(percent / 5, "Preparing audio · $percent%")
+                report(percent / 10, "فك ترميز الصوت · $percent%")
             }
+            decodeSeconds = (SystemClock.elapsedRealtime() - started) / 1000.0
             // The engine uses process-wide cancellation. The mutex keeps runs isolated
             // if the OS tears down and recreates the service during a native call.
             engineLock.withLock {
@@ -146,7 +151,7 @@ class TranscriptionService : Service() {
 
     private fun infer(session: StudioState, model: File, pcm: File) {
         val settings = session.options
-        val detector = if (settings.vad && !settings.accurate) {
+        val detector = if (settings.vad) {
             runCatching { provisionDetector() }.getOrDefault("")
         } else ""
         val batch = mutableListOf<Cue>()
@@ -159,14 +164,15 @@ class TranscriptionService : Service() {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
                 settings.sensitivity, settings.boost, settings.accurate,
-                if (session.selectedModel.contains(".en")) "en" else settings.language,
+                if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
+                Cpu.threads(settings.threads), settings.maxChars, settings.snap,
                 object : NativeEngine.Callback {
                     override fun onSegment(start: Long, end: Long, utf8: ByteArray) {
                         batch += Cue(startMs = start, endMs = end, text = utf8.toString(Charsets.UTF_8).trim())
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()
-                        report(20 + percent * 4 / 5, message)
+                        report(10 + percent * 9 / 10, message)
                     }
                 }
             )
@@ -189,6 +195,11 @@ class TranscriptionService : Service() {
             }
         }
         return destination.absolutePath
+    }
+
+    private fun elapsed(): String {
+        val total = (SystemClock.elapsedRealtime() - runStarted) / 1000
+        return String.format(java.util.Locale.US, "%d:%02d (فك الترميز %.1f ث)", total / 60, total % 60, decodeSeconds)
     }
 
     private fun checkCancellation() {
@@ -225,14 +236,14 @@ class TranscriptionService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, false)
-            .addAction(0, "Cancel", cancel)
+            .addAction(0, "إلغاء", cancel)
             .build()
     }
 
     private fun requestCancellation() {
         cancelled.set(true)
         synchronized(engineCancellationLock) { if (ownsEngine.get()) NativeEngine.cancel() }
-        Sessions.update { it.copy(status = "Stopping · keeping completed cues") }
+        Sessions.update { it.copy(status = "جارٍ الإيقاف · مع الاحتفاظ بالمقاطع المكتملة") }
     }
 
     private fun finishService() {
@@ -244,7 +255,7 @@ class TranscriptionService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         requestCancellation()
-        Sessions.update { it.copy(running = false, status = "Android background time limit reached · completed cues kept") }
+        Sessions.update { it.copy(running = false, status = "بلغ أندرويد حدّ وقت الخلفية · احتُفظ بالمقاطع المكتملة") }
         finishService()
     }
 
