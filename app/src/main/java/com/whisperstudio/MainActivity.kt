@@ -84,7 +84,9 @@ private val languages = listOf(
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
 
 /** Bidi-isolated so "start → end" never flips inside Arabic text. */
-private fun range(a: Long, b: Long) = "⁦${Srt.time(a)} → ${Srt.time(b)}⁩"
+private val isolateLtr = Char(0x2066)
+private val popIsolate = Char(0x2069)
+private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(b)}$popIsolate"
 
 @Composable private fun Studio() {
  val s by Sessions.state.collectAsStateWithLifecycle()
