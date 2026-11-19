@@ -79,6 +79,14 @@ account, or audio upload. Internet is used only when downloading a model.
   cues as blocks in their speaker colours and word ticks: scrub, tap to jump, drag cue edges
   (bounded by the neighbours), set start/end at the playhead, split at the playhead (on the
   nearest word start). All edits are undoable.
+- **v2.9 context assistant**: an optional on-device language model (Qwen3-4B-Instruct-2507,
+  Q4_K_M, via llama.cpp in a separate library whose symbols stay private) reads the transcript
+  in context. Proofreading sends uncertain words marked, accepts a line only when it stays close
+  to the original (≤ about half the words changed), keeps timing, marks the cue and keeps its
+  previous text for one-tap restore; all corrections are one undo step. A translator brief
+  (topic, speakers, names and terms, dialect phrases with meaning) is saved as a text file.
+  Prompts live in `assets/assistant/prompts.json` and are exercised in CI by
+  `tools/assistant_check.py` through llama-server built from the same llama.cpp tag.
 
 ## Use
 

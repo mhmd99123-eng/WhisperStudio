@@ -39,6 +39,12 @@
   https://huggingface.co/Ceva-IP/DPDFNet
   The speaker and enhancement models are downloaded from the sherpa-onnx releases at build
   time and bundled under `assets/speech/` for offline use.
+- llama.cpp b12538 (including its own ggml) — MIT, Georgi Gerganov and contributors.
+  Built from source at build time into `libstudiollm.so` for the context assistant.
+  https://github.com/ggml-org/llama.cpp/tree/b12538
+- Qwen3-4B-Instruct-2507 (GGUF Q4_K_M by lmstudio-community) — Apache-2.0, Alibaba Qwen.
+  Optional download from the Models tab, checksum-verified; not bundled.
+  https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
 
 Application MIT licensing does not replace component licenses. Preserve upstream
 licenses and notices with any redistributed source or binary package.
