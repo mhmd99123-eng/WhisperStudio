@@ -849,7 +849,7 @@ private object Power {
  * core set. This keeps the app on screen at minimum brightness with a black
  * OLED image (almost no battery) until the job ends or the screen is touched. */
 @Composable private fun PerformanceScreen(s: StudioState, burn: BurnState, onExit: () -> Unit) {
- val activity = LocalContext.current as? android.app.Activity
+ val activity = androidx.activity.compose.LocalActivity.current
  DisposableEffect(activity) {
   val window = activity?.window
   val previous = window?.attributes?.screenBrightness
