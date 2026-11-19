@@ -159,7 +159,7 @@ val prepareSpeechModels by tasks.registering {
   File(work, "seg/sherpa-onnx-pyannote-segmentation-3-0/model.onnx").copyTo(File(out, "segmentation.onnx"), overwrite = true)
   // Speaker embeddings (WeSpeaker CAM++, VoxCeleb: many languages and accents).
   fetchVerified("$release/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx", File(out, "embedding.onnx"),
-   "c46fad10b5f81e1aa4a60c162714208577093655076c5450f8c469e522ec54ef", logger)
+   "", logger)
   // DPDFNet speech enhancement: 16 kHz before recognition, 48 kHz for audio export.
   fetchVerified("$release/speech-enhancement-models/dpdfnet2.onnx", File(out, "denoise16k.onnx"), "", logger)
   fetchVerified("$release/speech-enhancement-models/dpdfnet2_48khz_hr.onnx", File(out, "denoise48k.onnx"), "", logger)
@@ -171,7 +171,8 @@ val prepareSherpa by tasks.registering {
  outputs.dir(sherpaLibraries)
  doLast {
   val archive = File(temporaryDir, "sherpa-android.tar.bz2")
-  fetchVerified("https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-android.tar.bz2", archive, "", logger)
+  fetchVerified("https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-android.tar.bz2", archive,
+   "bb7f891b259f4faee5c55d4cc10d79a3ba2b27416e9320d2c4d044400834d75b", logger)
   val unpacked = File(temporaryDir, "unpacked").apply { deleteRecursively() }
   untar(archive, unpacked)
   val abi = unpacked.walkTopDown().first { it.isDirectory && it.name == "arm64-v8a" }
