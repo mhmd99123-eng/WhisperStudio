@@ -18,8 +18,9 @@ struct Word {
     bool sentence_end = false; // . ! ? ؟ …
     bool clause_end = false;   // , ، ; ؛ :
     bool segment_end = false;  // Whisper closed a segment after this word
+    float p = 1.f;             // lowest token probability in the word
 };
-struct LaidCue { std::string text; int64_t start; int64_t end; };
+struct LaidCue { std::string text; int64_t start; int64_t end; std::vector<float> conf = {}; };
 
 inline bool ends_sentence(const std::string &word) {
     static const char *marks[] = {".", "!", "?", "\xD8\x9F" /* ؟ */, "\xE2\x80\xA6" /* … */};
@@ -36,8 +37,8 @@ inline std::vector<Word> words_of_segment(const std::vector<Piece> &tokens, int6
     std::vector<Word> words;
     for (const auto &t : tokens) {
         if (t.text.empty()) continue;
-        if (words.empty() || t.text[0] == ' ') { Word w; w.text = t.text; w.start = t.t0; w.end = t.t1; words.push_back(w); }
-        else { words.back().text += t.text; words.back().end = t.t1; }
+        if (words.empty() || t.text[0] == ' ') { Word w; w.text = t.text; w.start = t.t0; w.end = t.t1; w.p = t.p; words.push_back(w); }
+        else { words.back().text += t.text; words.back().end = t.t1; words.back().p = std::min(words.back().p, t.p); }
     }
     int total = 0;
     for (auto &w : words) { w.text = trim(w.text); w.chars = utf8_length(w.text); total += w.chars + 1; }
@@ -143,6 +144,7 @@ inline std::vector<LaidCue> layout_cues(const std::vector<Word> &words, int max_
         cue.text = max_lines >= 2 ? two_lines(words, a, b, max_chars) : two_lines(words, a, b, 0);
         cue.start = words[a].start;
         cue.end = std::max(words[b - 1].end, cue.start + 1);
+        for (int k = a; k < b; ++k) cue.conf.push_back(words[k].p);
         out.push_back(cue);
     }
     return out;

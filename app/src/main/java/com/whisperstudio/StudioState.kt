@@ -10,12 +10,16 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
-data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long, val endMs: Long, val text: String)
+/** doubt: indices (in whitespace-separated words of [text]) of words the model was unsure about. */
+data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long, val endMs: Long, val text: String, val doubt: List<Int> = emptyList(), val lang: String = "")
 /** quality: 0 fast, 1 balanced (default), 2 accurate (beam 5).
  * threads = 0 means automatic (fast cores currently available). maxChars = 0 keeps Whisper's sentence-length cues.
  * prompt: names and terms that bias recognition. translate: output English. */
 /** enhance: 0 none, 1 light, 2 whisper, 3 noisy. lines: 1 or 2 per cue. secondPass: re-check quiet sounds that produced no text. */
-data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhance: Int = 1, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true) {
+data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhance: Int = 1, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true,
+ /** Languages the video may contain; detection is limited to these when set. */
+ val languages: List<String> = emptyList(),
+ val burnSize: Int = 1, val burnBox: Boolean = false, val burnRaised: Boolean = false) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
@@ -44,6 +48,39 @@ object Srt {
   append('\n')
  }
  fun render(cues: List<Cue>): String = cues.sortedBy { it.startMs }.mapIndexed { i,c -> "${i+1}\n${time(c.startMs)} --> ${time(c.endMs)}\n${c.text.trim()}\n" }.joinToString("\n")
+ /** Reads SRT or WebVTT. Unknown blocks are skipped; cue text keeps its line breaks. */
+ fun parseFile(raw: String): List<Cue> {
+  val text = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+  val timing = Regex("""^\s*((?:\d{1,3}:)?\d{1,2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d{1,3}:)?\d{1,2}:\d{2}[,.]\d{1,3})""")
+  fun ms(t: String): Long? {
+   val parts = t.replace(',', '.').split(':')
+   val (sec, frac) = parts.last().split('.').let { it[0].toLongOrNull() to it.getOrElse(1) { "0" }.padEnd(3, '0').take(3).toLongOrNull() }
+   if (sec == null || frac == null) return null
+   val h = if (parts.size == 3) parts[0].toLongOrNull() ?: return null else 0L
+   val m = parts[parts.size - 2].toLongOrNull() ?: return null
+   return h * 3600000 + m * 60000 + sec * 1000 + frac
+  }
+  val out = mutableListOf<Cue>()
+  for (block in text.split(Regex("\n\\s*\n"))) {
+   val lines = block.lines().filter { it.isNotBlank() }
+   val at = lines.indexOfFirst { timing.containsMatchIn(it) }
+   if (at < 0) continue
+   val m = timing.find(lines[at])!!
+   val start = ms(m.groupValues[1]) ?: continue
+   val end = ms(m.groupValues[2]) ?: continue
+   // Drop simple formatting tags (<i>, <b>, <font …>, {\an8}).
+   val body = lines.drop(at + 1).joinToString("\n") { it.replace(Regex("<[^>]+>|\\{\\\\[^}]*\\}"), "").trim() }.trim()
+   if (body.isNotEmpty() && end > start) out += Cue(startMs = start, endMs = end, text = body)
+  }
+  return out.sortedBy { it.startMs }
+ }
+ /** Subtitle files from older tools are often Windows-1256 (Arabic) rather than UTF-8. */
+ fun decode(bytes: ByteArray): String {
+  val utf8 = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+   .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+  return runCatching { utf8.decode(java.nio.ByteBuffer.wrap(bytes)).toString() }
+   .getOrElse { String(bytes, charset("windows-1256")) }
+ }
  fun validate(cue: Cue): Boolean = cue.startMs >= 0 && cue.endMs > cue.startMs && cue.text.isNotBlank()
 
  private fun letters(s: String) = s.codePointCount(0, s.length)
@@ -118,9 +155,11 @@ object Sessions {
   runCatching {
    val j=JSONObject(File(context.filesDir,"session.json").readText())
    val a=j.optJSONArray("cues")?:JSONArray()
-   val cues=(0 until a.length()).map { val v=a.getJSONObject(it); Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text")) }
+   val cues=(0 until a.length()).map { val v=a.getJSONObject(it); Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text"),v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang","")) }
    val o=j.optJSONObject("options")?:JSONObject()
-   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true)),
+   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
+    o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
+    o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optBoolean("burnRaised")),
     resumeMs=(if(j.optBoolean("running")) cues.lastOrNull()?.endMs else j.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
     status=if(j.optBoolean("running")) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
@@ -139,7 +178,9 @@ object Sessions {
                  else merged.sortedBy(Cue::startMs))
   }
  }
- fun edit(cue: Cue) { if(Srt.validate(cue)) update { it.copy(cues=it.cues.map { old -> if(old.id==cue.id) cue else old }.sortedBy(Cue::startMs)) } }
+ fun edit(cue: Cue) { if(Srt.validate(cue)) update { it.copy(cues=it.cues.map { old -> if(old.id==cue.id) cue.copy(doubt=emptyList()) else old }.sortedBy(Cue::startMs)) } }
+ /** Replaces the cues with subtitles imported from a file (e.g. a translation). */
+ fun replaceCues(cues: List<Cue>, status: String) = update { it.copy(cues=cues.filter(Srt::validate).sortedBy(Cue::startMs), resumeMs=null, status=status) }
  /** Splits every over-long cue; returns how many cues were added. */
  fun splitLong(maxChars: Int, lines: Int): Int {
   var added = 0
@@ -156,8 +197,8 @@ object Sessions {
   val s = state.value
   val o=s.options
   val j=JSONObject().put("uri",s.uri?:"").put("name",s.name).put("model",s.selectedModel).put("running",s.running).put("resume",s.resumeMs?:-1L)
-   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
-   .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text)) } })
+   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnRaised",o.burnRaised).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
+   .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text).apply { if(it.doubt.isNotEmpty()) put("doubt",JSONArray(it.doubt)); if(it.lang.isNotEmpty()) put("lang",it.lang) }) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
  }
 }
@@ -179,9 +220,10 @@ object NativeEngine {
  init { System.loadLibrary("whisperstudio") }
  external fun reset()
  external fun cancel()
- external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, callback: Callback)
+ external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, callback: Callback)
  interface Callback {
-  fun onSegment(start: Long, end: Long, utf8: ByteArray)
+  /** confidence: one value 0-100 per whitespace-separated word of the text. */
+  fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, language: String)
   fun onProgress(percent: Int, message: String)
   /** 1 = the GPU backend failed on this device; it was switched off. */
   fun onNotice(kind: Int)

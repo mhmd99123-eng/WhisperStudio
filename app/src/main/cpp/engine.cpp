@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <string>
 #include <vector>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -50,14 +51,21 @@ struct Bridge {
  std::vector<studio::SpeechWindow> covered;               // source ranges that produced text
  std::vector<studio::SpeechWindow> mainCovered;           // sorted snapshot, used by the second pass
  bool rescue = false;
+ std::string language;                                    // language of the current window
 };
 
-void emit(Bridge &b, long long start, long long end, const std::string &text) {
+void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf) {
  if (end <= start || text.empty()) return;
  jbyteArray bytes=b.env->NewByteArray(static_cast<jsize>(text.size()));
  b.env->SetByteArrayRegion(bytes,0,static_cast<jsize>(text.size()),reinterpret_cast<const jbyte *>(text.data()));
- b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes);
- b.env->DeleteLocalRef(bytes);
+ // One confidence per word (0-100), in the order of the words in `text`.
+ std::vector<jbyte> percent(conf.size());
+ for (size_t i = 0; i < conf.size(); ++i) percent[i] = static_cast<jbyte>(std::clamp(static_cast<int>(conf[i] * 100.f + 0.5f), 0, 100));
+ jbyteArray confidence=b.env->NewByteArray(static_cast<jsize>(percent.size()));
+ if (!percent.empty()) b.env->SetByteArrayRegion(confidence,0,static_cast<jsize>(percent.size()),percent.data());
+ jstring language=b.env->NewStringUTF(b.language.c_str());
+ b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes,confidence,language);
+ b.env->DeleteLocalRef(bytes); b.env->DeleteLocalRef(confidence); b.env->DeleteLocalRef(language);
  if (b.env->ExceptionCheck()) cancelled=true;
 }
 
@@ -96,15 +104,22 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
   const std::string text = studio::collapse_repeats(studio::trim(whisper_full_get_segment_text(ctx,i)));
   if (!keepSegment(b, start, end, text)) continue;
   b.covered.push_back({static_cast<size_t>(start), static_cast<size_t>(end), true});
-  if (b.max_chars <= 0) { plain.push_back({text, start, end}); continue; }
   std::vector<studio::Piece> pieces;
   for (int k = 0, tokens = whisper_full_n_tokens(ctx, i); k < tokens; ++k) {
    const auto data = whisper_full_get_token_data(ctx, i, k);
    if (data.id >= eot) continue;
-   pieces.push_back({whisper_full_get_token_text(ctx, i, k), origin + data.t0 * 160, origin + data.t1 * 160});
+   pieces.push_back({whisper_full_get_token_text(ctx, i, k), origin + data.t0 * 160, origin + data.t1 * 160, data.p});
   }
   auto segment = studio::words_of_segment(pieces, start, end);
   if (segment.empty()) segment = studio::words_of_segment({{" " + text, start, end}}, start, end);
+  if (b.max_chars <= 0) {
+   // Whisper's own segments, unchanged (one cue each).
+   studio::LaidCue cue{text, start, end};
+   for (const auto &w : segment) cue.conf.push_back(w.p);
+   if (static_cast<int>(cue.conf.size()) != static_cast<int>(segment.size())) cue.conf.clear();
+   plain.push_back(cue);
+   continue;
+  }
   words.insert(words.end(), segment.begin(), segment.end());
  }
  auto cues = b.max_chars > 0 ? studio::layout_cues(words, b.max_chars, b.max_lines) : plain;
@@ -116,7 +131,7 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
   c.start = s; c.end = e;
  }
  studio::ensure_readable(cues, window_end + 16000);
- for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text); }
+ for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf); }
 }
 
 bool abortRun(void *) { return cancelled.load(); }
@@ -164,10 +179,11 @@ std::vector<studio::SpeechWindow> fixedWindows(const float *pcm, size_t total) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
-extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jobject cb) {
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
  const char *vad_path = env->GetStringUTFChars(vad_model, nullptr);
  const char *prompt_text = env->GetStringUTFChars(prompt, nullptr);
+ const char *allowed_text = env->GetStringUTFChars(allowed_languages, nullptr);
  whisper_context *ctx=nullptr;
  try {
   Mapping audio(p); const size_t total=audio.bytes/sizeof(float);
@@ -175,7 +191,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const jmethodID progressMethod=env->GetMethodID(cls,"onProgress","(ILjava/lang/String;)V");
   const jmethodID notice=env->GetMethodID(cls,"onNotice","(I)V");
   Bridge b{};
-  b.env=env; b.callback=cb; b.segment=env->GetMethodID(cls,"onSegment","(JJ[B)V");
+  b.env=env; b.callback=cb; b.segment=env->GetMethodID(cls,"onSegment","(JJ[B[BLjava/lang/String;)V");
   b.audio=audio.data; b.snap=snap; b.max_chars=max_chars; b.max_lines=std::clamp<int>(max_lines,1,2);
   auto status=[&](int progress,const std::string &text) { auto s=env->NewStringUTF(text.c_str()); env->CallVoidMethod(cb,progressMethod,progress,s); env->DeleteLocalRef(s); if(env->ExceptionCheck()) cancelled=true; };
   // Library logging is formatted even though Android discards stderr.
@@ -212,9 +228,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 
   // 2) Windows on the absolute source timeline.
   std::vector<studio::SpeechWindow> windows;
+  // "multi": the language is identified for every window. Shorter windows,
+  // cut at pauses, make each window more likely to hold a single language.
+  const bool multi = std::string(lang) == "multi";
   if (haveSpeechMap) {
    const size_t pad = (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
-   windows = studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, 28 * 16000);
+   windows = multi ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
+                   : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, 28 * 16000);
   } else if (vad) {
    // No Silero: energy gate per fixed window.
    const float thresholds[]={0.012f,0.004f,0.0005f};
@@ -248,6 +268,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const int mainShare = rescue ? 88 : 95; // progress share of the main pass after loading
 
   std::string detectedLanguage;
+  std::map<std::string, size_t> languageSamples; // speech per language, for the summary
   do { // skipped entirely when a resumed run has nothing left
   if (nothingLeft) break;
   // 3) Model.
@@ -267,8 +288,29 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   catch(const std::exception &) { if(!cp.use_gpu) throw; }
   if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
   if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
-  const bool auto_language = std::string(lang) == "auto";
+  const bool auto_language = std::string(lang) == "auto" || multi;
   const char *selected_language = whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
+  if (selected_language) b.language = selected_language;
+  // Optional set of languages the video may contain (e.g. "ar,en"): detection
+  // picks the most likely of these, so a dialect is not mistaken for another language.
+  std::vector<int> allowed;
+  {
+   std::string list = allowed_text ? allowed_text : "", item;
+   for (size_t i = 0; i <= list.size(); ++i) {
+    if (i == list.size() || list[i] == ',') { const int id = item.empty() ? -1 : whisper_lang_id(item.c_str()); if (id >= 0) allowed.push_back(id); item.clear(); }
+    else if (list[i] != ' ') item += list[i];
+   }
+  }
+  std::vector<float> probs(static_cast<size_t>(whisper_lang_max_id()) + 1);
+  // Identifies the language of one window, restricted to `allowed` when set.
+  auto identify=[&](const float *input, int count, int n_threads) -> const char * {
+   if (whisper_pcm_to_mel(ctx, input, count, n_threads) != 0) return nullptr;
+   const int best = whisper_lang_auto_detect(ctx, 0, n_threads, probs.data());
+   if (allowed.empty()) return best >= 0 ? whisper_lang_str(best) : nullptr;
+   int pick = allowed.front();
+   for (int id : allowed) if (probs[static_cast<size_t>(id)] > probs[static_cast<size_t>(pick)]) pick = id;
+   return whisper_lang_str(pick);
+  };
   std::string locked;
   const std::string promptString = prompt_text ? studio::trim(prompt_text) : std::string();
 
@@ -292,6 +334,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     input = buffer.data();
     sample_count = static_cast<int>(buffer.size());
    }
+   // Language for this window: fixed, locked after the first detection, or
+   // (multi / restricted auto) identified here.
+   const char *window_language = selected_language;
+   if (!window_language && whisper_is_multilingual(ctx) && (multi || !allowed.empty())) {
+    window_language = identify(input, sample_count, n_threads);
+    if (window_language) b.language = window_language;
+   }
    auto params=whisper_full_default_params(level==2?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
    params.n_threads=n_threads; params.no_context=true;
    // Only the user's terms are used as a prompt: previous-window text is never
@@ -301,12 +350,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.offset_ms=0; params.duration_ms=0; // the source sample offset is added in collect()
    params.beam_search.beam_size = level==2 ? 5 : 1;
    params.greedy.best_of = level==0 ? 1 : (level==1 ? 2 : 5);
-   params.language = selected_language;
+   params.language = window_language;
    params.detect_language = false;
    params.translate = translate;
    params.token_timestamps = max_chars > 0;
    // Fast mode shortens the encoder for short windows once the language is known.
-   if (level==0 && selected_language && !second) {
+   if (level==0 && window_language && !second) {
     params.audio_ctx = studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
    }
    params.print_progress=false; params.print_realtime=false; params.print_timestamps=false; params.print_special=false;
@@ -332,16 +381,16 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
    if(result!=0 && !cancelled) throw std::runtime_error("Whisper inference failed");
    if (cancelled) return;
-   if (!selected_language && whisper_full_n_segments(ctx) > 0 && stop - start >= 3 * 16000) {
+   if (!window_language && whisper_full_n_segments(ctx) > 0) {
     const int detected = whisper_full_lang_id(ctx);
     if (detected >= 0 && detected <= whisper_lang_max_id()) {
-     // Lock the language after the first confident window: auto-detection
-     // costs an extra encoder pass on every window.
-     locked = whisper_lang_str(detected);
-     selected_language = locked.c_str();
-     detectedLanguage = locked;
+     b.language = whisper_lang_str(detected);
+     // Single-language auto: lock after the first confident window, since
+     // auto-detection costs an extra encoder pass on every window.
+     if (!multi && stop - start >= 3 * 16000) { locked = b.language; selected_language = locked.c_str(); }
     }
    }
+   if (whisper_full_n_segments(ctx) > 0 && !b.language.empty()) languageSamples[b.language] += stop - start;
    collect(ctx, b, static_cast<int64_t>(start), static_cast<int64_t>(stop));
   };
 
@@ -369,7 +418,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
   }
   } while (false);
-  if(!cancelled) status(100, detectedLanguage.empty() ? "اكتمل التفريغ" : "اكتمل التفريغ · اللغة: " + detectedLanguage);
+  if(!cancelled) {
+   size_t all = 0; for (const auto &[_, n] : languageSamples) all += n;
+   std::vector<std::pair<size_t, std::string>> shares;
+   for (const auto &[code, n] : languageSamples) shares.push_back({n, code});
+   std::sort(shares.rbegin(), shares.rend());
+   for (const auto &[n, code] : shares) {
+    if (!detectedLanguage.empty()) detectedLanguage += " · ";
+    detectedLanguage += code + " " + std::to_string(all ? (n * 100 + all / 2) / all : 0) + "%";
+   }
+   status(100, detectedLanguage.empty() ? "اكتمل التفريغ" : "اكتمل التفريغ · " + detectedLanguage);
+  }
   env->DeleteLocalRef(cls);
  } catch(const std::exception &e) {
   if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),e.what());
@@ -378,4 +437,5 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
  env->ReleaseStringUTFChars(model,m); env->ReleaseStringUTFChars(pcm,p); env->ReleaseStringUTFChars(language,lang);
  env->ReleaseStringUTFChars(vad_model, vad_path);
  env->ReleaseStringUTFChars(prompt, prompt_text);
+ env->ReleaseStringUTFChars(allowed_languages, allowed_text);
 }

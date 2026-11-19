@@ -58,4 +58,19 @@ class SrtTest {
   val t=Srt.renderText(listOf(Cue(startMs=0,endMs=1000,text="a b\nc d")))
   org.junit.Assert.assertEquals("a b c d\n",t)
  }
+ @org.junit.Test fun importsSrtAndVtt() {
+  val srt="1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>مرحبا</i>\r\nبكم\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\n{\\an8}Hello\r\n"
+  val a=Srt.parseFile(srt)
+  org.junit.Assert.assertEquals(2,a.size)
+  org.junit.Assert.assertEquals(1500L,a[0].startMs); org.junit.Assert.assertEquals("مرحبا\nبكم",a[0].text)
+  org.junit.Assert.assertEquals("Hello",a[1].text); org.junit.Assert.assertEquals(62250L,a[1].endMs)
+  val vtt="WEBVTT\n\nintro\n00:05.000 --> 00:06.500 align:center\nHi there\n"
+  val b=Srt.parseFile(vtt)
+  org.junit.Assert.assertEquals(1,b.size); org.junit.Assert.assertEquals(5000L,b[0].startMs); org.junit.Assert.assertEquals(6500L,b[0].endMs)
+ }
+ @org.junit.Test fun decodesWindows1256() {
+  val bytes="مرحبا".toByteArray(charset("windows-1256"))
+  org.junit.Assert.assertEquals("مرحبا",Srt.decode(bytes))
+  org.junit.Assert.assertEquals("مرحبا",Srt.decode("مرحبا".toByteArray()))
+ }
 }

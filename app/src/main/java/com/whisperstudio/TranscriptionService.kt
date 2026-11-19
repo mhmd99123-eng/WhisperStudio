@@ -32,6 +32,8 @@ class TranscriptionService : Service() {
         const val ACTION_CANCEL = "com.whisperstudio.CANCEL_TRANSCRIPTION"
         /** Continue an interrupted run from [StudioState.resumeMs] and keep its cues. */
         const val EXTRA_RESUME = "resume"
+        /** Words below this token probability (percent) are marked for review. */
+        private const val DOUBT_PERCENT = 40
         private const val CHANNEL = "transcription"
         private const val NOTIFICATION_ID = 1
         private val engineLock = Mutex()
@@ -140,8 +142,23 @@ class TranscriptionService : Service() {
         return START_STICKY
     }
 
+    /** Decoded audio is kept for the last few files, so running the same file again
+     * (another model or setting, or resuming) skips decoding entirely. */
+    private fun cachedAudio(uri: Uri): File {
+        val size = runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
+        val modified = runCatching { contentResolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
+        val key = java.security.MessageDigest.getInstance("SHA-1").digest("v1|$uri|$size|$modified".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return File(File(cacheDir, "audio").apply { mkdirs() }, "$key.pcm")
+    }
+    private fun trimAudioCache(keep: File) {
+        File(cacheDir, "audio").listFiles()?.filter { it.extension == "pcm" && it != keep }
+            ?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
+    }
+
     private suspend fun transcribe(session: StudioState, uri: Uri, model: File) {
-        val pcm = File.createTempFile("studio-audio-", ".pcm", cacheDir)
+        val cached = cachedAudio(uri)
+        val pcm = if (cached.length() > 0) cached else File(cached.path + ".tmp")
         // Decoding, speech detection and inference (whose threads inherit this
         // priority) should not be starved when the app is in the background.
         val previousPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
@@ -149,8 +166,15 @@ class TranscriptionService : Service() {
         try {
             Sessions.save()
             val started = SystemClock.elapsedRealtime()
-            AudioDecoder.decode(this, uri, pcm, cancelled::get) { percent ->
-                report(percent / 10, "فك ترميز الصوت · $percent%")
+            if (pcm == cached) {
+                report(9, "الصوت مفكوك مسبقاً · نتخطى فك الترميز")
+                cached.setLastModified(System.currentTimeMillis())
+            } else {
+                AudioDecoder.decode(this, uri, pcm, cancelled::get) { percent ->
+                    report(percent / 10, "فك ترميز الصوت · $percent%")
+                }
+                check(pcm.renameTo(cached)) { "Cannot store decoded audio" }
+                trimAudioCache(cached)
             }
             decodeSeconds = (SystemClock.elapsedRealtime() - started) / 1000.0
             // The engine uses process-wide cancellation. The mutex keeps runs isolated
@@ -163,13 +187,13 @@ class TranscriptionService : Service() {
                 }
                 try {
                     checkCancellation()
-                    infer(session, model, pcm)
+                    infer(session, model, cached)
                 } finally {
                     synchronized(engineCancellationLock) { ownsEngine.set(false) }
                 }
             }
         } finally {
-            pcm.delete()
+            File(cached.path + ".tmp").delete()
             runCatching { android.os.Process.setThreadPriority(previousPriority) }
         }
     }
@@ -192,9 +216,14 @@ class TranscriptionService : Service() {
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
+                if (Models.isEnglishOnly(session.selectedModel)) "" else settings.languages.joinToString(","),
                 object : NativeEngine.Callback {
-                    override fun onSegment(start: Long, end: Long, utf8: ByteArray) {
-                        batch += Cue(startMs = start, endMs = end, text = utf8.toString(Charsets.UTF_8).trim())
+                    override fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, language: String) {
+                        val text = utf8.toString(Charsets.UTF_8).trim()
+                        // Words the model was unsure about, for review in the editor.
+                        val words = text.split(Regex("\\s+")).size
+                        val doubt = if (confidence.size == words) confidence.indices.filter { confidence[it] < DOUBT_PERCENT } else emptyList()
+                        batch += Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language)
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()

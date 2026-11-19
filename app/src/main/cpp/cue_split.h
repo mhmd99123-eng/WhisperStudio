@@ -6,7 +6,7 @@
 
 namespace studio {
 // One decoded token with its timing on the absolute sample clock.
-struct Piece { std::string text; int64_t t0; int64_t t1; };
+struct Piece { std::string text; int64_t t0; int64_t t1; float p = 1.f; /* token probability */ };
 struct Line { std::string text; int64_t start; int64_t end; };
 
 // Code points, not bytes: Arabic and Cyrillic letters are two UTF-8 bytes each.
