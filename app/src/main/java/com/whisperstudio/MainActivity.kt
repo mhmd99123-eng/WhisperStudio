@@ -127,7 +127,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
  var help by rememberSaveable { mutableStateOf(false) }
  if (performance && (s.running || burn.running)) { PerformanceScreen(s, burn) { Performance.on.value = false }; return }
- if (performance) Performance.on.value = false
+ // The job ended while the performance screen was off: reset the switch.
+ LaunchedEffect(performance, s.running, burn.running) { if (performance && !s.running && !burn.running) Performance.on.value = false }
  Scaffold(
   modifier=Modifier.fillMaxSize(),
   topBar={
