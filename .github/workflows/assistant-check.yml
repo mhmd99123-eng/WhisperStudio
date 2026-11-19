@@ -1,0 +1,20 @@
+name: Assistant prompts check
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - 'tools/assistant_check.py'
+   - 'app/src/main/assets/assistant/**'
+   - '.github/workflows/assistant-check.yml'
+permissions:
+ contents: read
+jobs:
+ check:
+  runs-on: ubuntu-latest
+  timeout-minutes: 45
+  steps:
+   - uses: actions/checkout@v4
+   - name: llama.cpp for Python
+     run: pip install --quiet llama-cpp-python --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+   - name: Prompts on a sample transcript with the app's model
+     run: python3 tools/assistant_check.py "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"

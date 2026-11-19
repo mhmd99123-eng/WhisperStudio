@@ -84,3 +84,31 @@ target_link_libraries(whisperstudio PRIVATE whisper ff_avformat ff_avcodec ff_sw
 target_compile_options(whisperstudio PRIVATE -O3)
 # -Bsymbolic: FFmpeg's ARM64 assembly references its own tables directly (as FFmpeg's own shared build does).
 target_link_options(whisperstudio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic")
+
+# ---------------------------------------------------------------------------
+# Context assistant: llama.cpp in its own library. It is configured as a separate
+# CMake project (its ggml differs from whisper.cpp's) and linked into
+# libstudiollm.so with every symbol local except the JNI entry points.
+set(LLAMA_PREFIX "${CMAKE_BINARY_DIR}/llama-install")
+set(LLAMA_ARCHIVES "${LLAMA_PREFIX}/lib/libllama.a" "${LLAMA_PREFIX}/lib/libggml.a" "${LLAMA_PREFIX}/lib/libggml-cpu.a" "${LLAMA_PREFIX}/lib/libggml-base.a")
+ExternalProject_Add(llama_build
+ GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+ GIT_TAG b12538
+ GIT_SHALLOW TRUE
+ CMAKE_ARGS
+  -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI} -DANDROID_PLATFORM=${ANDROID_PLATFORM}
+  -DANDROID_STL=${ANDROID_STL} -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_INSTALL_PREFIX=${LLAMA_PREFIX} -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_COMMON=OFF
+  -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_VULKAN=OFF
+  "-DGGML_CPU_ARM_ARCH=armv8.2-a+fp16+dotprod+i8mm"
+ BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release -j 4
+ INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config Release
+ BUILD_BYPRODUCTS ${LLAMA_ARCHIVES}
+ LOG_CONFIGURE ON LOG_BUILD ON LOG_INSTALL ON LOG_OUTPUT_ON_FAILURE ON)
+add_library(studiollm SHARED llm_jni.cpp)
+add_dependencies(studiollm llama_build)
+target_include_directories(studiollm PRIVATE "${LLAMA_PREFIX}/include")
+target_compile_options(studiollm PRIVATE -O3 -Wno-deprecated-declarations)
+target_link_libraries(studiollm PRIVATE -Wl,--start-group ${LLAMA_ARCHIVES} -Wl,--end-group android log m)
+target_link_options(studiollm PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic" "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/llm.map")

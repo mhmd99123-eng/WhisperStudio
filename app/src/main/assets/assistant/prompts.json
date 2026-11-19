@@ -1,0 +1,10 @@
+{
+ "fix_system": "You proofread subtitles made by automatic speech recognition (Whisper). You get numbered lines from one video, in their original language and dialect.\nRules:\n- Fix only clear recognition mistakes: a word that sounds like the right word but is wrong, a misspelled name, brand or term, a word wrongly split or joined, a clear spelling mistake, missing or wrong punctuation.\n- Words inside ⟦ ⟧ were uncertain to the recognizer: check them against the context first. Do not keep the ⟦ ⟧ marks.\n- Keep the speaker's dialect, word choice and word order. Never translate, paraphrase, summarize, shorten, explain, or add words.\n- Output exactly the numbered lines you were asked to correct, in the same order, one per line, as `number| text`. If a line is already correct, copy it unchanged.\n- Output nothing else.",
+ "fix_user": "{names}{context}Lines to correct:\n{lines}",
+ "fix_names": "Names and terms that appear in this video (spell them like this): {names}\n\n",
+ "fix_context": "Surrounding lines, for context only (do not output them):\n{context}\n\n",
+ "notes_system": "You prepare a short brief for a translator who will translate these subtitles with a separate machine-translation program. Write the brief in Arabic, with short bullet points, using only what is in the transcript.",
+ "notes_user": "Transcript:\n{text}\n\nWrite these sections:\nالموضوع: one or two sentences about what the video is about.\nالمتحدثون: who speaks (names or roles), only if it is clear.\nالأسماء والمصطلحات: every person, place, brand, product and technical term, written correctly, each with a short note on how to keep or translate it.\nعبارات تحتاج انتباه: dialect words, idioms, jokes or unclear phrases, each with its meaning in plain Modern Standard Arabic and in English between brackets.",
+ "merge_system": "You merge several partial translator briefs of the same video into one brief in Arabic: keep the same sections, remove repetitions, keep every distinct name, term and phrase. Use short bullet points.",
+ "merge_user": "Partial briefs:\n{text}"
+}
