@@ -125,6 +125,7 @@ class TranscriptionService : Service() {
 
         runStarted = SystemClock.elapsedRealtime()
         etaOrigin = -1L
+        etaPhase = 0
         val resumeFrom = if (autoResume || intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
         resumeMs = resumeFrom
         val previousResume = session.resumeMs
@@ -347,17 +348,22 @@ class TranscriptionService : Service() {
     }
 
     private var etaOrigin = -1L
+    private var etaPhase = 0
     private var etaPercent = 0
 
     private fun report(percent: Int, rawMessage: String) {
         if (cancelled.get()) return
         // Time left, from the transcription rate so far (decode/detection excluded).
         var message = rawMessage
-        if (rawMessage.startsWith("التفريغ")) {
+        // Time left per phase (main pass, then the second pass at its own pace).
+        val phase = when { rawMessage.startsWith("التفريغ") -> 1; rawMessage.startsWith("مرور ثانٍ") -> 2; else -> 0 }
+        if (phase != 0 && phase != etaPhase) { etaPhase = phase; etaOrigin = -1L }
+        if (phase != 0) {
             val now = SystemClock.elapsedRealtime()
             if (etaOrigin < 0) { etaOrigin = now; etaPercent = percent }
             else if (percent > etaPercent + 1 && now - etaOrigin > 15000) {
-                val left = (now - etaOrigin) * (100 - percent) / (percent - etaPercent) / 1000
+                val end = if (phase == 2) 96 else 100 // the second pass ends near 96%
+                val left = (now - etaOrigin) * (end - percent).coerceAtLeast(0) / (percent - etaPercent) / 1000
                 message = "$rawMessage · متبقٍ ${Models.duration(left)}"
             }
         }

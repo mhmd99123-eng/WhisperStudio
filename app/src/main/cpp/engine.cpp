@@ -52,6 +52,7 @@ struct Bridge {
  std::vector<studio::SpeechWindow> mainCovered;           // sorted snapshot, used by the second pass
  bool rescue = false;
  std::string language;                                    // language of the current window
+ std::string rescueLabel;                                 // "3/12" during the second pass
 };
 
 void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf, const std::vector<int64_t> &times) {
@@ -293,7 +294,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   }
   size_t speechSamples=0; for (const auto &w : windows) speechSamples += w.end - w.start;
   const bool rescue = second_pass && haveSpeechMap && !partial;
-  const int mainShare = rescue ? 88 : 95; // progress share of the main pass after loading
+  // Progress share of the main pass. The second pass gets a share that matches the
+  // "maybe speech" outside the main windows, so the bar does not sit at 95%.
+  int mainShare = 95;
+  if (rescue) {
+   size_t maybe = 0;
+   for (const auto &r : loose) maybe += (r.end - r.start) - std::min(r.end - r.start, static_cast<size_t>(studio::speech_coverage(windows, r.start, r.end) * (r.end - r.start)));
+   const double expected = static_cast<double>(speechSamples) / std::max<double>(1.0, static_cast<double>(speechSamples + maybe / 2 + speechSamples / 10));
+   mainShare = std::clamp(static_cast<int>(90 * expected), 60, 88);
+  }
 
   std::string detectedLanguage;
   std::map<std::string, size_t> languageSamples; // speech per language, for the summary
@@ -346,7 +355,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // more willing to accept low-confidence speech.
   auto run=[&](size_t start, size_t stop, int percent, bool second) {
    const int n_threads = threadCount();
-   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة" : "التفريغ") + (cp.use_gpu ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
+   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة " + b.rescueLabel : "التفريغ") + (cp.use_gpu ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
    // Whisper ignores input shorter than 1 s; pad short utterances with silence
    // at the END so the window origin (and timestamps) stay exact.
    const size_t minimum = 16000 * 12 / 10;
@@ -369,21 +378,23 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     window_language = identify(input, sample_count, n_threads);
     if (window_language) b.language = window_language;
    }
-   auto params=whisper_full_default_params(level==2?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
+   auto params=whisper_full_default_params(level==2 && !second?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
    params.n_threads=n_threads; params.no_context=true;
    // Only the user's terms are used as a prompt: previous-window text is never
    // carried over (that is what makes Whisper repeat itself).
    params.n_max_text_ctx = promptString.empty() ? 0 : 224;
    params.initial_prompt = promptString.empty() ? nullptr : promptString.c_str();
    params.offset_ms=0; params.duration_ms=0; // the source sample offset is added in collect()
-   params.beam_search.beam_size = level==2 ? 5 : 1;
-   params.greedy.best_of = level==0 ? 1 : (level==1 ? 2 : 5);
+   // The second pass is a quick look at quiet sounds: one greedy decode, no beam.
+   params.beam_search.beam_size = level==2 && !second ? 5 : 1;
+   params.greedy.best_of = level==0 || second ? 1 : (level==1 ? 2 : 5);
    params.language = window_language;
    params.detect_language = false;
    params.translate = translate;
    params.token_timestamps = max_chars > 0;
-   // Fast mode shortens the encoder for short windows once the language is known.
-   if (level==0 && window_language && !second) {
+   // Fast mode shortens the encoder for short windows once the language is known;
+   // so does the second pass, whose windows are mostly a few seconds long.
+   if ((level==0 || second) && window_language) {
     params.audio_ctx = studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
    }
    params.print_progress=false; params.print_realtime=false; params.print_timestamps=false; params.print_special=false;
@@ -393,7 +404,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.no_speech_thold = (second || preset == studio::EnhanceWhisper) ? 0.85f : 0.6f;
    // Balanced and accurate re-decode a window only when it looks wrong
    // (repetitive or low confidence); fast decodes once.
-   params.temperature_inc = (level==0 && !second) ? 0.0f : 0.2f;
+   // Re-decoding at higher temperature on non-speech (music, noise) is what made the
+   // end of a run crawl: the second pass decodes once and moves on.
+   params.temperature_inc = (level==0 || second) ? 0.0f : 0.2f;
    params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
    int result=-1;
    try { result=whisper_full(ctx,params,input,sample_count); }
@@ -433,14 +446,27 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // 5) Second pass: sounds that look like speech but produced no text.
   if (rescue && !cancelled) {
    const auto gaps = missed(loose, b.covered, audio.data, b.floor, from);
-   const auto rescueWindows = studio::pack_windows(audio.data, total, gaps, 16000 * 4 / 10, 16000, 20 * 16000);
+   auto rescueWindows = studio::pack_windows(audio.data, total, gaps, 16000 * 4 / 10, 16000, 20 * 16000);
+   // Bounded: in a file full of music the "maybe speech" can be most of it. The
+   // loudest candidates (relative to the background) are checked first.
+   const size_t cap = std::max<size_t>(90 * 16000, speechSamples * 3 / 10);
    size_t rescueSamples = 0; for (const auto &w : rescueWindows) rescueSamples += w.end - w.start;
+   if (rescueSamples > cap) {
+    std::vector<std::pair<float, studio::SpeechWindow>> ranked;
+    for (const auto &w : rescueWindows) ranked.push_back({studio::rms(audio.data, w.start, w.end), w});
+    std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &c) { return a.first > c.first; });
+    rescueWindows.clear(); rescueSamples = 0;
+    for (const auto &[_, w] : ranked) { if (rescueSamples >= cap) break; rescueWindows.push_back(w); rescueSamples += w.end - w.start; }
+    std::sort(rescueWindows.begin(), rescueWindows.end(), [](const auto &a, const auto &c) { return a.start < c.start; });
+   }
+   const size_t rescueCount = rescueWindows.size(); size_t rescueIndex = 0;
    size_t rescued = 0;
    b.last_text.clear(); b.repeats = 0;
    b.mainCovered = studio::merge_ranges(b.covered, 0);
    b.rescue = true;
    for (const auto &w : rescueWindows) {
     if (cancelled) break;
+    b.rescueLabel = std::to_string(++rescueIndex) + "/" + std::to_string(rescueCount);
     run(w.start, w.end, 5 + mainShare + static_cast<int>(rescued * (95 - mainShare) / std::max<size_t>(1, rescueSamples)), true);
     rescued += w.end - w.start;
    }
