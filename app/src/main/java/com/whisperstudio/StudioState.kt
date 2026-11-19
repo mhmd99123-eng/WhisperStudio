@@ -103,46 +103,6 @@ object Srt {
   }
   return words.subList(0, bestCut).joinToString(" ") + "\n" + words.subList(bestCut, words.size).joinToString(" ")
  }
- fun render(cues: List<Cue>): String = cues.sortedBy { it.startMs }.mapIndexed { i,c -> "${i+1}\n${time(c.startMs)} --> ${time(c.endMs)}\n${c.text.trim()}\n" }.joinToString("\n")
- fun validate(cue: Cue): Boolean = cue.startMs >= 0 && cue.endMs > cue.startMs && cue.text.isNotBlank()
-
- private fun letters(s: String) = s.codePointCount(0, s.length)
- private val clauseEnd = Regex("[.,!?:;،؛؟…]$")
-
- /** Splits a cue longer than [maxChars] letters into balanced lines at word
-  * boundaries (punctuation preferred, no lone last word). Time is shared by
-  * letter count, so it suits cues that are already transcribed. */
- fun split(cue: Cue, maxChars: Int): List<Cue> {
-  val words = cue.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-  val total = letters(words.joinToString(" "))
-  if (maxChars <= 0 || total <= maxChars || words.size < 2) return listOf(cue)
-  val n = words.size
-  val target = total.toDouble() / ((total + maxChars - 1) / maxChars)
-  val best = DoubleArray(n + 1) { 1e18 }; val from = IntArray(n + 1); best[0] = 0.0
-  for (i in 1..n) {
-   var length = -1
-   for (j in i - 1 downTo 0) {
-    length += letters(words[j]) + 1
-    if (length > maxChars && j < i - 1) break
-    var cost = (length - target) * (length - target) + 60.0
-    if (i - j == 1) cost += 500.0
-    if (i < n && clauseEnd.containsMatchIn(words[i - 1])) cost -= 250.0
-    if (best[j] + cost < best[i]) { best[i] = best[j] + cost; from[i] = j }
-   }
-  }
-  val groups = mutableListOf<List<String>>()
-  var i = n
-  while (i > 0) { groups.add(0, words.subList(from[i], i)); i = from[i] }
-  val span = cue.endMs - cue.startMs
-  var before = 0
-  var start = cue.startMs
-  return groups.mapIndexed { index, group ->
-   val text = group.joinToString(" ")
-   before += letters(text) + 1
-   val end = if (index == groups.lastIndex) cue.endMs else cue.startMs + span * before / (total + 1)
-   Cue(startMs = start, endMs = maxOf(end, start + 1), text = text).also { start = it.endMs }
-  }
- }
 }
 
 class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this) } }
