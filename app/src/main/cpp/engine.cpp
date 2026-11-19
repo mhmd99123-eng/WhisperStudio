@@ -111,7 +111,7 @@ std::vector<studio::SpeechWindow> fixedWindows(const float *pcm, size_t total) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
-extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jboolean boost,jboolean accurate,jstring language,jint threads,jint max_chars,jboolean snap,jobject cb) {
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jboolean boost,jboolean accurate,jstring language,jint threads,jint max_chars,jboolean snap,jlong resume_ms,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
  const char *vad_path = env->GetStringUTFChars(vad_model, nullptr);
  whisper_context *ctx=nullptr;
@@ -157,13 +157,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   } else {
    windows = fixedWindows(audio.data, total);
   }
-  if (windows.empty()) {
+  // Continue an interrupted run: skip what is already transcribed. The cut is the
+  // last saved cue's end, which is a pause, so no word is split.
+  bool nothingLeft = false;
+  if (resume_ms > 0) {
+   const size_t from = static_cast<size_t>(resume_ms) * 16;
+   std::vector<studio::SpeechWindow> rest;
+   for (auto w : windows) {
+    if (w.end <= from) continue;
+    w.start = std::max(w.start, from);
+    if (w.end > w.start + 1600) rest.push_back(w);
+   }
+   nothingLeft = rest.empty();
+   windows = std::move(rest);
+  }
+  if (windows.empty() && !nothingLeft) {
    status(100, "لم يُعثر على كلام في الملف");
    env->DeleteLocalRef(cls);
    throw std::runtime_error("No speech found. Lower the sensitivity or turn off silence skipping.");
   }
   size_t speechSamples=0; for (const auto &w : windows) speechSamples += w.end - w.start;
 
+  std::string detectedLanguage;
+  do { // skipped entirely when a resumed run has nothing left
+  if (nothingLeft) break;
   // 3) Model.
   bool hasGpu=false;
   if (gpu) {
@@ -182,7 +199,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
   const bool auto_language = std::string(lang) == "auto";
   const char *selected_language = whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
-  std::string detectedLanguage;
 
   // 4) Transcribe each window.
   size_t done=0;
@@ -251,6 +267,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
    done += stop - start;
   }
+  } while (false);
   if(!cancelled) status(100, detectedLanguage.empty() ? "اكتمل التفريغ" : "اكتمل التفريغ · اللغة: " + detectedLanguage);
   env->DeleteLocalRef(cls);
  } catch(const std::exception &e) {

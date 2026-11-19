@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.content.pm.PackageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.os.PowerManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -147,6 +149,7 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
  val hasLong = !s.running && s.cues.any { it.text.codePointCount(0,it.text.length) > limit }
  Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Spacer(Modifier.height(2.dp))
+  BatteryBanner()
   // File
   Card(Modifier.fillMaxWidth()) {
    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -173,7 +176,11 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
     }
    }
   } else {
-   Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
+   val resume = s.resumeMs?.takeIf { s.cues.isNotEmpty() }
+   if(resume!=null) {
+    Button(enabled=problem==null,onClick={ start(context,permission,resume=true) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("متابعة من ${Srt.time(resume)}",style=MaterialTheme.typography.titleMedium) }
+    OutlinedButton(enabled=problem==null,onClick={ confirmStart=true },modifier=Modifier.fillMaxWidth()) { Text("ابدأ من البداية") }
+   } else Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
    Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
    if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
   }
@@ -211,12 +218,12 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
   }.getOrNull() ?: "ملف مختار"
  }
  Sessions.update {
-  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "جاهز للتفريغ")
+  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "جاهز للتفريغ", resumeMs = null)
  }
 }
-private fun start(context: Context, permission: ActivityResultLauncher<String>) {
+private fun start(context: Context, permission: ActivityResultLauncher<String>, resume: Boolean = false) {
  startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
- runCatching { ContextCompat.startForegroundService(context, Intent(context, TranscriptionService::class.java)) }
+ runCatching { ContextCompat.startForegroundService(context, Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume)) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -408,6 +415,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  var delete by remember {mutableStateOf<String?>(null)}
  val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}
  LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
+  item { BatteryBanner() }
   item {
    Text("للعربي على S23 Ultra: ابدأ بـ Small للسرعة، أو Large v3 Turbo للدقة. للروسي: Turbo أو النموذج المخصص للروسية.",style=MaterialTheme.typography.bodyMedium)
    Spacer(Modifier.height(6.dp))
@@ -442,7 +450,8 @@ private class CueTimeline(private val cues: List<Cue>) {
        TextButton(enabled=!s.running,onClick={delete=m.file}){Text("حذف")}
       } else {
        t?.message?.takeIf {it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
-       if(m.url!=null) Button(onClick={Models.download(m)}){Text("تنزيل")}
+       val partial=Models.partialBytes(m.file)
+       if(m.url!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
       }
      }
     }
@@ -455,6 +464,7 @@ private class CueTimeline(private val cues: List<Cue>) {
 // ───────────────────────── Settings ─────────────────────────
 
 @Composable private fun SettingsScreen(s: StudioState, modifier: Modifier, onModels: ()->Unit) {
+ val context = LocalContext.current
  val files by Models.files.collectAsStateWithLifecycle()
  val o = s.options
  val enabled = !s.running
@@ -503,6 +513,13 @@ private class CueTimeline(private val cues: List<Cue>) {
    }
    Hint("أسطر أقصر = توقيت أدق لكل جملة. 42 حرفاً معيار الترجمة الشائع.")
    Toggle("تعزيز الصوت المنخفض","يرفع الأصوات الخافتة قبل التفريغ.",o.boost,enabled) { v -> set { it.copy(boost=v) } }
+  }
+  Section("العمل في الخلفية") {
+   val exempt = rememberBatteryExempt()
+   SettingRow("استثناء من تحسين البطارية", if(exempt) "مفعّل · التفريغ والتنزيل يكملان والشاشة مطفأة" else "غير مفعّل · قد يوقف أندرويد التطبيق في الخلفية") {
+    if(!exempt) TextButton(onClick={ Power.request(context) }) { Text("السماح") }
+   }
+   Hint("في سامسونج أيضاً: الإعدادات ← العناية بالجهاز ← البطارية ← حدود استخدام الخلفية، وتأكد أن WhisperStudio ليس ضمن التطبيقات النائمة.")
   }
   Section("الخصوصية") {
    Hint("كل التفريغ يتم على جهازك. الإنترنت يُستخدم فقط لتنزيل النماذج.")
@@ -556,7 +573,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• الجمل الطويلة تتقسم تلقائياً حسب «أقصى طول للسطر» في الإعدادات. للتفريغ القديم اضغط «تقسيم الجمل الطويلة».")
   Hint("• حدّد اللغة يدوياً إذا كان الملف بلغة واحدة؛ أسرع وأدق.")
   Hint("• إذا ضاع كلام هادئ أو همس: ارفع الحساسية أو فعّل «تعزيز الصوت المنخفض».")
-  Hint("• للملفات الطويلة: أوقف «تحسين البطارية» للتطبيق من إعدادات الجوال.")
+  Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
+  Hint("• إذا انقطع التنزيل أو التفريغ، يظهر زر «متابعة» ويكمل من حيث توقف.")
  }
 }
 @Composable private fun Step(number: String, title: String, body: String) {
@@ -565,5 +583,38 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
    Box(contentAlignment=Alignment.Center) { Text(number,style=MaterialTheme.typography.labelLarge) }
   }
   Column(Modifier.padding(start=10.dp)) { Text(title,style=MaterialTheme.typography.titleSmall); Text(body,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+ }
+}
+
+// ───────────────────────── Background reliability ─────────────────────────
+
+private object Power {
+ fun exempt(context: Context) = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+ /** Samsung and other OEMs stop "optimized" apps in the background even with a foreground service. */
+ @android.annotation.SuppressLint("BatteryLife")
+ fun request(context: Context) {
+  runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))) }
+   .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+ }
+}
+@Composable private fun rememberBatteryExempt(): Boolean {
+ val context = LocalContext.current
+ val owner = LocalLifecycleOwner.current
+ var exempt by remember { mutableStateOf(Power.exempt(context)) }
+ DisposableEffect(owner) {
+  val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) exempt = Power.exempt(context) }
+  owner.lifecycle.addObserver(observer)
+  onDispose { owner.lifecycle.removeObserver(observer) }
+ }
+ return exempt
+}
+@Composable private fun BatteryBanner() {
+ val context = LocalContext.current
+ if (rememberBatteryExempt()) return
+ Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+  Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+   Text("ليكمل التفريغ والتنزيل والشاشة مطفأة، اسمح للتطبيق بالعمل بلا قيود البطارية.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+   TextButton(onClick = { Power.request(context) }) { Text("السماح") }
+  }
  }
 }

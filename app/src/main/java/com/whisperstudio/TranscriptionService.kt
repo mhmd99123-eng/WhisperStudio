@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TranscriptionService : Service() {
     companion object {
         const val ACTION_CANCEL = "com.whisperstudio.CANCEL_TRANSCRIPTION"
+        /** Continue an interrupted run from [StudioState.resumeMs] and keep its cues. */
+        const val EXTRA_RESUME = "resume"
         private const val CHANNEL = "transcription"
         private const val NOTIFICATION_ID = 1
         private val engineLock = Mutex()
@@ -44,6 +46,7 @@ class TranscriptionService : Service() {
     @Volatile private var destroyed = false
     private var lastNotificationMs = 0L
     private var decodeSeconds = 0.0
+    private var resumeMs = 0L
     private var runStarted = 0L
 
     override fun onBind(intent: Intent?) = null
@@ -88,7 +91,12 @@ class TranscriptionService : Service() {
         }
 
         runStarted = SystemClock.elapsedRealtime()
-        Sessions.update { it.copy(running = true, cues = emptyList(), progress = 0, status = "تجهيز الصوت") }
+        val resumeFrom = if (intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
+        resumeMs = resumeFrom
+        Sessions.update {
+            if (resumeFrom > 0) it.copy(running = true, progress = 0, status = "متابعة من ${Srt.time(resumeFrom)}", resumeMs = null)
+            else it.copy(running = true, cues = emptyList(), progress = 0, status = "تجهيز الصوت", resumeMs = null)
+        }
         worker = scope.launch {
             var failure: Exception? = null
             try {
@@ -103,9 +111,10 @@ class TranscriptionService : Service() {
                 if (!destroyed) {
                     val error = failure
                     Sessions.update {
+                        val resume = it.cues.lastOrNull()?.endMs
                         when {
-                            cancelled.get() -> it.copy(running = false, status = "أُلغي · احتُفظ بالمقاطع المكتملة")
-                            error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}")
+                            cancelled.get() -> it.copy(running = false, status = "أُلغي · احتُفظ بالمقاطع المكتملة", resumeMs = resume)
+                            error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}")
                         }
                     }
@@ -165,7 +174,7 @@ class TranscriptionService : Service() {
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
                 settings.sensitivity, settings.boost, settings.accurate,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
-                Cpu.threads(settings.threads), settings.maxChars, settings.snap,
+                Cpu.threads(settings.threads), settings.maxChars, settings.snap, resumeMs,
                 object : NativeEngine.Callback {
                     override fun onSegment(start: Long, end: Long, utf8: ByteArray) {
                         batch += Cue(startMs = start, endMs = end, text = utf8.toString(Charsets.UTF_8).trim())
@@ -255,11 +264,16 @@ class TranscriptionService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         requestCancellation()
-        Sessions.update { it.copy(running = false, status = "بلغ أندرويد حدّ وقت الخلفية · احتُفظ بالمقاطع المكتملة") }
+        Sessions.update { it.copy(running = false, status = "بلغ أندرويد حدّ وقت الخلفية · اضغط «متابعة»", resumeMs = it.cues.lastOrNull()?.endMs) }
         finishService()
     }
 
     override fun onDestroy() {
+        // The system stopped us mid-run: never leave the UI stuck on "running".
+        if (worker?.isActive == true) {
+            Sessions.update { it.copy(running = false, status = "توقف التفريغ · اضغط «متابعة» لإكماله", resumeMs = it.cues.lastOrNull()?.endMs) }
+            runCatching { Sessions.save() }
+        }
         destroyed = true
         cancelled.set(true)
         synchronized(engineCancellationLock) { if (ownsEngine.get()) NativeEngine.cancel() }
