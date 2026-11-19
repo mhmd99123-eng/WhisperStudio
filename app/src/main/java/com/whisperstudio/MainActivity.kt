@@ -36,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
@@ -126,7 +127,7 @@ class MainActivity: ComponentActivity() {
  }
 }
 
-private enum class Tab(val label: String) { Transcribe("تفريغ"), Watch("مشاهدة"), Models("النماذج"), Settings("الإعدادات") }
+private enum class Tab(val label: String) { Transcribe("تفريغ"), Watch("مشاهدة"), Burn("حرق"), Models("النماذج"), Settings("الإعدادات") }
 
 /** Whisper language codes, with the languages most likely to be used first. */
 private val languages = listOf(
@@ -214,7 +215,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    NavigationBar {
     Tab.entries.forEach { t ->
      NavigationBarItem(selected=tab==t,onClick={tab=t},label={Text(t.label)},icon={
-      Icon(when(t) { Tab.Transcribe->Icons.Default.Edit; Tab.Watch->Icons.Default.PlayArrow; Tab.Models->Icons.Default.List; Tab.Settings->Icons.Default.Settings },contentDescription=null)
+      Icon(when(t) { Tab.Transcribe->Icons.Default.Edit; Tab.Watch->Icons.Default.PlayArrow; Tab.Burn->Icons.Default.Build; Tab.Models->Icons.Default.List; Tab.Settings->Icons.Default.Settings },contentDescription=null)
      })
     }
    }
@@ -223,7 +224,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   val modifier=Modifier.padding(insets).fillMaxSize()
   when(tab) {
    Tab.Transcribe -> TranscribeScreen(s,modifier,onSettings={tab=Tab.Settings},onModels={tab=Tab.Models},onPlayCue={ ms -> Playback.pendingSeek=ms; tab=Tab.Watch })
-   Tab.Watch -> WatchScreen(s,modifier,onOpen={tab=Tab.Transcribe})
+   Tab.Watch -> WatchScreen(s,modifier,onOpen={tab=Tab.Transcribe},onBurn={tab=Tab.Burn})
+   Tab.Burn -> BurnScreen(s,modifier)
    Tab.Models -> ModelsScreen(modifier,s)
    Tab.Settings -> SettingsScreen(s,modifier,onModels={tab=Tab.Models})
   }
@@ -681,7 +683,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  }
 }
 
-@Composable private fun WatchScreen(s: StudioState, modifier: Modifier, onOpen: ()->Unit) {
+@Composable private fun WatchScreen(s: StudioState, modifier: Modifier, onOpen: ()->Unit, onBurn: ()->Unit) {
  if (s.uri == null) {
   Column(modifier.padding(24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
    Text("لا يوجد ملف للمشاهدة",style=MaterialTheme.typography.titleMedium)
@@ -697,10 +699,9 @@ private class CueTimeline(private val cues: List<Cue>) {
   MediaPlayer(s)
   androidx.compose.animation.AnimatedVisibility(visible=tools) {
    Column {
-    PlaybackTools(s)
+    PlaybackTools(s, onBurn)
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
     if (showTimeline) WaveTimeline(s)
-    BurnPanel(s)
    }
   }
   var pulled by remember { mutableFloatStateOf(0f) }
@@ -726,6 +727,44 @@ private class CueTimeline(private val cues: List<Cue>) {
  }
 }
 
+/** Burning on its own: any video with a ready subtitle file (e.g. translated elsewhere)
+ * or the current transcript. Live preview on top, every burn setting below. */
+@Composable private fun BurnScreen(s: StudioState, modifier: Modifier) {
+ val context = LocalContext.current
+ val scope = rememberCoroutineScope()
+ val burn by Burns.state.collectAsStateWithLifecycle()
+ val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+  if (uri != null) {
+   runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+   scope.launch { selectMedia(context, uri) }
+  }
+ }
+ if (s.uri == null) {
+  Column(modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterVertically),horizontalAlignment=Alignment.CenterHorizontally) {
+   Text("حرق الترجمة على فيديو",style=MaterialTheme.typography.titleMedium)
+   Hint("اختر الفيديو، ثم استورد ملف الترجمة (SRT أو VTT) أو استخدم تفريغ التطبيق. تشوف النتيجة على الفيديو قبل الحرق.")
+   Button(onClick={ videoPicker.launch(arrayOf("video/*")) }) { Text("اختيار فيديو") }
+  }
+  return
+ }
+ Column(modifier) {
+  MediaPlayer(s)
+  Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+   Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()) {
+    Row(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+     Column(Modifier.weight(1f)) {
+      Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+      Text(if(s.cues.isEmpty()) "لا توجد ترجمة بعد · استوردها بالأسفل" else "${s.cues.size} مقطع"+(if(s.second.isNotEmpty()) " · ومعها ${s.secondName}" else "")+" · اسحب الترجمة على الفيديو لمكانها",
+       style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+     }
+     TextButton(enabled=!s.running && !burn.running,onClick={ videoPicker.launch(arrayOf("video/*")) }) { Text("فيديو آخر") }
+    }
+   }
+   BurnPanel(s, standalone = true)
+  }
+ }
+}
+
 /** Subtitle colours offered in the burn panel. */
 private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.toInt(),0xFF7CFC9A.toInt(),0xFFFF8A80.toInt(),0xFF000000.toInt())
 @Composable private fun ColorDot(color: Int, selected: Boolean, onClick: ()->Unit) {
@@ -736,7 +775,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
 }
 
 /** Slower playback and looping the current cue, for checking hard passages. */
-@Composable private fun PlaybackTools(s: StudioState) {
+@Composable private fun PlaybackTools(s: StudioState, onBurn: (()->Unit)? = null) {
  val speed by Playback.speed.collectAsStateWithLifecycle()
  val loop by Playback.loop.collectAsStateWithLifecycle()
  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -745,6 +784,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
    FilterChip(selected=loop,enabled=s.cues.isNotEmpty(),onClick={ Playback.loop.value=!loop },label={Text("🔁 تكرار المقطع")})
    val wave by Playback.timeline.collectAsStateWithLifecycle()
    FilterChip(selected=wave,onClick={ Playback.timeline.value=!wave },label={Text("〰 الخط الزمني")})
+   if (onBurn != null) AssistChip(onClick=onBurn,label={Text("الحرق والدمج ←")})
   }
  }
 }
@@ -887,11 +927,12 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
 }
 
 /** Import a (translated) subtitle file and burn subtitles into the video. */
-@Composable private fun BurnPanel(s: StudioState) {
+@Composable private fun BurnPanel(s: StudioState, standalone: Boolean = false) {
  val context = LocalContext.current
  val scope = rememberCoroutineScope()
  val burn by Burns.state.collectAsStateWithLifecycle()
- var open by rememberSaveable { mutableStateOf(false) }
+ var opened by rememberSaveable { mutableStateOf(false) }
+ val open = opened || standalone
  DisposableEffect(open) { BurnUi.editing.value = open; onDispose { BurnUi.editing.value = false } }
  var pending by remember { mutableStateOf<Pair<String,List<Cue>>?>(null) }
  val o = s.options
@@ -942,12 +983,12 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
  val position by Playback.position.collectAsStateWithLifecycle()
  Surface(color=MaterialTheme.colorScheme.surface,modifier=Modifier.fillMaxWidth()) {
   Column(Modifier.padding(horizontal=12.dp,vertical=4.dp)) {
-   Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable { open=!open }.padding(vertical=6.dp)) {
+   if(!standalone) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable { opened=!opened }.padding(vertical=6.dp)) {
     Text("حرق الترجمة واستيرادها",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
     if(burn.running) Text("${burn.progress}%",color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(end=8.dp))
     Text(if(open) "▴" else "▾")
    }
-   if(open) Column(verticalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()).padding(bottom=8.dp)) {
+   if(open) Column(verticalArrangement=Arrangement.spacedBy(6.dp),modifier=if(standalone) Modifier.padding(bottom=16.dp) else Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()).padding(bottom=8.dp)) {
     Text("الترجمة",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
     OutlinedButton(enabled=!s.running && !burn.running,onClick={ importer.launch(arrayOf("application/x-subrip","text/vtt","text/plain","application/octet-stream","*/*")) },modifier=Modifier.fillMaxWidth()) { Text("استيراد ترجمة (SRT / VTT)") }
     Hint("ترجم ملف SRT ببرنامجك ثم استورده هنا؛ يظهر على الفيديو مباشرة قبل الحرق.")
@@ -1013,6 +1054,15 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      listOf(0 to "الدقة الأصلية",1 to "1080p",2 to "720p").forEach { (r,label) -> FilterChip(selected=o.burnRes==r,enabled=!burn.running,onClick={ set { it.copy(burnRes=r) } },label={Text(label)}) }
      FilterChip(selected=o.burnHevc,enabled=!burn.running,onClick={ set { it.copy(burnHevc=!it.burnHevc) } },label={Text("HEVC · حجم أصغر")})
     }
+    Text("الجودة",style=MaterialTheme.typography.bodyMedium)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     listOf(2 to "أعلى جودة",1 to "مثل الأصل",0 to "حجم أصغر").forEach { (q,label) -> FilterChip(selected=o.burnQuality==q,enabled=!burn.running,onClick={ set { it.copy(burnQuality=q) } },label={Text(label)}) }
+    }
+    Hint(when(o.burnQuality) {
+     2 -> "معدل بيانات أعلى من الأصل بمرة ونص، فلا تفقد الصورة شيئاً من إعادة الترميز. الملف أكبر."
+     1 -> "بنفس معدل بيانات الفيديو الأصلي تقريباً."
+     else -> "أصغر حجماً للمشاركة السريعة، مع فقد بسيط في التفاصيل."
+    })
     Toggle("تحويل إلى عمودي 9:16","للفيديو الأفقي: الصورة في المنتصف وخلفها نسخة مموهة منها.",vertical,!burn.running) { vertical=it }
     Text("قص مقطع (اختياري)",style=MaterialTheme.typography.bodyMedium)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -1734,7 +1784,7 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Step("3","تفريغ","اختر ملف فيديو أو صوت ثم «ابدأ التفريغ». تقدر تقفل الشاشة، والتفريغ يكمل في الخلفية.")
   Step("4","مشاهدة","اضغط أي مقطع لتشوفه مع الفيديو، و«تعديل» لتصحيح النص أو الوقت.")
   Step("5","حفظ","«حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً إلى التنزيلات/WhisperStudio.")
-  Step("6","حرق","في «مشاهدة»: استورد الترجمة المترجمة (اختياري)، اختر الشكل، ثم «حرق الترجمة في الفيديو».")
+  Step("6","حرق","تبويب «حرق»: اختر الفيديو واستورد الترجمة (أو استخدم التفريغ الحالي)، اسحب الترجمة لمكانها واختر الشكل، ثم «حرق» أو «دمج فوري».")
   Text("نصائح",style=MaterialTheme.typography.titleSmall)
   Hint("• الجمل الطويلة تتقسم تلقائياً حسب «أقصى طول للسطر» في الإعدادات. للتفريغ القديم اضغط «تقسيم الجمل الطويلة».")
   Hint("• الأسرع: Small Q8 + وضع سريع. الأدق: Large v3 Turbo + وضع دقيق. Medium أبطأ من Turbo وأقل دقة.")

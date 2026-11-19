@@ -357,7 +357,11 @@ class BurnService : Service() {
   val pixels = outW.toLong() * outH
   val fallback = (pixels * 30 * 0.12).toInt()
   val sourceShare = if (bitrate > 0) (bitrate - 192_000).toLong() * pixels / (width.toLong() * height) else fallback.toLong()
-  val videoBitrate = (sourceShare * (if (o.burnHevc) 0.65 else 1.0)).toLong().coerceIn(1_500_000, 50_000_000).toInt()
+  // Re-encoding at the source rate loses a little detail; "highest" gives 1.5× and never
+  // less than a clean rate for the frame size (about 12 Mb/s at 1080p H.264).
+  val floor = (pixels * 30 * 0.2).toLong()
+  val wanted = when (o.burnQuality) { 2 -> maxOf(sourceShare * 3 / 2, floor); 1 -> sourceShare; else -> sourceShare * 3 / 5 }
+  val videoBitrate = (wanted * (if (o.burnHevc) 0.65 else 1.0)).toLong().coerceIn(1_500_000, 80_000_000).toInt()
 
   val base = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(70).ifBlank { "video" }
   val clipStart = BurnRequest.clipStart.coerceAtLeast(0); val clipEnd = BurnRequest.clipEnd
@@ -383,7 +387,8 @@ class BurnService : Service() {
    .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(effects)))
    .build()
   val encoder = DefaultEncoderFactory.Builder(this)
-   .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
+   .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate)
+    .setBitrateMode(android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR).build())
    .setEnableFallback(true)
    .build()
   val t = Transformer.Builder(this)
