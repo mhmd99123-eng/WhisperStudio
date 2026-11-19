@@ -215,7 +215,7 @@ class BurnService : Service() {
 
   val overlay = SubtitleOverlay(cues, width, height, style)
   val edited = EditedMediaItem.Builder(MediaItem.fromUri(source))
-   .setEffects(Effects(ImmutableList.of(), ImmutableList.of(OverlayEffect(ImmutableList.of(overlay)))))
+   .setEffects(Effects(ImmutableList.of(), ImmutableList.of<androidx.media3.common.Effect>(OverlayEffect(ImmutableList.of<androidx.media3.effect.TextureOverlay>(overlay)))))
    .build()
   val encoder = DefaultEncoderFactory.Builder(this)
    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
