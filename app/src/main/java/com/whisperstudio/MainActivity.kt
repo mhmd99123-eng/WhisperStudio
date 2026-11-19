@@ -21,6 +21,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.*
@@ -692,14 +694,14 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
    Box(Modifier.fillMaxWidth().height(104.dp)
     .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
     .pointerInput(Unit) {
-     androidx.compose.foundation.gestures.detectTapGestures { o ->
+     detectTapGestures { o ->
       val t = latestPosition - latestSpan / 2 + (o.x / size.width * latestSpan).toLong()
       Playback.seek?.invoke(t.coerceAtLeast(0))
      }
     }
     .pointerInput(Unit) {
      var scrubFrom = 0L; var moved = 0f
-     androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+     detectHorizontalDragGestures(
       onDragStart = { o ->
        moved = 0f; scrubFrom = latestPosition
        val msPerPx = latestSpan / size.width.toFloat()
