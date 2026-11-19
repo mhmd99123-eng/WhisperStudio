@@ -22,6 +22,9 @@ struct Engine {
     std::string chatTemplate;
     int contextSize = 0;
     int batch = 512;
+    // Tokens whose keys/values are in the model's memory, in order. A new request that
+    // starts the same way (the same instructions) reuses them instead of reading again.
+    std::vector<llama_token> cached;
 };
 
 bool abortRequested(void *) { return stopped.load(); }
@@ -131,15 +134,24 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_whisperstudio_Llm_chat(JNIEnv *
     tokens.resize(static_cast<size_t>(n));
     if (n + maxTokens > e->contextSize) { fail(env, "Request too long for the model's context"); return nullptr; }
 
-    llama_memory_clear(llama_get_memory(e->ctx), true);
-    for (int i = 0; i < n && !stopped; i += e->batch) {
+    // Shared beginning with the previous request (system prompt, names): kept.
+    llama_memory_t memory = llama_get_memory(e->ctx);
+    int common = 0;
+    while (common < static_cast<int>(e->cached.size()) && common < n && e->cached[static_cast<size_t>(common)] == tokens[static_cast<size_t>(common)]) ++common;
+    if (common >= n) common = n - 1; // at least one token is read again, for fresh logits
+    if (common <= 0 || !llama_memory_seq_rm(memory, 0, common, -1)) { llama_memory_clear(memory, true); common = 0; }
+    e->cached.assign(tokens.begin(), tokens.begin() + common);
+    for (int i = common; i < n && !stopped; i += e->batch) {
         const int count = std::min(e->batch, n - i);
         if (llama_decode(e->ctx, llama_batch_get_one(tokens.data() + i, count)) != 0) {
+            e->cached.clear(); llama_memory_clear(memory, true);
             if (!stopped) fail(env, "The model failed while reading");
             return nullptr;
         }
-        report(0, i + count, n);
+        e->cached.insert(e->cached.end(), tokens.begin() + i, tokens.begin() + i + count);
+        report(0, i + count - common, n - common);
     }
+    if (stopped) { e->cached.clear(); llama_memory_clear(memory, true); }
 
     auto chain = llama_sampler_chain_default_params();
     llama_sampler *sampler = llama_sampler_chain_init(chain);
@@ -152,8 +164,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_whisperstudio_Llm_chat(JNIEnv *
         const int m = llama_token_to_piece(e->vocab, token, piece, sizeof(piece), 0, false);
         if (m > 0) out.append(piece, static_cast<size_t>(m));
         if ((i & 7) == 0) report(1, i, maxTokens);
-        if (llama_decode(e->ctx, llama_batch_get_one(&token, 1)) != 0) break;
+        if (llama_decode(e->ctx, llama_batch_get_one(&token, 1)) != 0) { e->cached.clear(); llama_memory_clear(memory, true); break; }
+        e->cached.push_back(token);
     }
+    if (stopped) { e->cached.clear(); llama_memory_clear(memory, true); }
     llama_sampler_free(sampler);
     out.resize(completeUtf8(out));
     jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));

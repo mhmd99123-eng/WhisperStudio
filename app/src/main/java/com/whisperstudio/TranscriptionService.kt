@@ -134,7 +134,7 @@ class TranscriptionService : Service() {
                 speakersOnly -> it.copy(running = true, progress = 0, report = null, status = "تمييز المتحدثين")
                 ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} مقطع · ${Models.label(modelName)}")
                 resumeFrom > 0 -> it.copy(running = true, progress = 0, report = null, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
-                else -> it.copy(running = true, cues = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
+                else -> it.copy(running = true, cues = emptyList(), suggestions = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
             }
         }
         worker = scope.launch {

@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -263,6 +265,12 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Spacer(Modifier.height(2.dp))
   BatteryBanner()
+  // File, model and audio setup fold away once there is a transcript, so the cues get the screen.
+  val hasCues = s.cues.isNotEmpty()
+  var setup by rememberSaveable(s.project) { mutableStateOf(!hasCues) }
+  LaunchedEffect(s.running) { if (s.running) setup = false }
+  val setupShown = setup || (!hasCues && !s.running)
+  if (setupShown) Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
   // File
   Card(Modifier.fillMaxWidth()) {
    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -322,6 +330,27 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Text(enhancements[s.options.enhance.coerceIn(0,enhancements.lastIndex)].second,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   }
   // Action
+  if(!s.running) {
+   val resume = s.resumeMs?.takeIf { s.cues.isNotEmpty() }
+   if(resume!=null) {
+    Button(enabled=problem==null,onClick={ start(context,permission,resume=true) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("متابعة من ${Srt.time(resume)}",style=MaterialTheme.typography.titleMedium) }
+    OutlinedButton(enabled=problem==null,onClick={ confirmStart=true },modifier=Modifier.fillMaxWidth()) { Text("ابدأ من البداية") }
+   } else Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
+   Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+   if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
+  }
+  }
+  if (hasCues || s.running) {
+   var pulled by remember { mutableFloatStateOf(0f) }
+   Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth()
+    .pointerInput(Unit) { detectVerticalDragGestures(onDragStart={ pulled=0f }, onDragEnd={ if(pulled < -24.dp.toPx()) setup=false else if(pulled > 24.dp.toPx()) setup=true; pulled=0f }) { change, dy -> change.consume(); pulled += dy } }
+    .clickable { setup=!setup }) {
+    Row(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text(if(setupShown) "إخفاء الملف والإعدادات" else s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge,modifier=Modifier.weight(1f))
+     Text(if(setupShown) "▴" else "الملف والتشغيل ▾",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+    }
+   }
+  }
   if(s.running) {
    Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -334,14 +363,6 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      Hint("وضع الأداء: شاشة سوداء بأقل إضاءة تُبقي كل الأنوية تعمل بأقصى سرعة. اقلب الجوال على وجهه، وللخروج اسحب للأعلى أو اضغط 3 مرات.")
     }
    }
-  } else {
-   val resume = s.resumeMs?.takeIf { s.cues.isNotEmpty() }
-   if(resume!=null) {
-    Button(enabled=problem==null,onClick={ start(context,permission,resume=true) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("متابعة من ${Srt.time(resume)}",style=MaterialTheme.typography.titleMedium) }
-    OutlinedButton(enabled=problem==null,onClick={ confirmStart=true },modifier=Modifier.fillMaxWidth()) { Text("ابدأ من البداية") }
-   } else Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
-   Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-   if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
   }
   s.report?.let { report -> if(!s.running) Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) {
    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top) {
@@ -351,14 +372,16 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   } }
   // Results
   val assistantNow by Assistant.state.collectAsStateWithLifecycle()
-  if(assistantNow.running || assistantNow.message.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+  var suggestionsDialog by remember { mutableStateOf(false) }
+  if(suggestionsDialog) SuggestionsDialog(s,onDismiss={suggestionsDialog=false},onPlay={ suggestionsDialog=false; onPlayCue(it) })
+  if(assistantNow.running || assistantNow.message.isNotEmpty() || s.suggestions.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
    Row(verticalAlignment=Alignment.CenterVertically) {
-    Text("المساعد الذكي",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+    Text(if(assistantNow.running) assistantNow.message else assistantNow.message.ifEmpty { "المساعد الذكي" },style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
     if(assistantNow.running) TextButton(onClick={ Assistant.cancel(context) }) { Text("إيقاف") }
-    else TextButton(onClick={ Assistant.update { it.copy(message="") } }) { Text("إخفاء") }
+    else if(s.suggestions.isEmpty()) TextButton(onClick={ Assistant.update { it.copy(message="") } }) { Text("إخفاء") }
    }
-   Text(assistantNow.message,style=MaterialTheme.typography.bodySmall)
    if(assistantNow.running) LinearProgressIndicator(progress={assistantNow.progress/100f},modifier=Modifier.fillMaxWidth())
+   if(s.suggestions.isNotEmpty()) Button(onClick={ suggestionsDialog=true },modifier=Modifier.fillMaxWidth()) { Text("مراجعة اقتراحات التصحيح · ${s.suggestions.size}") }
   } }
   var searching by rememberSaveable { mutableStateOf(false) }
   var reviewing by rememberSaveable { mutableStateOf(false) }
@@ -388,19 +411,14 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   }
   Row(verticalAlignment=Alignment.CenterVertically) {
    Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
-   val doubtful = s.cues.count { it.doubt.isNotEmpty() }
-   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) overlaps=false},label={Text("مراجعة · $doubtful")})
-   val overlapping = s.cues.count { it.overlap }
-   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) { reviewing=false; corrected=false } },label={Text("تداخل · $overlapping")})
-   val fixedCount = s.cues.count { it.ai }
-   if(fixedCount>0 || corrected) FilterChip(selected=corrected,onClick={corrected=!corrected; if(corrected) { reviewing=false; overlaps=false } },label={Text("مصحّح · $fixedCount")})
    if(!s.running && (s.canUndo || s.canRedo)) {
-    TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶") }
-    TextButton(enabled=s.canRedo,onClick={Sessions.redo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↷") }
+    TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶",style=MaterialTheme.typography.titleMedium) }
+    TextButton(enabled=s.canRedo,onClick={Sessions.redo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↷",style=MaterialTheme.typography.titleMedium) }
    }
-   if(s.cues.isNotEmpty()) TextButton(onClick={ searching=!searching; if(!searching) query="" }) { Text(if(searching) "إغلاق" else "بحث") }
+   if(s.cues.isNotEmpty()) IconButton(onClick={ searching=!searching; if(!searching) query="" }) {
+    Icon(if(searching) Icons.Filled.Close else Icons.Filled.Search,contentDescription=if(searching) "إغلاق البحث" else "بحث") }
    if(!s.running && s.cues.isNotEmpty()) Box {
-    TextButton(enabled=!exporting,onClick={exportMenu=true}) { Text("حفظ ومشاركة ▾") }
+    TextButton(enabled=!exporting,onClick={exportMenu=true},contentPadding=PaddingValues(horizontal=8.dp)) { Text("حفظ ▾") }
     DropdownMenu(expanded=exportMenu,onDismissRequest={exportMenu=false}) {
      ExportFormat.entries.forEach { f -> DropdownMenuItem(text={Text("حفظ ${f.label}")},onClick={ exportMenu=false; save(f,false) }) }
      HorizontalDivider()
@@ -416,6 +434,16 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
       Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
     }
    }
+  }
+  // Filters: each shows only the cues that need a look.
+  val doubtful = s.cues.count { it.doubt.isNotEmpty() }
+  val overlapping = s.cues.count { it.overlap }
+  val fixedCount = s.cues.count { it.ai }
+  if(doubtful>0 || overlapping>0 || fixedCount>0 || s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+   if(s.suggestions.isNotEmpty()) AssistChip(onClick={ suggestionsDialog=true },label={Text("اقتراحات · ${s.suggestions.size}")})
+   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) { overlaps=false; corrected=false } },label={Text("مراجعة · $doubtful")})
+   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) { reviewing=false; corrected=false } },label={Text("تداخل · $overlapping")})
+   if(fixedCount>0 || corrected) FilterChip(selected=corrected,onClick={corrected=!corrected; if(corrected) { reviewing=false; overlaps=false } },label={Text("مصحّح · $fixedCount")})
   }
   if(s.speakers.isNotEmpty() && s.cues.isNotEmpty()) SpeakerBar(s) { speakersDialog=true }
   if(searching) {
@@ -1299,7 +1327,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     }
     Hint(if(onlyDoubtful) "الأسرع: يراجع المقاطع التي فيها كلمات مسطّرة فقط، مع ما قبلها وبعدها للسياق." else "يراجع كل المقاطع. أبطأ (دقائق لكل 10 دقائق فيديو) لكنه يلتقط أخطاء لم يشك فيها النموذج.")
     Button(enabled=!busy && s.cues.isNotEmpty() && (!onlyDoubtful || doubtful>0),onClick={ Assistant.start(context,AssistantService.MODE_FIX,onlyDoubtful); onDismiss() },modifier=Modifier.fillMaxWidth()) { Text("ابدأ التصحيح") }
-    Hint("كل تصحيح يظهر بعلامة «✦ مصحّح»، و«تعديل» يعرض النص قبله مع زر الاسترجاع. ↶ يتراجع عنها كلها.")
+    Hint("لا يتغير شيء قبل موافقتك: تظهر الاقتراحات كلمة بكلمة (القديم بالأحمر والجديد بالأخضر) لتقبلها أو ترفضها. المقبول يُعلَّم «✦ مصحّح» ويمكن استرجاعه.")
     HorizontalDivider()
     Text("ملاحظات للمترجم",style=MaterialTheme.typography.titleSmall)
     Hint("ملف نصي: موضوع الفيديو، المتحدثون، الأسماء والمصطلحات بكتابتها الصحيحة، والعبارات العامية مع معناها بالفصحى والإنجليزية. يساعد برنامج الترجمة عندك على ترجمة أدق.")
@@ -1309,6 +1337,47 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
   }
  },confirmButton={TextButton(onClick=onDismiss){Text("إغلاق")}})
+}
+
+/** Each correction the assistant proposes, shown as before → after with the changed
+ * words marked; accept or reject one by one or all at once. Nothing changes until accepted. */
+@Composable private fun SuggestionsDialog(s: StudioState, onDismiss: ()->Unit, onPlay: (Long)->Unit) {
+ val index = remember(s.cues) { s.cues.withIndex().associate { it.value.id to it } }
+ val removedColor = Color(0xFFFF8A80); val addedColor = Color(0xFF7CFC9A)
+ LaunchedEffect(s.suggestions.isEmpty()) { if (s.suggestions.isEmpty()) onDismiss() }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("اقتراحات التصحيح · ${s.suggestions.size}")},text={
+  Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    Button(onClick={ Sessions.acceptSuggestions(s.suggestions.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text("قبول الكل") }
+    OutlinedButton(onClick={ Sessions.rejectSuggestions(s.suggestions.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text("رفض الكل") }
+   }
+   LazyColumn(Modifier.heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    items(s.suggestions,key={it.cueId}) { sug ->
+     val at = index[sug.cueId]
+     val a = Speakers.words(sug.before); val b = Speakers.words(sug.after)
+     val (removed, added) = remember(sug) { Proofread.changed(a, b) }
+     fun marked(words: List<String>, changed: Set<Int>, color: Color, strike: Boolean) = buildAnnotatedString {
+      words.forEachIndexed { i, w ->
+       if (i > 0) append(" ")
+       if (i in changed) withStyle(SpanStyle(color=color,fontWeight=FontWeight.Bold,textDecoration=if(strike) TextDecoration.LineThrough else null)) { append(w) } else append(w)
+      }
+     }
+     Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(10.dp)) {
+      Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+       Text(if(at!=null) "${at.index+1}  ·  ${range(at.value.startMs,at.value.endMs)}" else "مقطع حُذف",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+       Text(marked(a,removed,removedColor,true),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
+       Text(marked(b,added,addedColor,false),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content))
+       Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+        Button(enabled=at!=null,onClick={ Sessions.acceptSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✓ قبول") }
+        OutlinedButton(onClick={ Sessions.rejectSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✕ رفض") }
+        if(at!=null) TextButton(onClick={ onPlay(at.value.startMs) }) { Text("▶ سماع") }
+       }
+      }
+     }
+    }
+   }
+  }
+ },confirmButton={TextButton(onClick=onDismiss){Text("لاحقاً")}})
 }
 
 @Composable private fun NotesDialog(notes: String, uri: Uri?, onDismiss: ()->Unit) {

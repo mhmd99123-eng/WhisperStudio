@@ -69,95 +69,55 @@ object Assistant {
 
  // ---------------------------------------------------------------- proofreading
 
- private val numbered = Regex("""^\s*(\d+)\s*[|｜:]\s?(.*)$""")
- private val marks = Regex("[⟦⟧]")
-
  /** Words of [c] on one line, uncertain words inside ⟦ ⟧. */
  private fun marked(c: Cue): String {
   val doubt = c.doubt.toHashSet()
   return Speakers.words(c.text).mapIndexed { i, w -> if (i in doubt) "⟦$w⟧" else w }.joinToString(" ")
  }
 
- private fun wordDistance(a: List<String>, b: List<String>): Int {
-  val d = IntArray(b.size + 1) { it }
-  for (i in 1..a.size) {
-   var previous = d[0]; d[0] = i
-   for (j in 1..b.size) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, previous + if (a[i - 1] == b[j - 1]) 0 else 1); previous = t }
-  }
-  return d[b.size]
- }
-
- /** A correction is kept only when it is plausibly the same sentence: at most about
-  * half of the words changed and the length stays close. Anything else is treated as
-  * a rewrite (or a model mistake) and ignored. */
- internal fun acceptable(before: String, after: String): Boolean {
-  val a = Speakers.words(before); val b = Speakers.words(after)
-  if (b.isEmpty() || a.isEmpty()) return false
-  if (b.size > a.size * 3 / 2 + 2 || b.size < a.size / 2) return false
-  return wordDistance(a, b) <= maxOf(2, (a.size + 1) / 2)
- }
-
- /** The corrected words laid out like the original cue (same line break when the word count is unchanged). */
- private fun layout(original: Cue, corrected: String, o: Options): String {
-  val words = Speakers.words(corrected)
-  val lines = original.text.trim().split('\n')
-  if (lines.size == 2) {
-   val first = Speakers.words(lines[0]).size
-   if (words.size == Speakers.words(original.text).size && first in 1 until words.size)
-    return words.subList(0, first).joinToString(" ") + "\n" + words.subList(first, words.size).joinToString(" ")
-   if (o.lines >= 2 && o.maxChars > 0) return Srt.twoLines(words, o.maxChars)
-  }
-  return words.joinToString(" ")
- }
-
- /** Proofreads [cues] (all, or only those with uncertain words) and returns the cues
-  * that changed, each keeping its timing and its text before the change. */
- fun proofread(context: Context, handle: Long, cues: List<Cue>, o: Options, doubtfulOnly: Boolean, cancelled: () -> Boolean, progress: (Int, String) -> Unit): List<Cue> {
+ /** Proofreads [cues] (all, or only those with uncertain words) and returns suggestions
+  * for the user to accept or reject; nothing is changed here. */
+ fun proofread(context: Context, handle: Long, cues: List<Cue>, o: Options, doubtfulOnly: Boolean, cancelled: () -> Boolean, progress: (Int, String) -> Unit): List<Suggestion> {
   val targets = cues.indices.filter { !doubtfulOnly || cues[it].doubt.isNotEmpty() }
   if (targets.isEmpty()) return emptyList()
   val system = prompt(context, "fix_system")
   val names = o.prompt.trim().let { if (it.isEmpty()) "" else prompt(context, "fix_names").replace("{names}", it) }
-  // Batches of nearby target lines, each with a few surrounding lines as context.
+  // Batches of nearby target lines, each with a few surrounding lines as context. The
+  // instructions (and names) are the same in every batch, so the model reads them once.
   val batches = ArrayList<List<Int>>()
   var current = ArrayList<Int>()
   for (i in targets) {
-   if (current.isNotEmpty() && (current.size >= 18 || i - current.last() > 6)) { batches += current; current = ArrayList() }
+   if (current.isNotEmpty() && (current.size >= 24 || i - current.last() > 6)) { batches += current; current = ArrayList() }
    current += i
   }
   if (current.isNotEmpty()) batches += current
-  val changed = ArrayList<Cue>()
+  val found = ArrayList<Suggestion>()
   val started = SystemClock.elapsedRealtime()
   for ((b, batch) in batches.withIndex()) {
    if (cancelled()) break
    val wanted = batch.toHashSet()
-   val around = ((batch.first() - 3).coerceAtLeast(0)..(batch.last() + 2).coerceAtMost(cues.lastIndex)).filter { it !in wanted }
-   val contextLines = around.joinToString("\n") { "${it + 1}| ${cues[it].text.replace('\n', ' ')}" }
+   val around = ((batch.first() - 2).coerceAtLeast(0)..(batch.last() + 2).coerceAtMost(cues.lastIndex)).filter { it !in wanted }
+   val contextLines = around.joinToString("\n") { "${it + 1}| ${Proofread.flat(cues[it].text)}" }
    val lines = batch.joinToString("\n") { "${it + 1}| ${marked(cues[it])}" }
    val user = prompt(context, "fix_user").replace("{names}", names)
     .replace("{context}", if (contextLines.isEmpty()) "" else prompt(context, "fix_context").replace("{context}", contextLines))
     .replace("{lines}", lines)
+   // Corrections are short; a model that repeats every line still fits.
    val budget = (tokens(handle, lines) * 3 / 2 + 48).coerceAtMost(CONTEXT / 2)
    val reply = ask(handle, system, user, budget, { phase, done, total ->
-    val share = if (phase == 0) 0.3 * done / total.coerceAtLeast(1) else 0.3 + 0.7 * done / total.coerceAtLeast(1)
+    val share = if (phase == 0) 0.5 * done / total.coerceAtLeast(1) else 0.5 + 0.5 * done / total.coerceAtLeast(1)
     val percent = ((b + share) * 100 / batches.size).toInt().coerceIn(0, 99)
     val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
     val left = if (percent >= 3) elapsed * (100 - percent) / percent else -1
-    progress(percent, "تصحيح بالسياق · ${b + 1}/${batches.size}" + if (left >= 0) " · متبقٍ ${Models.duration(left)}" else "")
+    progress(percent, "تصحيح بالسياق · ${b + 1}/${batches.size} · ${found.size} اقتراح" + if (left >= 0) " · متبقٍ ${Models.duration(left)}" else "")
    }, cancelled)
-   for (line in reply.lines()) {
-    val m = numbered.matchEntire(line.trim()) ?: continue
-    val index = m.groupValues[1].toInt() - 1
-    if (index !in wanted) continue
-    val fixed = marks.replace(m.groupValues[2], "").replace(Regex("\\s+"), " ").trim()
-    val c = cues[index]
-    val before = c.text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
-    if (fixed == before || !acceptable(before, fixed)) continue
-    val text = layout(c, fixed, o)
-    changed += c.revised(text, c.startMs, c.endMs, reviewed = false).copy(ai = true, before = c.before.ifEmpty { c.text })
-    wanted -= index
+   val fixed = Proofread.apply(reply, batch.associate { (it + 1) to Proofread.flat(cues[it].text) })
+   for ((number, text) in fixed.toSortedMap()) {
+    val c = cues[number - 1]
+    found += Suggestion(c.id, c.text, Proofread.layout(c.text, text, o.lines, o.maxChars))
    }
   }
-  return changed
+  return found
  }
 
  // ---------------------------------------------------------------- translator brief
@@ -263,9 +223,13 @@ class AssistantService : Service() {
      Assistant.update { it.copy(notes = notes, notesName = name, notesUri = uri) }
      "حُفظت الملاحظات في التنزيلات/WhisperStudio: $name"
     } else {
-     val changed = Assistant.proofread(this, handle, session.cues, session.options, doubtful, { cancelled }, onProgress)
-     if (!cancelled) Sessions.applyCorrections(changed, session.cues.associateBy { it.id })
-     if (cancelled) "أُلغي التصحيح" else if (changed.isEmpty()) "لم يجد المساعد ما يحتاج تصحيحاً" else "صُحّح ${changed.size} مقطع · فلتر «مصحّح» يعرضها · ↶ للتراجع"
+     val found = Assistant.proofread(this, handle, session.cues, session.options, doubtful, { cancelled }, onProgress)
+     // Even a cancelled run keeps what it found so far, for review.
+     Sessions.addSuggestions(found)
+     when {
+      found.isEmpty() -> if (cancelled) "أُلغي التصحيح" else "لم يجد المساعد ما يحتاج تصحيحاً"
+      else -> (if (cancelled) "أُلغي · " else "") + "${found.size} اقتراح تصحيح بانتظار مراجعتك"
+     }
     }
    } catch (e: java.util.concurrent.CancellationException) {
     outcome = "أُلغي"

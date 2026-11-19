@@ -61,7 +61,9 @@ data class StudioState(val uri: String? = null, val name: String = "لم يُخ�
  /** Files to transcribe one after another; [queueActive] while the queue is being worked through. */
  val queue: List<QueueItem> = emptyList(), val queueActive: Boolean = false,
  /** Voices of this project and who spoke when (kept so refined or edited cues can be re-assigned). */
- val speakers: List<Speaker> = emptyList(), val turns: List<Turn> = emptyList())
+ val speakers: List<Speaker> = emptyList(), val turns: List<Turn> = emptyList(),
+ /** Assistant corrections waiting for the user's yes or no. */
+ val suggestions: List<Suggestion> = emptyList())
 
 object Srt {
  fun time(ms: Long): String { val v = ms.coerceAtLeast(0); return String.format(Locale.US,"%02d:%02d:%02d,%03d",v/3600000,v/60000%60,v/1000%60,v%1000) }
@@ -252,6 +254,7 @@ object Sessions {
   v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang",""),v.optBoolean("refined"),
   v.optJSONArray("w")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optInt("spk",-1),v.optInt("spk2",-1),v.optInt("turn",0),v.optBoolean("ovl"),v.optBoolean("ai"),v.optString("before",""))
  private fun speakersOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Speaker(v.getInt("id"),v.optString("name",Speakers.defaultName(v.getInt("id"))),v.optInt("color",Speakers.palette[0])) } } } ?: emptyList()
+ private fun suggestionsOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Suggestion(v.getString("cue"),v.getString("before"),v.getString("after")) } } } ?: emptyList()
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
  private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
 
@@ -292,7 +295,7 @@ object Sessions {
    val cues=cuesOf(p.optJSONArray("cues"))
    mutable.value=StudioState(uri=p.optString("uri").ifBlank { null },name=p.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=options,
     resumeMs=(if(wasRunning) cues.lastOrNull()?.endMs else p.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
-    project=project,second=cuesOf(p.optJSONArray("second")),speakers=speakersOf(p.optJSONArray("speakers")),turns=turnsOf(p.optJSONArray("turns")),
+    project=project,second=cuesOf(p.optJSONArray("second")),speakers=speakersOf(p.optJSONArray("speakers")),turns=turnsOf(p.optJSONArray("turns")),suggestions=suggestionsOf(p.optJSONArray("suggestions")),
     queue=j.optJSONArray("queue")?.let { q -> (0 until q.length()).map { q.getJSONObject(it).let { v -> QueueItem(v.getString("uri"), v.optString("name")) } } } ?: emptyList(),
     queueActive=j.optBoolean("queueActive") && wasRunning,secondName=p.optString("secondName"),status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
@@ -349,13 +352,16 @@ object Sessions {
   return added
  }
  fun delete(id: String) { edit { it.filterNot { c -> c.id==id } } }
- /** Assistant corrections (by cue id), one undo step. A cue the user edited meanwhile
-  * (no longer equal to the one the assistant read, in [seen]) is left alone. */
- fun applyCorrections(changed: List<Cue>, seen: Map<String, Cue>) {
-  if(changed.isEmpty()) return
-  val byId=changed.associateBy { it.id }
-  edit { list -> list.map { c -> byId[c.id]?.takeIf { seen[c.id]==c } ?: c } }
+ /** New assistant suggestions (replacing older ones for the same cues). */
+ fun addSuggestions(found: List<Suggestion>) { if(found.isNotEmpty()) update { s -> s.copy(suggestions=s.suggestions.filterNot { old -> found.any { it.cueId==old.cueId } } + found) } }
+ /** Accepts suggestions (one undo step). A cue edited since the suggestion was made is skipped. */
+ fun acceptSuggestions(ids: Set<String>) {
+  val chosen=state.value.suggestions.filter { it.cueId in ids }.associateBy { it.cueId }
+  edit { list -> list.map { c -> val s=chosen[c.id]
+   if(s==null || c.text!=s.before) c else c.revised(s.after,c.startMs,c.endMs,reviewed=false).copy(ai=true,before=c.before.ifEmpty { c.text }) } }
+  update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
  }
+ fun rejectSuggestions(ids: Set<String>) = update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
  /** Back to the text before the assistant changed it. */
  fun restore(id: String) { edit { list -> list.map { c -> if(c.id==id && c.before.isNotEmpty()) c.revised(c.before,c.startMs,c.endMs,reviewed=false).copy(ai=false,before="") else c } } }
  /** New start/end for one cue (timeline); word timing follows, marks stay. */
@@ -428,12 +434,13 @@ object Sessions {
  fun clearSpeakers() { edit { cues -> cues.map { it.copy(speaker = -1, speaker2 = -1, turn = 0, overlap = false) } }; update { it.copy(speakers = emptyList(), turns = emptyList()) } }
 
  // ---------- projects ----------
- private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long, second: List<Cue> = emptyList(), secondName: String = "", speakers: List<Speaker> = emptyList(), turns: List<Turn> = emptyList()) {
+ private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long, second: List<Cue> = emptyList(), secondName: String = "", speakers: List<Speaker> = emptyList(), turns: List<Turn> = emptyList(), suggestions: List<Suggestion> = emptyList()) {
   val j=JSONObject().put("id",id).put("uri",uri).put("name",name).put("resume",resume).put("updated",System.currentTimeMillis())
    .put("cues",JSONArray().apply { cues.forEach { put(cueJson(it)) } })
    .put("secondName",secondName).put("second",JSONArray().apply { second.forEach { put(cueJson(it)) } })
    .put("speakers",JSONArray().apply { speakers.forEach { put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color)) } })
    .put("turns",JSONArray().apply { turns.forEach { t -> put(t.start); put(t.end); put(t.speaker) } })
+   .put("suggestions",JSONArray().apply { suggestions.forEach { put(JSONObject().put("cue",it.cueId).put("before",it.before).put("after",it.after)) } })
   val temp=File(folder,"$id.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(folder,"$id.json")))
  }
  private fun refreshProjects() = runCatching {
@@ -446,7 +453,7 @@ object Sessions {
  fun newProject(uri: String, name: String) {
   if(state.value.running) return
   save(); clearHistory()
-  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
+  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
   save(); refreshProjects()
  }
  fun openProject(id: String) {
@@ -455,7 +462,7 @@ object Sessions {
   val j=runCatching { JSONObject(File(folder,"$id.json").readText()) }.getOrNull() ?: return
   clearHistory()
   val cues=cuesOf(j.optJSONArray("cues"))
-  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), speakers=speakersOf(j.optJSONArray("speakers")), turns=turnsOf(j.optJSONArray("turns")), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
+  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), speakers=speakersOf(j.optJSONArray("speakers")), turns=turnsOf(j.optJSONArray("turns")), suggestions=suggestionsOf(j.optJSONArray("suggestions")), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
   refreshProjects()
  }
  fun deleteProject(id: String) {
@@ -480,7 +487,7 @@ object Sessions {
   val j=JSONObject().put("model",s.selectedModel).put("running",s.running).put("project",s.project).put("options",optionsJson(s.options))
    .put("queueActive",s.queueActive).put("queue",JSONArray().apply { s.queue.forEach { put(JSONObject().put("uri",it.uri).put("name",it.name)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
-  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns) }
+  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns,s.suggestions) }
   scope.launch { refreshProjects() }
  }
 }
