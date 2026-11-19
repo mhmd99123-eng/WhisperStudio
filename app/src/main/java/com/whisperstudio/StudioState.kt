@@ -44,7 +44,9 @@ data class StudioState(val uri: String? = null, val name: String = "لم يُخ�
  val second: List<Cue> = emptyList(), val secondName: String = "",
  /** Summary shown after a run finishes (quality report). */
  val report: String? = null,
- val canUndo: Boolean = false, val canRedo: Boolean = false)
+ val canUndo: Boolean = false, val canRedo: Boolean = false,
+ /** Files to transcribe one after another; [queueActive] while the queue is being worked through. */
+ val queue: List<QueueItem> = emptyList(), val queueActive: Boolean = false)
 
 object Srt {
  fun time(ms: Long): String { val v = ms.coerceAtLeast(0); return String.format(Locale.US,"%02d:%02d:%02d,%03d",v/3600000,v/60000%60,v/1000%60,v%1000) }
@@ -195,6 +197,9 @@ object Cleanup {
  fun active(o: Options) = o.fillers || o.digits != 0 || o.rules.any { it.first.isNotBlank() }
 }
 
+/** A file waiting in the transcription queue. */
+data class QueueItem(val uri: String, val name: String)
+
 /** One transcribed file: its source, cues and resume point. */
 data class ProjectInfo(val id: String, val name: String, val uri: String, val cues: Int, val updated: Long)
 
@@ -250,7 +255,9 @@ object Sessions {
    val cues=cuesOf(p.optJSONArray("cues"))
    mutable.value=StudioState(uri=p.optString("uri").ifBlank { null },name=p.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=options,
     resumeMs=(if(wasRunning) cues.lastOrNull()?.endMs else p.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
-    project=project,second=cuesOf(p.optJSONArray("second")),secondName=p.optString("secondName"),status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
+    project=project,second=cuesOf(p.optJSONArray("second")),
+    queue=j.optJSONArray("queue")?.let { q -> (0 until q.length()).map { q.getJSONObject(it).let { v -> QueueItem(v.getString("uri"), v.optString("name")) } } } ?: emptyList(),
+    queueActive=j.optBoolean("queueActive") && wasRunning,secondName=p.optString("secondName"),status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
   if(state.value.project.isBlank()) mutable.value=state.value.copy(project=UUID.randomUUID().toString())
   refreshProjects()
@@ -354,9 +361,22 @@ object Sessions {
   File(folder,"$id.json").delete(); refreshProjects()
  }
 
+ // ---------- queue ----------
+ fun enqueue(items: List<QueueItem>) = update { s -> s.copy(queue = s.queue + items.filter { i -> s.queue.none { it.uri == i.uri } }) }
+ fun dequeue(index: Int) = update { s -> s.copy(queue = s.queue.filterIndexed { i, _ -> i != index }) }
+ fun stopQueue() = update { it.copy(queueActive = false) }
+ /** Opens the next queued file as a new project; null when the queue is empty. */
+ fun nextFromQueue(): QueueItem? {
+  val next = state.value.queue.firstOrNull() ?: run { update { it.copy(queueActive = false) }; return null }
+  update { it.copy(queue = it.queue.drop(1), queueActive = true) }
+  if (state.value.uri == next.uri && state.value.cues.isEmpty()) update { it.copy(name = next.name) } else newProject(next.uri, next.name)
+  return next
+ }
+
  @Synchronized fun save() {
   val s = state.value
   val j=JSONObject().put("model",s.selectedModel).put("running",s.running).put("project",s.project).put("options",optionsJson(s.options))
+   .put("queueActive",s.queueActive).put("queue",JSONArray().apply { s.queue.forEach { put(JSONObject().put("uri",it.uri).put("name",it.name)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
   runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName) }
   scope.launch { refreshProjects() }

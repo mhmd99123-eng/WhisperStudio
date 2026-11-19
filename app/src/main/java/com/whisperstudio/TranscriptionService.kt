@@ -113,6 +113,7 @@ class TranscriptionService : Service() {
         }
 
         runStarted = SystemClock.elapsedRealtime()
+        etaOrigin = -1L
         val resumeFrom = if (autoResume || intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
         resumeMs = resumeFrom
         val previousResume = session.resumeMs
@@ -149,10 +150,19 @@ class TranscriptionService : Service() {
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}", report = Reports.of(it.cues, lastNativeStatus))
                         }
                     }
+                    // Queue: start the next file in this same service, keeping it in the foreground.
+                    val continueQueue = refine == null && error == null && !cancelled.get() && Sessions.state.value.queueActive
                     try {
                         withContext(Dispatchers.IO) { Sessions.save() }
                     } finally {
-                        finishService()
+                        if (continueQueue && Sessions.nextFromQueue() != null) {
+                            worker = null
+                            wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+                            onStartCommand(Intent(this@TranscriptionService, TranscriptionService::class.java), 0, 0)
+                        } else {
+                            if (Sessions.state.value.queueActive) Sessions.stopQueue()
+                            finishService()
+                        }
                     }
                 }
             }

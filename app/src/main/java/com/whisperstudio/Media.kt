@@ -24,3 +24,27 @@ object NativeMedia {
  /** ISO 639-2 code for a Whisper language code ("ar" → "ara"), or "und". */
  fun iso3(code: String): String = runCatching { java.util.Locale(code).isO3Language }.getOrNull()?.takeIf { it.length == 3 } ?: "und"
 }
+
+/** Makes a shared file readable later (the queue may run after the sharing app is gone). */
+object Shares {
+ fun adopt(context: Context, shared: Uri): QueueItem {
+  val resolver = context.contentResolver
+  val name = runCatching { resolver.query(shared, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: "ملف مشارك"
+  // 1) A grant that survives: keep the original.
+  if (runCatching { resolver.takePersistableUriPermission(shared, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess) return QueueItem(shared.toString(), name)
+  // 2) Gallery items (MediaStore), directly or wrapped by a gallery app's provider: readable with the media permission.
+  val media = mediaStoreUri(shared)
+  if (media != null && runCatching { resolver.openFileDescriptor(media, "r")?.close() }.isSuccess) return QueueItem(media.toString(), name)
+  // 3) Otherwise keep a private copy.
+  val folder = java.io.File(context.getExternalFilesDir(null), "shared").apply { mkdirs() }
+  val copy = java.io.File(folder, "${System.currentTimeMillis()}-" + name.replace(Regex("[^\\p{L}\\p{N}._-]"), "_"))
+  resolver.openInputStream(shared)!!.use { input -> copy.outputStream().use { input.copyTo(it, 1 shl 20) } }
+  return QueueItem(Uri.fromFile(copy).toString(), name)
+ }
+
+ private fun mediaStoreUri(uri: Uri): Uri? {
+  if (uri.authority == "media") return uri
+  // e.g. content://com.google.android.apps.photos.contentprovider/0/1/content%3A%2F%2Fmedia%2Fexternal%2Fvideo%2Fmedia%2F42/ORIGINAL/NONE/…
+  return uri.pathSegments.firstOrNull { it.startsWith("content://media/") }?.let(Uri::parse)
+ }
+}

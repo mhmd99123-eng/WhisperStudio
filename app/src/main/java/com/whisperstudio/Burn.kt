@@ -238,8 +238,18 @@ class BurnService : Service() {
   private const val ACTION_CANCEL = "com.whisperstudio.CANCEL_BURN"
   private const val CHANNEL = "burn"
   private const val NOTIFICATION_ID = 3
+  const val EXTRA_MODE = "mode"; const val MODE_MUX = "mux"; const val MODE_AUDIO = "audio"
+  const val EXTRA_FORMAT = "format"; const val EXTRA_PRESET = "preset"
   fun start(context: Context) = runCatching {
    ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java))
+  }
+  /** Instant: copies the video and adds the subtitles as switchable tracks (MP4 or MKV). */
+  fun mux(context: Context, format: String) = runCatching {
+   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java).putExtra(EXTRA_MODE, MODE_MUX).putExtra(EXTRA_FORMAT, format))
+  }
+  /** Cleaned audio of the current file as WAV at full quality. */
+  fun exportAudio(context: Context, preset: Int) = runCatching {
+   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java).putExtra(EXTRA_MODE, MODE_AUDIO).putExtra(EXTRA_PRESET, preset))
   }
   fun cancel(context: Context) { context.startService(Intent(context, BurnService::class.java).setAction(ACTION_CANCEL)) }
  }
@@ -256,15 +266,16 @@ class BurnService : Service() {
  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
   if (intent?.action == ACTION_CANCEL) {
    cancelled = true
+   NativeMedia.cancel()
    transformer?.cancel()
    output?.delete()
    Burns.update { BurnState(message = "أُلغي الحرق") }
    finish(); return START_NOT_STICKY
   }
-  if (transformer != null) return START_NOT_STICKY
+  if (transformer != null || nativeJob != null) return START_NOT_STICKY
   val session = Sessions.state.value
   val source = session.uri?.let(Uri::parse)
-  if (source == null || session.cues.isEmpty()) { Burns.update { BurnState(message = "لا يوجد فيديو أو ترجمة") }; stopSelf(); return START_NOT_STICKY }
+  if (source == null || (session.cues.isEmpty() && intent?.getStringExtra(EXTRA_MODE) != MODE_AUDIO)) { Burns.update { BurnState(message = "لا يوجد فيديو أو ترجمة") }; stopSelf(); return START_NOT_STICKY }
   getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "حرق الترجمة", NotificationManager.IMPORTANCE_LOW))
   try {
    startForeground(NOTIFICATION_ID, notification("تجهيز الحرق", 0),
@@ -272,6 +283,10 @@ class BurnService : Service() {
    wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WhisperStudio:burn").apply { acquire(4 * 60 * 60 * 1000L) }
   } catch (e: RuntimeException) {
    Burns.update { BurnState(message = "تعذّر بدء الحرق: ${e.message.orEmpty()}") }; finish(); return START_NOT_STICKY
+  }
+  when (intent?.getStringExtra(EXTRA_MODE)) {
+   MODE_MUX -> { mux(source, session, intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"); return START_NOT_STICKY }
+   MODE_AUDIO -> { audio(source, session.name, intent.getIntExtra(EXTRA_PRESET, 1)); return START_NOT_STICKY }
   }
   runCatching { begin(source, session.name, session.cues.toList(), session.second.toList(), session.options) }.onFailure { e ->
    Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish()
@@ -370,6 +385,68 @@ class BurnService : Service() {
   poll()
  }
 
+ private var nativeJob: Thread? = null
+
+ /** A file in a shared folder (Movies/Music) the gallery sees, or the app's own folder if that fails. */
+ private fun target(type: String, name: String): File {
+  val folder = File(Environment.getExternalStoragePublicDirectory(type), "WhisperStudio")
+  val shared = File(folder, name)
+  return if ((folder.exists() || folder.mkdirs()) && runCatching { shared.createNewFile() }.getOrDefault(false)) shared
+   else File(getExternalFilesDir(type), name)
+ }
+ private fun baseName(name: String) = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(70).ifBlank { "video" }
+ private fun stamp() = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+
+ /** Runs FFmpeg work off the main thread with progress, then publishes the file. */
+ private fun native(label: String, file: File, mime: String, work: (NativeMedia.Progress) -> String?) {
+  output = file
+  started = SystemClock.elapsedRealtime()
+  NativeMedia.reset()
+  Burns.update { BurnState(running = true, message = label) }
+  nativeJob = Thread {
+   val error = runCatching { work(NativeMedia.Progress { p ->
+    val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
+    val left = if (p in 3..99) elapsed * (100 - p) / p else -1
+    val text = "$label · $p%" + if (left >= 0) " · متبقٍ ${Models.duration(left)}" else ""
+    Burns.update { it.copy(running = true, progress = p, message = text) }
+   }) }.getOrElse { it.message ?: "error" }
+   handler.post {
+    nativeJob = null
+    if (error == null) {
+     val seconds = (SystemClock.elapsedRealtime() - started) / 1000
+     Burns.update { BurnState(progress = 100, message = "تم في ${Models.duration(seconds)} · ${file.parentFile?.name}/${file.name}", outputName = file.name) }
+     android.media.MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(mime)) { _, uri -> if (uri != null) Burns.update { it.copy(output = uri) } }
+     notifyDone(file)
+    } else {
+     file.delete()
+     if (!cancelled) Burns.update { BurnState(message = "تعذّر: $error") }
+    }
+    finish()
+   }
+  }.apply { priority = Thread.MAX_PRIORITY; start() }
+ }
+
+ private fun mux(source: Uri, s: StudioState, format: String) {
+  val file = target(Environment.DIRECTORY_MOVIES, "${baseName(s.name)}-subs-${stamp()}.$format")
+  val lang = NativeMedia.iso3(s.cues.groupingBy { it.lang }.eachCount().maxByOrNull { it.value }?.key?.ifBlank { null } ?: s.options.language.takeIf { it.length == 2 } ?: "und")
+  val first = s.cues.sortedBy { it.startMs }; val second = s.second.sortedBy { it.startMs }
+  native("دمج الترجمة", file, if (format == "mkv") "video/x-matroska" else "video/mp4") { progress ->
+   NativeMedia.withFd(this, source) { fd ->
+    NativeMedia.mux(fd, file.absolutePath, LongArray(first.size) { first[it].startMs }, LongArray(first.size) { first[it].endMs },
+     Array(first.size) { first[it].text.toByteArray() }, lang,
+     second.takeIf { it.isNotEmpty() }?.let { l -> LongArray(l.size) { l[it].startMs } }, second.takeIf { it.isNotEmpty() }?.let { l -> LongArray(l.size) { l[it].endMs } },
+     second.takeIf { it.isNotEmpty() }?.let { l -> Array(l.size) { l[it].text.toByteArray() } }, if (second.isNotEmpty()) "und" else null, progress)
+   }
+  }
+ }
+
+ private fun audio(source: Uri, name: String, preset: Int) {
+  val file = target(Environment.DIRECTORY_MUSIC, "${baseName(name)}-clean-${stamp()}.wav")
+  native("تصدير الصوت المحسّن", file, "audio/wav") { progress ->
+   NativeMedia.withFd(this, source) { fd -> NativeMedia.exportAudio(fd, file.absolutePath, preset, progress) }
+  }
+ }
+
  private val holder = ProgressHolder()
  private fun poll() {
   val t = transformer ?: return
@@ -418,7 +495,7 @@ class BurnService : Service() {
 
  override fun onDestroy() {
   handler.removeCallbacksAndMessages(null)
-  if (transformer != null) { cancelled = true; transformer?.cancel(); output?.delete(); Burns.update { BurnState(message = "توقف الحرق") } }
+  if (transformer != null || nativeJob != null) { cancelled = true; NativeMedia.cancel(); transformer?.cancel(); output?.delete(); Burns.update { BurnState(message = "توقف العمل") } }
   wakeLock?.let { if (it.isHeld) it.release() }
   super.onDestroy()
  }

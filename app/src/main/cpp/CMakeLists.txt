@@ -82,4 +82,5 @@ endforeach()
 add_library(whisperstudio SHARED engine.cpp media_jni.cpp)
 target_link_libraries(whisperstudio PRIVATE whisper ff_avformat ff_avcodec ff_swresample ff_avutil android log m)
 target_compile_options(whisperstudio PRIVATE -O3)
-target_link_options(whisperstudio PRIVATE "-Wl,-z,max-page-size=16384")
+# -Bsymbolic: FFmpeg's ARM64 assembly references its own tables directly (as FFmpeg's own shared build does).
+target_link_options(whisperstudio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic")

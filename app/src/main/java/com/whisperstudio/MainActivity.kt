@@ -59,6 +59,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
@@ -70,8 +71,45 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 class MainActivity: ComponentActivity() {
+ private val mediaPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { pendingShare?.let { receive(it) }; pendingShare = null }
+ private var pendingShare: Intent? = null
+
+ override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShare(intent) }
+
+ /** Files shared to the app: one opens as a new project, several go to the queue. */
+ private fun handleShare(intent: Intent?) {
+  if (intent == null || intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)) return
+  val needed = arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+  if (Build.VERSION.SDK_INT >= 33 && needed.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
+   pendingShare = intent; mediaPermission.launch(needed)
+  } else receive(intent)
+ }
+
+ private fun receive(intent: Intent) {
+  @Suppress("DEPRECATION")
+  val uris: List<Uri> = when (intent.action) {
+   Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+   Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM))
+   else -> listOfNotNull(intent.data)
+  }
+  if (uris.isEmpty()) return
+  Toast.makeText(this, "جارٍ استلام ${uris.size} ملف…", Toast.LENGTH_SHORT).show()
+  lifecycleScope.launch {
+   val items = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { Shares.adopt(this@MainActivity, it) }.getOrNull() } }
+   if (items.isEmpty()) { Toast.makeText(this@MainActivity, "تعذّر فتح الملف المشارك", Toast.LENGTH_LONG).show(); return@launch }
+   if (items.size == 1 && !Sessions.state.value.running) {
+    Sessions.newProject(items[0].uri, items[0].name)
+    Toast.makeText(this@MainActivity, "فُتح ${items[0].name} · اضغط «ابدأ التفريغ»", Toast.LENGTH_LONG).show()
+   } else {
+    Sessions.enqueue(items)
+    Toast.makeText(this@MainActivity, "أُضيف ${items.size} ملف إلى قائمة الانتظار", Toast.LENGTH_LONG).show()
+   }
+  }
+ }
+
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
+  if (savedInstanceState == null) handleShare(intent)
   setContent {
    MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF9EBBFF),secondary=Color(0xFF83D4BC),background=Color(0xFF10131C),surface=Color(0xFF181D29),surfaceVariant=Color(0xFF222838))) {
     // The interface is Arabic; keep it right-to-left even on an English system locale.
@@ -203,6 +241,14 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    scope.launch { selectMedia(context,uri) }
   }
  }
+ val queuePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+  if(uris.isNotEmpty()) scope.launch {
+   val items=withContext(Dispatchers.IO) { uris.mapNotNull { u -> runCatching { context.contentResolver.takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    QueueItem(u.toString(), context.contentResolver.query(u,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c -> if(c.moveToFirst()) c.getString(0) else null } ?: "ملف") }.getOrNull() } }
+   Sessions.enqueue(items)
+  }
+ }
+ val job by Burns.state.collectAsStateWithLifecycle()
  val problem = startProblem(s)
  val limit = if(s.options.maxChars>0) s.options.maxChars else 42
  val lines = s.options.lines
@@ -218,6 +264,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
     }
     TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("المشاريع") }
+    if(s.queue.isEmpty() && !s.queueActive) TextButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) }) { Text("قائمة") }
     FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "ملف جديد") }
    }
   }
@@ -227,6 +274,26 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    AssistChip(onClick=onSettings,label={Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else ""),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1f))
    AssistChip(onClick=onSettings,label={Text(qualityName(s.options.quality),maxLines=1)},modifier=Modifier.weight(.8f))
   }
+  // Queue: several files transcribed one after another (each becomes a project).
+  if(s.queue.isNotEmpty() || s.queueActive) Card(Modifier.fillMaxWidth()) {
+   Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("قائمة الانتظار · ${s.queue.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+     TextButton(onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) }) { Text("+ ملفات") }
+    }
+    s.queue.take(4).forEachIndexed { i, item -> Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("${i+1}. ${item.name}",maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
+     if(!s.queueActive || i>0) TextButton(onClick={ Sessions.dequeue(i) }) { Text("إزالة") }
+    } }
+    if(s.queue.size>4) Hint("و${s.queue.size-4} ملفات أخرى")
+    if(s.queueActive) OutlinedButton(onClick={ Sessions.stopQueue() },modifier=Modifier.fillMaxWidth()) { Text("إيقاف القائمة بعد الملف الحالي") }
+    else Button(enabled=!s.running && s.selectedModel.isNotBlank() && s.queue.isNotEmpty(),onClick={ if(Sessions.nextFromQueue()!=null) start(context,permission) },modifier=Modifier.fillMaxWidth()) { Text("ابدأ القائمة") }
+    Hint("كل ملف يُفرَّغ بالإعدادات الحالية ويُحفظ مشروعاً مستقلاً. يمكنك مشاركة فيديوهات من المعرض إلى التطبيق مباشرة.")
+   }
+  }
+  if(job.running) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+   Text(job.message,style=MaterialTheme.typography.bodySmall); LinearProgressIndicator(progress={job.progress/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
+  } }
   // Audio preparation before recognition
   Column {
    Row(verticalAlignment=Alignment.CenterVertically) {
@@ -309,6 +376,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      HorizontalDivider()
      DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
      DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
+     DropdownMenuItem(text={Text("تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
+      BurnService.exportAudio(context, s.options.enhance.coerceAtLeast(1)); Toast.makeText(context,"بدأ التصدير · يُحفظ في Music/WhisperStudio",Toast.LENGTH_SHORT).show() })
      DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
       (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",Srt.renderText(s.cues)))
       Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
@@ -713,6 +782,12 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       Button(onClick={ Performance.on.value = true },modifier=Modifier.weight(1.4f)) { Text("وضع الأداء") }
      }
     } else {
+     Text("دمج فوري بدون حرق",style=MaterialTheme.typography.bodyMedium)
+     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(enabled=s.cues.isNotEmpty(),onClick={ BurnService.mux(context,"mp4") },modifier=Modifier.weight(1f)) { Text("MP4") }
+      OutlinedButton(enabled=s.cues.isNotEmpty(),onClick={ BurnService.mux(context,"mkv") },modifier=Modifier.weight(1f)) { Text("MKV") }
+     }
+     Hint("ثوانٍ فقط: الترجمة (واللغة الثانية إن وُجدت) تُضاف كمسار يُشغَّل ويُطفأ من المشغّل، والفيديو يُنسخ كما هو بلا إعادة ترميز. MKV أوسع دعماً للخطوط العربية في المشغلات.")
      Button(enabled=s.cues.isNotEmpty() && !s.running,onClick={
       BurnRequest.clipStart = clipStart.coerceAtLeast(0); BurnRequest.clipEnd = if (clipEnd > clipStart.coerceAtLeast(0)) clipEnd else -1
       BurnRequest.vertical = vertical
@@ -1173,6 +1248,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو ASS أو نصاً أو PDF، أو يشارك الملف مباشرة.")
   Hint("• مقطع غير مضبوط؟ «تعديل» ← «إعادة تفريغه بنموذج أكبر»؛ يُستبدل داخل نفس الترجمة.")
   Hint("• كل ملف مشروع مستقل: زر «المشاريع» يفتح أي تفريغ سابق.")
+  Hint("• شارك فيديو من المعرض إلى WhisperStudio ليُفتح مباشرة، أو عدة فيديوهات لتدخل «قائمة الانتظار».")
+  Hint("• «دمج فوري» يضيف الترجمة كمسار في ثوانٍ؛ «الحرق» يرسمها داخل الصورة.")
   Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
   Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
