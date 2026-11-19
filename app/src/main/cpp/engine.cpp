@@ -396,7 +396,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // the second pass and refinement, whose windows are mostly a few seconds long (a 3 s
    // cue no longer costs a full 30 s encoder pass of a large model).
    if ((level==0 || second || partial) && window_language) {
-    params.audio_ctx = studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
+    // Refinement keeps more room after the speech (3 s, at least 8 s in all): with a very
+    // tight window a large model sometimes repeats the sentence to fill it.
+    params.audio_ctx = partial ? studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx), 150, 400)
+                               : studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
    }
    params.print_progress=false; params.print_realtime=false; params.print_timestamps=false; params.print_special=false;
    params.suppress_nst=true;

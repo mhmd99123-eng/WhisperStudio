@@ -34,7 +34,7 @@ def audio_ctx(path):  # same rule as fast_audio_context() in speech_window.h
     with wave.open(path) as w:
         samples = w.getnframes()
     positions = (samples + 319) // 320
-    return min(1500, max(300, ((positions + 100 + 49) // 50) * 50)), samples / 16000
+    return min(1500, max(400, ((positions + 150 + 49) // 50) * 50)), samples / 16000  # refinement window (margin 3 s, min 8 s)
 
 
 def run(model, path, lang, ctx):

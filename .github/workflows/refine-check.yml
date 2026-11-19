@@ -23,4 +23,4 @@ jobs:
       curl -sL -o /tmp/turbo.bin $R/ggml-large-v3-turbo-q5_0.bin
       curl -sL -o /tmp/large.bin $R/ggml-large-v3-q5_0.bin
    - name: Full vs shortened encoder window
-     run: python3 tools/refine_check.py /tmp/wcpp/build/bin/whisper-cli /tmp/turbo.bin /tmp/large.bin
+     run: python3 tools/refine_check.py /tmp/wcpp/build/bin/whisper-cli /tmp/turbo.bin

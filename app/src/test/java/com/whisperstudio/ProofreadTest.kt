@@ -38,4 +38,8 @@ class ProofreadTest {
   val s = Refine.suggestion(old, listOf(Cue(startMs = 1000, endMs = 2900, text = "عن طريق بصمة الوجه")), 600, 3400, "Turbo")!!
   assertTrue(s.isRange); assertEquals("عن طريق بصمة الوجه", s.after); assertEquals("عن طريق بسمة الوجه", s.before)
  }
+ @Test fun refineDropsRepeatedSentences() {
+  val twice = listOf(Cue(startMs = 0, endMs = 3000, text = "we need two chairs we need two chairs"), Cue(startMs = 3000, endMs = 4000, text = "we need two chairs"))
+  assertEquals(listOf("we need two chairs"), Refine.clean(twice).map { it.text })
+ }
 }

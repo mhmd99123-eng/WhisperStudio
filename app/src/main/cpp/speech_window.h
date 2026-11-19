@@ -35,13 +35,13 @@ inline SpeechWindow find_speech_window(const float *pcm, std::size_t count, floa
     return {first > padding ? first - padding : 0, std::min(count, last + padding), true};
 }
 
-inline int fast_audio_context(std::size_t sample_count, int model_context) {
+// margin: positions beyond the last sample (100 = 2 s); minimum: smallest window (300 = 6 s).
+inline int fast_audio_context(std::size_t sample_count, int model_context, int margin = 100, int minimum = 300) {
     constexpr std::size_t samples_per_position = 320; // Whisper encoder: 20 ms per position
-    constexpr int margin = 100;                      // 2 seconds beyond the last sample
     constexpr int increment = 50;
     const int positions = static_cast<int>((sample_count + samples_per_position - 1) / samples_per_position);
     const int padded = ((positions + margin + increment - 1) / increment) * increment;
-    return std::min(model_context, std::max(300, padded));
+    return std::min(model_context, std::max(minimum, padded));
 }
 
 // Quietest 20 ms frame centre inside [from, to). Used to split long speech

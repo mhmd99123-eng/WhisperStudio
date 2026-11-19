@@ -31,13 +31,31 @@ object Refine {
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
 
- /** A suggestion for one stretch, or null when the new text adds nothing. */
+ /** New cues without the repetition a large model sometimes adds on a short clip: a cue
+  * that says its sentence twice, or a cue that repeats the one before it. */
+ fun clean(fresh: List<Cue>): List<Cue> {
+  val out = ArrayList<Cue>()
+  for (c in fresh.sortedBy { it.startMs }) {
+   val w = Speakers.words(c.text)
+   val half = w.size / 2
+   val once = if (w.size >= 4 && w.size % 2 == 0 && w.subList(0, half) == w.subList(half, w.size)) c.copy(text = w.subList(0, half).joinToString(" "), words = emptyList(), doubt = emptyList()) else c
+   if (out.isNotEmpty() && Proofread.flat(out.last().text) == Proofread.flat(once.text)) continue
+   out += once
+  }
+  return out
+ }
+
+ /** A suggestion for one stretch, or null when the new text adds nothing (or is clearly
+  * longer than what was said, which is a repetition rather than a correction). */
  fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String): Suggestion? {
-  if (fresh.isEmpty()) return null
+  val cues = clean(fresh)
+  if (cues.isEmpty()) return null
   val before = old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
-  val after = fresh.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
-  if (Speakers.words(before) == Speakers.words(after)) return null
-  return Suggestion("range:$start", before, after, start, end, fresh.sortedBy { it.startMs }, model)
+  val after = cues.joinToString(" ") { Proofread.flat(it.text) }
+  val a = Speakers.words(before); val b = Speakers.words(after)
+  if (a == b) return null
+  if (a.isNotEmpty() && b.size > a.size * 9 / 5 + 4) return null
+  return Suggestion("range:$start", before, after, start, end, cues, model)
  }
 }
 
