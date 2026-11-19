@@ -397,7 +397,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   var query by rememberSaveable { mutableStateOf("") }
   var exportMenu by remember { mutableStateOf(false) }
   var refineFor by remember { mutableStateOf<List<Cue>?>(null) }
-  refineFor?.let { cues -> RefineDialog(s, cues, onDismiss={refineFor=null}) { model -> refineFor=null; start(context,permission,ranges=refineRanges(cues),model=model) } }
+  refineFor?.let { cues -> RefineDialog(s, cues, onDismiss={refineFor=null}) { model, chosen -> refineFor=null; start(context,permission,ranges=Refine.ranges(chosen),model=model) } }
   fun save(format: ExportFormat, share: Boolean) {
    exporting=true; val cues=s.cues.toList()
    scope.launch {
@@ -569,32 +569,54 @@ private fun export(context: Context,cues: List<Cue>,source: String,format: Expor
 }
 
 /** Ranges to re-transcribe for these cues, with a little context on each side. */
-private fun refineRanges(cues: List<Cue>): LongArray {
- val out = ArrayList<Long>()
- cues.sortedBy { it.startMs }.forEach { c -> out += (c.startMs - 400).coerceAtLeast(0); out += c.endMs + 400 }
- return out.toLongArray()
-}
 
-/** Pick a model to re-transcribe some cues with; results replace them in the same transcript. */
-@Composable private fun RefineDialog(s: StudioState, cues: List<Cue>, onDismiss: ()->Unit, onStart: (String)->Unit) {
+/** Pick a model (and how many of the most doubtful cues) to re-transcribe; each changed
+ * stretch comes back as a suggestion to accept or reject. */
+@Composable private fun RefineDialog(s: StudioState, cues: List<Cue>, onDismiss: ()->Unit, onStart: (String, List<Cue>)->Unit) {
+ val context = LocalContext.current
  val files by Models.files.collectAsStateWithLifecycle()
  val sized = remember(files) { files.map { it to java.io.File(Models.directory, it).length() }.sortedByDescending { it.second } }
- var choice by remember { mutableStateOf(sized.firstOrNull { it.first != s.selectedModel }?.first ?: sized.firstOrNull()?.first) }
- AlertDialog(onDismissRequest=onDismiss,title={Text("تحسين ${cues.size} مقطع")},text={
-  Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-   Hint("يعيد تفريغ هذه الأجزاء فقط بالنموذج المختار، وتُستبدل داخل نفس الترجمة. «↶» يرجعها كما كانت.")
+ var choice by remember { mutableStateOf(
+  listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin").firstOrNull { it in files && it != s.selectedModel }
+   ?: sized.firstOrNull { it.first != s.selectedModel }?.first ?: sized.firstOrNull()?.first) }
+ val ordered = remember(cues) { Refine.worstFirst(cues) }
+ val counts = remember(cues) { listOf(30, 60).filter { it < cues.size } + cues.size }
+ var count by remember(cues) { mutableIntStateOf(counts.first()) }
+ val chosen = remember(ordered, count) { ordered.take(count) }
+ val stretches = remember(chosen) { Refine.ranges(chosen) }
+ val audioMs = remember(stretches) { (0 until stretches.size / 2).sumOf { stretches[2 * it + 1] - stretches[2 * it] } }
+ val rate = choice?.let { context.getSharedPreferences("service", Context.MODE_PRIVATE).getFloat("refine_rate_$it", 0f) } ?: 0f
+ fun note(f: String) = when {
+  f.contains("large-v3-turbo") -> "موصى به: دقة Large بسرعة أعلى"
+  f.contains("large-v3-q") || f == "ggml-large-v3.bin" -> "أدق قليلاً، وأبطأ من Turbo بثلاث إلى خمس مرات"
+  f.contains("medium") -> "أبطأ من Turbo وأقل دقة منه غالباً"
+  else -> ""
+ }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("تحسين بنموذج أكبر")},text={
+  Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+   if(counts.size>1) {
+    Text("المقاطع",style=MaterialTheme.typography.bodyMedium)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     counts.forEach { n -> FilterChip(selected=count==n,onClick={count=n},label={Text(if(n==cues.size) "الكل · $n" else "الأكثر شكاً · $n")}) }
+    }
+   }
+   Hint("${chosen.size} مقطع في ${stretches.size/2} جزء · ${Models.duration(audioMs/1000)} من الصوت" +
+    (if(rate>0f) " · المدة المتوقعة ≈ ${Models.duration((audioMs*rate/1000).toLong())}" else " · يظهر الوقت المتبقي بعد البدء"))
+   Text("النموذج",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=6.dp))
    sized.forEach { (f, bytes) ->
     Row(Modifier.fillMaxWidth().clickable { choice=f }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
      RadioButton(selected=choice==f,onClick=null)
      Column(Modifier.padding(start=8.dp)) {
       Text(Models.label(f),style=MaterialTheme.typography.bodyMedium)
-      Text("${bytes/1048576} MB"+(if(f==s.selectedModel) " · المستخدم في التفريغ" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+      Text(listOf("${bytes/1048576} MB", if(f==s.selectedModel) "المستخدم في التفريغ" else "", note(f)).filter { it.isNotEmpty() }.joinToString(" · "),
+       style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
      }
     }
    }
-   if(sized.size<2) Hint("نزّل نموذجاً أكبر (مثل Large v3 Turbo) من تبويب النماذج لنتيجة أفضل.")
+   if(files.none { it.contains("large-v3-turbo") }) Hint("للأفضل نزّل Large v3 Turbo Q8 من تبويب النماذج: دقة Large بسرعة أعلى بكثير من Large v3 الكامل.")
+   Hint("كل جزء يتغير يظهر اقتراحاً تقبله أو ترفضه، أول بأول، ولو أوقفته يبقى ما خلص.")
   }
- },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let(onStart) }){Text("ابدأ التحسين")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
+ },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let { onStart(it, chosen) } }){Text("ابدأ التحسين")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
 
 /** Move every cue earlier or later, e.g. when an imported translation is out of sync. */
@@ -1353,7 +1375,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
    LazyColumn(Modifier.heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
     items(s.suggestions,key={it.cueId}) { sug ->
-     val at = index[sug.cueId]
+     val at = if (sug.isRange) null else index[sug.cueId]
+     val first = if (sug.isRange) Refine.inside(s.cues, sug.start, sug.end).firstOrNull() else null
      val a = Speakers.words(sug.before); val b = Speakers.words(sug.after)
      val (removed, added) = remember(sug) { Proofread.changed(a, b) }
      fun marked(words: List<String>, changed: Set<Int>, color: Color, strike: Boolean) = buildAnnotatedString {
@@ -1364,13 +1387,17 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      }
      Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(10.dp)) {
       Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-       Text(if(at!=null) "${at.index+1}  ·  ${range(at.value.startMs,at.value.endMs)}" else "مقطع حُذف",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+       Text(when {
+        sug.isRange -> range(sug.start, sug.end) + "  ·  " + sug.model + (first?.let { f -> "  ·  من المقطع ${s.cues.indexOf(f)+1}" } ?: "")
+        at != null -> "${at.index+1}  ·  ${range(at.value.startMs,at.value.endMs)}"
+        else -> "مقطع حُذف" },style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
        Text(marked(a,removed,removedColor,true),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
        Text(marked(b,added,addedColor,false),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content))
        Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-        Button(enabled=at!=null,onClick={ Sessions.acceptSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✓ قبول") }
+        Button(enabled=sug.isRange || at!=null,onClick={ Sessions.acceptSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✓ قبول") }
         OutlinedButton(onClick={ Sessions.rejectSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✕ رفض") }
-        if(at!=null) TextButton(onClick={ onPlay(at.value.startMs) }) { Text("▶ سماع") }
+        val playAt = if (sug.isRange) sug.start else at?.value?.startMs
+        if(playAt!=null) TextButton(onClick={ onPlay(playAt) }) { Text("▶ سماع") }
        }
       }
      }
@@ -1715,7 +1742,7 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• الكلمات المسطّرة بالبرتقالي شكّ فيها النموذج؛ زر «مراجعة» يعرض مقاطعها فقط.")
   Hint("• للفيديو بأكثر من لغة: اللغة «متعدد اللغات» وحدّد اللغات الموجودة.")
   Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو ASS أو نصاً أو PDF، أو يشارك الملف مباشرة.")
-  Hint("• مقطع غير مضبوط؟ «تعديل» ← «إعادة تفريغه بنموذج أكبر»؛ يُستبدل داخل نفس الترجمة.")
+  Hint("• مقطع غير مضبوط؟ «تعديل» ← «إعادة تفريغه بنموذج أكبر»؛ تظهر النتيجة اقتراحاً تقبله أو ترفضه.")
   Hint("• كل ملف مشروع مستقل: زر «المشاريع» يفتح أي تفريغ سابق.")
   Hint("• شارك فيديو من المعرض إلى WhisperStudio ليُفتح مباشرة، أو عدة فيديوهات لتدخل «قائمة الانتظار».")
   Hint("• «دمج فوري» يضيف الترجمة كمسار في ثوانٍ؛ «الحرق» يرسمها داخل الصورة.")

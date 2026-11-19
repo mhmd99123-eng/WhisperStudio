@@ -254,7 +254,8 @@ object Sessions {
   v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang",""),v.optBoolean("refined"),
   v.optJSONArray("w")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optInt("spk",-1),v.optInt("spk2",-1),v.optInt("turn",0),v.optBoolean("ovl"),v.optBoolean("ai"),v.optString("before",""))
  private fun speakersOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Speaker(v.getInt("id"),v.optString("name",Speakers.defaultName(v.getInt("id"))),v.optInt("color",Speakers.palette[0])) } } } ?: emptyList()
- private fun suggestionsOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Suggestion(v.getString("cue"),v.getString("before"),v.getString("after")) } } } ?: emptyList()
+ private fun suggestionsOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v ->
+  Suggestion(v.getString("cue"),v.getString("before"),v.getString("after"),v.optLong("start",-1L),v.optLong("end",-1L),cuesOf(v.optJSONArray("cues")),v.optString("model","")) } } } ?: emptyList()
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
  private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
 
@@ -356,9 +357,22 @@ object Sessions {
  fun addSuggestions(found: List<Suggestion>) { if(found.isNotEmpty()) update { s -> s.copy(suggestions=s.suggestions.filterNot { old -> found.any { it.cueId==old.cueId } } + found) } }
  /** Accepts suggestions (one undo step). A cue edited since the suggestion was made is skipped. */
  fun acceptSuggestions(ids: Set<String>) {
-  val chosen=state.value.suggestions.filter { it.cueId in ids }.associateBy { it.cueId }
-  edit { list -> list.map { c -> val s=chosen[c.id]
-   if(s==null || c.text!=s.before) c else c.revised(s.after,c.startMs,c.endMs,reviewed=false).copy(ai=true,before=c.before.ifEmpty { c.text }) } }
+  val picked=state.value.suggestions.filter { it.cueId in ids }
+  val chosen=picked.filterNot { it.isRange }.associateBy { it.cueId }
+  val stretches=picked.filter { it.isRange }
+  val turns=state.value.turns
+  edit { list ->
+   var cues=list.map { c -> val s=chosen[c.id]
+    if(s==null || c.text!=s.before) c else c.revised(s.after,c.startMs,c.endMs,reviewed=false).copy(ai=true,before=c.before.ifEmpty { c.text }) }
+   // Re-transcribed stretches: the cues there are replaced, unless edited since.
+   for(s in stretches) {
+    val old=Refine.inside(cues,s.start,s.end)
+    if(old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }!=s.before) continue
+    val fresh=s.cues.filter(Srt::validate).map { it.copy(refined=true) }.let { if(turns.isEmpty()) it else Speakers.assign(it,turns) }
+    cues=(cues-old.toSet()+fresh).sortedBy(Cue::startMs)
+   }
+   cues
+  }
   update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
  }
  fun rejectSuggestions(ids: Set<String>) = update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
@@ -440,7 +454,8 @@ object Sessions {
    .put("secondName",secondName).put("second",JSONArray().apply { second.forEach { put(cueJson(it)) } })
    .put("speakers",JSONArray().apply { speakers.forEach { put(JSONObject().put("id",it.id).put("name",it.name).put("color",it.color)) } })
    .put("turns",JSONArray().apply { turns.forEach { t -> put(t.start); put(t.end); put(t.speaker) } })
-   .put("suggestions",JSONArray().apply { suggestions.forEach { put(JSONObject().put("cue",it.cueId).put("before",it.before).put("after",it.after)) } })
+   .put("suggestions",JSONArray().apply { suggestions.forEach { put(JSONObject().put("cue",it.cueId).put("before",it.before).put("after",it.after).apply {
+    if(it.isRange) { put("start",it.start); put("end",it.end); put("model",it.model); put("cues",JSONArray().apply { it.cues.forEach { c -> put(cueJson(c)) } }) } }) } })
   val temp=File(folder,"$id.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(folder,"$id.json")))
  }
  private fun refreshProjects() = runCatching {

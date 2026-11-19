@@ -24,4 +24,18 @@ class ProofreadTest {
   assertEquals(setOf(1), removed); assertEquals(setOf(1, 4), added)
   assertEquals("a x\nc d", Proofread.layout("a b\nc d", "a x c d", 2, 42))
  }
+ @Test fun refineStretchesJoinOnlyCloseCues() {
+  val cues = listOf(Cue(startMs = 1000, endMs = 3000, text = "a"), Cue(startMs = 4000, endMs = 6000, text = "b"), Cue(startMs = 30000, endMs = 32000, text = "c"))
+  assertArrayEquals(longArrayOf(600, 6400, 29600, 32400), Refine.ranges(cues))
+  val worst = Refine.worstFirst(listOf(Cue(startMs = 0, endMs = 1, text = "x y z w", doubt = listOf(0)), Cue(startMs = 0, endMs = 1, text = "x y", doubt = listOf(0, 1))))
+  assertEquals("x y", worst.first().text)
+ }
+
+ @Test fun refineSuggestionOnlyWhenTheWordsChange() {
+  val old = listOf(Cue(startMs = 1000, endMs = 3000, text = "عن طريق بسمة الوجه"))
+  assertNull(Refine.suggestion(old, listOf(Cue(startMs = 1000, endMs = 2900, text = "عن طريق\nبسمة الوجه")), 600, 3400, "Turbo"))
+  assertNull(Refine.suggestion(old, emptyList(), 600, 3400, "Turbo"))
+  val s = Refine.suggestion(old, listOf(Cue(startMs = 1000, endMs = 2900, text = "عن طريق بصمة الوجه")), 600, 3400, "Turbo")!!
+  assertTrue(s.isRange); assertEquals("عن طريق بصمة الوجه", s.after); assertEquals("عن طريق بسمة الوجه", s.before)
+ }
 }

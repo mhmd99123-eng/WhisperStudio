@@ -1,7 +1,45 @@
 package com.whisperstudio
 
-/** A correction proposed by the context assistant, waiting for the user's yes or no. */
-data class Suggestion(val cueId: String, val before: String, val after: String)
+/** A correction waiting for the user's yes or no: one cue's new text (context assistant),
+ * or, for a re-transcription with a larger model, new [cues] for the stretch [start, end]
+ * (the cues there now read [before]). */
+data class Suggestion(val cueId: String, val before: String, val after: String,
+                      val start: Long = -1, val end: Long = -1, val cues: List<Cue> = emptyList(), val model: String = "") {
+ val isRange get() = start >= 0
+}
+
+/** Re-transcribing doubtful cues with a larger model. */
+object Refine {
+ /** Most doubtful first: share of uncertain words, then their number. */
+ fun worstFirst(cues: List<Cue>): List<Cue> = cues.sortedWith(compareByDescending<Cue> { it.doubt.size.toDouble() / Speakers.words(it.text).size.coerceAtLeast(1) }.thenByDescending { it.doubt.size })
+
+ /** Stretches (ms pairs) to re-transcribe: each cue with 0.4 s around it; cues closer than
+  * [join] share one stretch while it stays under [max] (one encoder pass instead of two,
+  * without re-reading much audio in between). */
+ fun ranges(cues: List<Cue>, join: Long = 3_000, max: Long = 12_000): LongArray {
+  val out = ArrayList<Long>()
+  var start = -1L; var end = -1L
+  for (c in cues.sortedBy { it.startMs }) {
+   val a = (c.startMs - 400).coerceAtLeast(0); val b = c.endMs + 400
+   if (start >= 0 && a - end <= join && b - start <= max) end = maxOf(end, b)
+   else { if (start >= 0) { out += start; out += end }; start = a; end = b }
+  }
+  if (start >= 0) { out += start; out += end }
+  return out.toLongArray()
+ }
+
+ /** Cues whose middle lies in [start, end]. */
+ fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
+
+ /** A suggestion for one stretch, or null when the new text adds nothing. */
+ fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String): Suggestion? {
+  if (fresh.isEmpty()) return null
+  val before = old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
+  val after = fresh.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
+  if (Speakers.words(before) == Speakers.words(after)) return null
+  return Suggestion("range:$start", before, after, start, end, fresh.sortedBy { it.startMs }, model)
+ }
+}
 
 /** Turning the assistant's reply into safe corrections (no Android needed, unit-tested). */
 object Proofread {

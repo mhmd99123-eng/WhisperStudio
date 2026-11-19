@@ -32,7 +32,8 @@ class TranscriptionService : Service() {
         const val ACTION_CANCEL = "com.whisperstudio.CANCEL_TRANSCRIPTION"
         /** Continue an interrupted run from [StudioState.resumeMs] and keep its cues. */
         const val EXTRA_RESUME = "resume"
-        /** Re-transcribe only these ranges (ms pairs) with [EXTRA_MODEL]; results replace the cues there. */
+        /** Re-transcribe only these ranges (ms pairs) with [EXTRA_MODEL]; each changed stretch
+         * becomes a suggestion to accept or reject. */
         const val EXTRA_RANGES = "ranges"
         const val EXTRA_MODEL = "model"
         /** Only identify speakers for the current cues (no transcription). */
@@ -57,6 +58,9 @@ class TranscriptionService : Service() {
     private var ranges: LongArray? = null
     @Volatile private var lastNativeStatus = ""
     private val refined = mutableListOf<Cue>()
+    private var emitted = BooleanArray(0)
+    private var suggested = 0
+    private var refineModel = ""
     private var runStarted = 0L
     private var speakersOnly = false
     @Volatile private var speakerNote: String? = null
@@ -94,7 +98,10 @@ class TranscriptionService : Service() {
         speakersOnly = intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true && !autoResume
         speakerNote = null
         refined.clear()
+        emitted = BooleanArray((ranges?.size ?: 0) / 2)
+        suggested = 0
         val modelName = intent?.getStringExtra(EXTRA_MODEL)?.takeIf { ranges != null } ?: session.selectedModel
+        refineModel = Models.label(modelName)
         val model = File(Models.directory, modelName)
         if (speakersOnly && (source == null || session.cues.isEmpty())) {
             Sessions.update { it.copy(status = "فرّغ الملف أولاً ثم ميّز المتحدثين") }
@@ -132,7 +139,7 @@ class TranscriptionService : Service() {
         Sessions.update {
             when {
                 speakersOnly -> it.copy(running = true, progress = 0, report = null, status = "تمييز المتحدثين")
-                ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} مقطع · ${Models.label(modelName)}")
+                ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} جزء · ${Models.label(modelName)}")
                 resumeFrom > 0 -> it.copy(running = true, progress = 0, report = null, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
                 else -> it.copy(running = true, cues = emptyList(), suggestions = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
             }
@@ -151,7 +158,11 @@ class TranscriptionService : Service() {
                 if (!destroyed) {
                     val error = failure
                     val refine = ranges
-                    if (refine != null && error == null && !cancelled.get()) Sessions.replaceRanges(refine, refined.toList())
+                    // Stretches that finished become suggestions (all of them when the run completed).
+                    if (refine != null) {
+                        emitRefined(final = error == null && !cancelled.get())
+                        if (error == null && !cancelled.get()) rememberRefineRate(modelName, refine)
+                    }
                     Sessions.update {
                         val resume = if (refine != null) previousResume else it.cues.lastOrNull()?.endMs
                         val voices = Speakers.summary(it.cues, it.speakers)
@@ -161,7 +172,8 @@ class TranscriptionService : Service() {
                             speakersOnly -> it.copy(running = false, progress = 100, resumeMs = previousResume, status = "مُيّز ${it.speakers.size} متحدث · ${elapsed()}", report = voices ?: "لم يُعثر على كلام واضح لتمييز المتحدثين.")
                             refine != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التحسين", resumeMs = resume)
                             refine != null && error != null -> it.copy(running = false, status = "فشل التحسين: ${error.message.orEmpty()}", resumeMs = resume)
-                            refine != null -> it.copy(running = false, progress = 100, status = "حُسّن ${refined.size} مقطع · ${elapsed()}", resumeMs = resume)
+                            refine != null -> it.copy(running = false, progress = 100, resumeMs = resume,
+                                status = (if (suggested > 0) "$suggested اقتراح تحسين بانتظار مراجعتك" else "لم يغيّر النموذج الأكبر شيئاً") + " · ${elapsed()}")
                             cancelled.get() -> it.copy(running = false, status = "أُلغي · احتُفظ بالمقاطع المكتملة", resumeMs = resume)
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}",
@@ -186,6 +198,44 @@ class TranscriptionService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /** Suggestions for re-transcribed stretches that are done: those before the newest cue
+     * (windows run in time order), or every stretch at the end of a completed run. */
+    private fun emitRefined(final: Boolean) {
+        val r = ranges ?: return
+        val newest = refined.maxOfOrNull { it.startMs } ?: if (final) Long.MAX_VALUE else return
+        val found = ArrayList<Suggestion>()
+        var i = 0
+        while (i + 1 < r.size) {
+            val k = i / 2
+            if (k < emitted.size && !emitted[k] && (final || r[i + 1] < newest)) {
+                emitted[k] = true
+                Refine.suggestion(Refine.inside(Sessions.state.value.cues, r[i], r[i + 1]), Refine.inside(refined, r[i], r[i + 1]), r[i], r[i + 1], refineModel)?.let { found += it }
+            }
+            i += 2
+        }
+        suggested += found.size
+        Sessions.addSuggestions(found)
+    }
+
+    /** Refinement with "auto"/"multi": the language the cues there were heard in, when one
+     * clearly dominates. A known language also lets the engine shorten its encoder window. */
+    private fun refineLanguage(session: StudioState): String? {
+        val r = ranges ?: return null
+        if (session.options.language !in setOf("auto", "multi")) return null
+        val langs = ArrayList<String>(); var i = 0
+        while (i + 1 < r.size) { Refine.inside(session.cues, r[i], r[i + 1]).mapNotNullTo(langs) { it.lang.ifBlank { null } }; i += 2 }
+        val top = langs.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return null
+        return top.key.takeIf { top.value * 10 >= langs.size * 9 }
+    }
+
+    /** Seconds of work per second of re-transcribed audio, per model, for the next estimate. */
+    private fun rememberRefineRate(model: String, r: LongArray) {
+        var audio = 0L; var i = 0
+        while (i + 1 < r.size) { audio += r[i + 1] - r[i]; i += 2 }
+        val work = SystemClock.elapsedRealtime() - runStarted - (decodeSeconds * 1000).toLong()
+        if (audio > 2000 && work > 0) getSharedPreferences("service", MODE_PRIVATE).edit().putFloat("refine_rate_$model", work.toFloat() / audio).apply()
     }
 
     private fun cachedAudio(uri: Uri): File = AudioCache.file(this, uri)
@@ -286,7 +336,7 @@ class TranscriptionService : Service() {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
                 settings.sensitivity, if (settings.enhance == 4) 1 else settings.enhance, settings.quality,
-                if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
+                if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
                 if (Models.isEnglishOnly(session.selectedModel)) "" else settings.languages.joinToString(","),
@@ -308,6 +358,7 @@ class TranscriptionService : Service() {
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()
+                        if (ranges != null) emitRefined(false)
                         lastNativeStatus = message
                         report(10 + percent * 9 / 10, message)
                     }

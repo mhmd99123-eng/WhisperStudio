@@ -392,9 +392,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.detect_language = false;
    params.translate = translate;
    params.token_timestamps = max_chars > 0;
-   // Fast mode shortens the encoder for short windows once the language is known;
-   // so does the second pass, whose windows are mostly a few seconds long.
-   if ((level==0 || second) && window_language) {
+   // Fast mode shortens the encoder for short windows once the language is known; so do
+   // the second pass and refinement, whose windows are mostly a few seconds long (a 3 s
+   // cue no longer costs a full 30 s encoder pass of a large model).
+   if ((level==0 || second || partial) && window_language) {
     params.audio_ctx = studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx));
    }
    params.print_progress=false; params.print_realtime=false; params.print_timestamps=false; params.print_special=false;
@@ -406,7 +407,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // (repetitive or low confidence); fast decodes once.
    // Re-decoding at higher temperature on non-speech (music, noise) is what made the
    // end of a run crawl: the second pass decodes once and moves on.
-   params.temperature_inc = (level==0 || second) ? 0.0f : 0.2f;
+   params.temperature_inc = (level==0 || second || partial) ? 0.0f : 0.2f;
    params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
    int result=-1;
    try { result=whisper_full(ctx,params,input,sample_count); }
