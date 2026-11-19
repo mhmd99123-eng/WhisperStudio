@@ -17,10 +17,28 @@
   checksum-verified at build time, then bundled in the APK for offline use.
   https://github.com/snakers4/silero-vad/tree/v5.1.2
   https://huggingface.co/ggml-org/whisper-vad
-- Whisper model downloads: OpenAI Whisper and ggerganov/whisper.cpp model repository.
-  Models are separate downloads, not bundled with the APK. Review the upstream model
-  card/license when redistributing models.
+- Whisper models (MIT, OpenAI; GGML conversions by ggerganov/whisper.cpp). The full
+  multilingual Small model (`ggml-small.bin`, checksum-verified) is bundled in the APK;
+  other models are optional downloads. Review the upstream model card when redistributing.
   https://huggingface.co/ggerganov/whisper.cpp
+- FFmpeg n7.1 — LGPL-2.1-or-later. A minimal static build (demuxers, audio decoders,
+  MP4/MKV muxers, swresample; no GPL or non-free parts) is compiled from the official
+  source at build time (`app/src/main/cpp/CMakeLists.txt` has the exact configuration).
+  This application's own source is published, so it can be rebuilt and relinked with a
+  modified FFmpeg. https://git.ffmpeg.org/ffmpeg.git (tag n7.1)
+- sherpa-onnx v1.13.6 — Apache-2.0, k2-fsa (Xiaomi) and contributors. Prebuilt Android
+  libraries are downloaded at build time; six Kotlin API files are included unmodified
+  under `app/src/main/java/com/k2fsa/sherpa/onnx/`. https://github.com/k2-fsa/sherpa-onnx
+- ONNX Runtime (shipped inside the sherpa-onnx Android libraries) — MIT, Microsoft.
+  https://github.com/microsoft/onnxruntime
+- pyannote segmentation 3.0 (speaker segmentation, ONNX export by sherpa-onnx) — MIT,
+  Hervé Bredin / pyannote. https://huggingface.co/pyannote/segmentation-3.0
+- WeSpeaker CAM++ speaker embeddings (VoxCeleb) — WeSpeaker toolkit Apache-2.0; the
+  VoxCeleb-derived weights are CC-BY-4.0. https://github.com/wenet-e2e/wespeaker
+- DPDFNet speech enhancement models (dpdfnet2, dpdfnet2_48khz_hr) — Apache-2.0, Ceva.
+  https://huggingface.co/Ceva-IP/DPDFNet
+  The speaker and enhancement models are downloaded from the sherpa-onnx releases at build
+  time and bundled under `assets/speech/` for offline use.
 
 Application MIT licensing does not replace component licenses. Preserve upstream
 licenses and notices with any redistributed source or binary package.

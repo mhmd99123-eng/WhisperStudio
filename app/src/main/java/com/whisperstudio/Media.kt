@@ -11,6 +11,8 @@ object NativeMedia {
  external fun cancel()
  /** 16 kHz mono float PCM on the absolute timeline; returns null on success or an error. */
  external fun decode(fd: Int, out: String, callback: Progress): String?
+ /** Mono float PCM at [rate] Hz on the absolute timeline (e.g. 48 kHz for AI clean-up). */
+ external fun decodeAt(fd: Int, out: String, rate: Int, callback: Progress): String?
  /** Copies audio/video and adds one or two subtitle tracks (MP4: mov_text, MKV: SRT). */
  external fun mux(fd: Int, out: String, starts: LongArray, ends: LongArray, texts: Array<ByteArray>, language: String,
                   starts2: LongArray?, ends2: LongArray?, texts2: Array<ByteArray>?, language2: String?, callback: Progress): String?

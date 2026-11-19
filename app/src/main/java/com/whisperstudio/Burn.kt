@@ -127,23 +127,31 @@ object Fonts {
  * under the first in its own colour and size. [offsetUs] maps clip time to cue time. */
 @OptIn(UnstableApi::class)
 internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<Cue>, private val width: Int, private val height: Int,
-                               private val look: BurnStyle, private val offsetUs: Long = 0) : BitmapOverlay() {
+                               private val look: BurnStyle, private val offsetUs: Long = 0,
+                               /** Colour of each voice (speaker id → ARGB) when voices are coloured; null keeps one colour. */
+                               private val voiceColor: ((Int) -> Int?)? = null) : BitmapOverlay() {
  private class Track(list: List<Cue>) {
   val cues = list.sortedBy { it.startMs }
   val starts = LongArray(cues.size) { cues[it].startMs * 1000 }
-  fun at(timeUs: Long): String {
+  fun at(timeUs: Long): List<Cue> {
    var low = 0; var high = starts.size
    while (low < high) { val m = (low + high) / 2; if (starts[m] <= timeUs) low = m + 1 else high = m }
-   val shown = ArrayList<String>(2)
+   val shown = ArrayList<Cue>(2)
    var i = low - 1
    while (i >= 0 && shown.size < 3) {
     val c = cues[i]
-    if (c.endMs * 1000 > timeUs) shown.add(0, c.text.trim())
+    if (c.endMs * 1000 > timeUs) shown.add(0, c)
     if (timeUs - c.startMs * 1000 > 15_000_000) break
     i--
    }
-   return shown.joinToString("\n")
+   return shown
   }
+ }
+ /** Colour of every displayed line of [shown] (null: the normal text colour). */
+ private fun colors(shown: List<Cue>): List<Int?> = shown.flatMap { c ->
+  val lines = c.text.trim().split('\n').size
+  val voices = Speakers.lineSpeakers(c.copy(text = c.text.trim()))
+  List(lines) { k -> voices.getOrNull(k)?.takeIf { it >= 0 }?.let { v -> voiceColor?.invoke(v) } }
  }
  private val first = Track(cues)
  private val other = Track(second)
@@ -171,11 +179,13 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
 
  override fun getBitmap(presentationTimeUs: Long): Bitmap {
   val time = presentationTimeUs + offsetUs
-  val a = first.at(time); val b = other.at(time)
-  val text = a + "\u0000" + b
+  val shown = first.at(time)
+  val a = shown.joinToString("\n") { it.text.trim() }; val b = other.at(time).joinToString("\n") { it.text.trim() }
+  val lineColors = if (voiceColor != null) colors(shown) else emptyList()
+  val text = a + "\u0000" + b + "\u0000" + lineColors.joinToString(",")
   if (text != key) {
    key = text
-   current = if (a.isEmpty() && b.isEmpty()) empty else render(a, b)
+   current = if (a.isEmpty() && b.isEmpty()) empty else render(a, b, lineColors)
    settings = place(current.width, current.height)
   }
   return current
@@ -183,11 +193,19 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
 
  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
- private fun render(a: String, b: String): Bitmap {
+ private fun render(a: String, b: String, lineColors: List<Int?>): Bitmap {
   val maxWidth = (width * SubtitleLook.maxWidth).toInt()
   val joined = listOf(a, b).filter { it.isNotEmpty() }.joinToString("\n")
   fun text(colored: Boolean): CharSequence {
    val span = android.text.SpannableString(joined)
+   // A colour per voice, line by line.
+   if (colored && a.isNotEmpty() && lineColors.any { it != null }) {
+    var at = 0
+    a.split('\n').forEachIndexed { k, line ->
+     lineColors.getOrNull(k)?.let { span.setSpan(android.text.style.ForegroundColorSpan(it), at, at + line.length, 0) }
+     at += line.length + 1
+    }
+   }
    if (b.isNotEmpty()) {
     val from = joined.length - b.length
     span.setSpan(android.text.style.RelativeSizeSpan(look.secondScale), from, joined.length, 0)
@@ -259,7 +277,7 @@ class BurnService : Service() {
  private val handler = Handler(Looper.getMainLooper())
  private var output: File? = null
  private var started = 0L
- private var cancelled = false
+ @Volatile private var cancelled = false
 
  override fun onBind(intent: Intent?) = null
 
@@ -288,13 +306,17 @@ class BurnService : Service() {
    MODE_MUX -> { mux(source, session, intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"); return START_NOT_STICKY }
    MODE_AUDIO -> { audio(source, session.name, intent.getIntExtra(EXTRA_PRESET, 1)); return START_NOT_STICKY }
   }
-  runCatching { begin(source, session.name, session.cues.toList(), session.second.toList(), session.options) }.onFailure { e ->
+  val shown = Speakers.present(session.cues, session.options.speakerStyle, session.speakers)
+  val voices = session.speakers
+  val colorOf: (Int) -> Int? = { id -> Speakers.color(voices, id) }
+  val voiceColor = colorOf.takeIf { session.options.speakerColors && shown.any { it.speaker >= 0 } }
+  runCatching { begin(source, session.name, shown, session.second.toList(), session.options, voiceColor) }.onFailure { e ->
    Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish()
   }
   return START_NOT_STICKY
  }
 
- private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options) {
+ private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options, voiceColor: ((Int) -> Int?)? = null) {
   val style = BurnStyle.of(o)
   // Displayed size (rotation applied) and source bitrate, to keep quality.
   val retriever = MediaMetadataRetriever()
@@ -343,7 +365,7 @@ class BurnService : Service() {
 
   // Clipped frames start at time 0; the overlay adds the clip start back to find the cues.
   val overlays = ArrayList<androidx.media3.effect.TextureOverlay>()
-  overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000)
+  overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000, voiceColor)
   if (o.logo.isNotBlank()) logoOverlay(this, Uri.parse(o.logo), outW, outH, o)?.let { overlays += it }
   effects += OverlayEffect(ImmutableList.copyOf(overlays))
   val item = MediaItem.Builder().setUri(source).apply {
@@ -429,7 +451,7 @@ class BurnService : Service() {
  private fun mux(source: Uri, s: StudioState, format: String) {
   val file = target(Environment.DIRECTORY_MOVIES, "${baseName(s.name)}-subs-${stamp()}.$format")
   val lang = NativeMedia.iso3(s.cues.groupingBy { it.lang }.eachCount().maxByOrNull { it.value }?.key?.ifBlank { null } ?: s.options.language.takeIf { it.length == 2 } ?: "und")
-  val first = s.cues.sortedBy { it.startMs }; val second = s.second.sortedBy { it.startMs }
+  val first = Speakers.present(s.cues, s.options.speakerStyle, s.speakers).sortedBy { it.startMs }; val second = s.second.sortedBy { it.startMs }
   native("دمج الترجمة", file, if (format == "mkv") "video/x-matroska" else "video/mp4") { progress ->
    NativeMedia.withFd(this, source) { fd ->
     NativeMedia.mux(fd, file.absolutePath, LongArray(first.size) { first[it].startMs }, LongArray(first.size) { first[it].endMs },
@@ -442,6 +464,20 @@ class BurnService : Service() {
 
  private fun audio(source: Uri, name: String, preset: Int) {
   val file = target(Environment.DIRECTORY_MUSIC, "${baseName(name)}-clean-${stamp()}.wav")
+  // AI clean-up at 48 kHz (DPDFNet HR), mono.
+  if (preset == 4) {
+   native("تنقية الصوت بالذكاء الاصطناعي", file, "audio/wav") { progress ->
+    val raw = File(cacheDir, "export-48k.pcm"); val clean = File(cacheDir, "export-48k.clean.pcm")
+    try {
+     NativeMedia.withFd(this, source) { fd -> NativeMedia.decodeAt(fd, raw.absolutePath, 48000) { p -> progress.onProgress(p / 10) } }?.let { return@native it }
+     SpeechAi.denoise(this, raw, clean, SpeechAi.DENOISE_48K, 48000, Cpu.performanceCores, 0f, { cancelled }) { p -> progress.onProgress(10 + p * 85 / 100) }
+     SpeechAi.writeWav(clean, file, 48000)
+     progress.onProgress(100)
+     null
+    } finally { raw.delete(); clean.delete() }
+   }
+   return
+  }
   native("تصدير الصوت المحسّن", file, "audio/wav") { progress ->
    NativeMedia.withFd(this, source) { fd -> NativeMedia.exportAudio(fd, file.absolutePath, preset, progress) }
   }

@@ -11,8 +11,8 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio"
   minSdk = 31
   targetSdk = 35
-  versionCode = 10
-  versionName = "2.6.0"
+  versionCode = 11
+  versionName = "2.7.0"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=ON", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
@@ -44,7 +44,7 @@ android {
  }
  packaging { jniLibs { useLegacyPackaging = false } }
  // Models are memory-mapped/copied as is; compressing them only slows the build and install.
- androidResources { noCompress += listOf("bin") }
+ androidResources { noCompress += listOf("bin", "onnx") }
 }
 dependencies {
  implementation(platform("androidx.compose:compose-bom:2025.04.01"))
@@ -111,6 +111,80 @@ val prepareBundledModel by tasks.registering {
   check(partial.renameTo(destination))
  }
 }
+
+// ---------------------------------------------------------------------------
+// Speaker diarization and AI noise reduction: sherpa-onnx (Apache-2.0) runtime
+// plus its published ONNX models. Files with a known SHA-256 are verified;
+// the others print their hash in the build log.
+fun fetchVerified(url: String, destination: File, expected: String, log: org.gradle.api.logging.Logger) {
+ destination.parentFile.mkdirs()
+ val partial = File(destination.path + ".part")
+ val digest = MessageDigest.getInstance("SHA-256")
+ var tries = 0
+ while (true) {
+  try {
+   val connection = URI(url).toURL().openConnection()
+   connection.connectTimeout = 30_000; connection.readTimeout = 60_000
+   connection.getInputStream().use { input -> partial.outputStream().buffered(1 shl 20).use { output ->
+    val buffer = ByteArray(1 shl 20)
+    while (true) { val n = input.read(buffer); if (n < 0) break; output.write(buffer, 0, n); digest.update(buffer, 0, n) }
+   } }
+   break
+  } catch (e: java.io.IOException) { digest.reset(); if (++tries >= 3) throw e; Thread.sleep(3000L * tries) }
+ }
+ val actual = digest.digest().joinToString("") { "%02x".format(it) }
+ if (expected.isNotBlank()) check(actual == expected) { "Checksum mismatch for $url: $actual" }
+ else log.lifecycle("sha256 ${destination.name} = $actual (${partial.length()} bytes)")
+ destination.delete(); check(partial.renameTo(destination))
+}
+fun untar(archive: File, into: File) {
+ into.mkdirs()
+ val process = ProcessBuilder("tar", "xjf", archive.absolutePath, "-C", into.absolutePath).redirectErrorStream(true).start()
+ val output = process.inputStream.bufferedReader().readText()
+ check(process.waitFor() == 0) { "tar failed: $output" }
+}
+val sherpaVersion = "v1.13.6"
+val speechModelAssets = layout.buildDirectory.dir("generated/studio-speech-assets")
+val prepareSpeechModels by tasks.registering {
+ val release = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+ inputs.property("models", "pyannote-3.0|wespeaker-CAM++|dpdfnet2|dpdfnet2_48khz_hr")
+ outputs.dir(speechModelAssets)
+ doLast {
+  val out = speechModelAssets.get().asFile.resolve("speech")
+  val work = temporaryDir
+  val segmentation = File(work, "segmentation.tar.bz2")
+  fetchVerified("$release/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2", segmentation,
+   "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488", logger)
+  untar(segmentation, File(work, "seg"))
+  File(work, "seg/sherpa-onnx-pyannote-segmentation-3-0/model.onnx").copyTo(File(out, "segmentation.onnx"), overwrite = true)
+  // Speaker embeddings (WeSpeaker CAM++, VoxCeleb: many languages and accents).
+  fetchVerified("$release/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx", File(out, "embedding.onnx"),
+   "c46fad10b5f81e1aa4a60c162714208577093655076c5450f8c469e522ec54ef", logger)
+  // DPDFNet speech enhancement: 16 kHz before recognition, 48 kHz for audio export.
+  fetchVerified("$release/speech-enhancement-models/dpdfnet2.onnx", File(out, "denoise16k.onnx"), "", logger)
+  fetchVerified("$release/speech-enhancement-models/dpdfnet2_48khz_hr.onnx", File(out, "denoise48k.onnx"), "", logger)
+ }
+}
+val sherpaLibraries = layout.buildDirectory.dir("generated/sherpa-jni")
+val prepareSherpa by tasks.registering {
+ inputs.property("version", sherpaVersion)
+ outputs.dir(sherpaLibraries)
+ doLast {
+  val archive = File(temporaryDir, "sherpa-android.tar.bz2")
+  fetchVerified("https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-android.tar.bz2", archive, "", logger)
+  val unpacked = File(temporaryDir, "unpacked").apply { deleteRecursively() }
+  untar(archive, unpacked)
+  val abi = unpacked.walkTopDown().first { it.isDirectory && it.name == "arm64-v8a" }
+  val target = sherpaLibraries.get().asFile.resolve("arm64-v8a").apply { deleteRecursively(); mkdirs() }
+  // libc++_shared.so comes from this app's own native build.
+  abi.listFiles()!!.filter { it.extension == "so" && it.name != "libc++_shared.so" }.forEach {
+   it.copyTo(File(target, it.name), overwrite = true); logger.lifecycle("sherpa-onnx: ${it.name} ${it.length()} bytes")
+  }
+  check(File(target, "libsherpa-onnx-jni.so").isFile) { "libsherpa-onnx-jni.so missing from $sherpaVersion" }
+ }
+}
 android.sourceSets.getByName("main").assets.srcDir(speechDetectionAssets)
 android.sourceSets.getByName("main").assets.srcDir(bundledModelAssets)
-tasks.named("preBuild") { dependsOn(prepareSpeechDetection, prepareBundledModel) }
+android.sourceSets.getByName("main").assets.srcDir(speechModelAssets)
+android.sourceSets.getByName("main").jniLibs.srcDir(sherpaLibraries)
+tasks.named("preBuild") { dependsOn(prepareSpeechDetection, prepareBundledModel, prepareSpeechModels, prepareSherpa) }

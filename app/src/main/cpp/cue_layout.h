@@ -20,7 +20,8 @@ struct Word {
     bool segment_end = false;  // Whisper closed a segment after this word
     float p = 1.f;             // lowest token probability in the word
 };
-struct LaidCue { std::string text; int64_t start; int64_t end; std::vector<float> conf = {}; };
+// conf: lowest token probability per word; times: start/end sample of each word.
+struct LaidCue { std::string text; int64_t start; int64_t end; std::vector<float> conf = {}; std::vector<int64_t> times = {}; };
 
 inline bool ends_sentence(const std::string &word) {
     static const char *marks[] = {".", "!", "?", "\xD8\x9F" /* ؟ */, "\xE2\x80\xA6" /* … */};
@@ -144,7 +145,7 @@ inline std::vector<LaidCue> layout_cues(const std::vector<Word> &words, int max_
         cue.text = max_lines >= 2 ? two_lines(words, a, b, max_chars) : two_lines(words, a, b, 0);
         cue.start = words[a].start;
         cue.end = std::max(words[b - 1].end, cue.start + 1);
-        for (int k = a; k < b; ++k) cue.conf.push_back(words[k].p);
+        for (int k = a; k < b; ++k) { cue.conf.push_back(words[k].p); cue.times.push_back(words[k].start); cue.times.push_back(words[k].end); }
         out.push_back(cue);
     }
     return out;

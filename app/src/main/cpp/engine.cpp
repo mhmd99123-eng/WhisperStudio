@@ -54,7 +54,7 @@ struct Bridge {
  std::string language;                                    // language of the current window
 };
 
-void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf) {
+void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf, const std::vector<int64_t> &times) {
  if (end <= start || text.empty()) return;
  jbyteArray bytes=b.env->NewByteArray(static_cast<jsize>(text.size()));
  b.env->SetByteArrayRegion(bytes,0,static_cast<jsize>(text.size()),reinterpret_cast<const jbyte *>(text.data()));
@@ -63,9 +63,14 @@ void emit(Bridge &b, long long start, long long end, const std::string &text, co
  for (size_t i = 0; i < conf.size(); ++i) percent[i] = static_cast<jbyte>(std::clamp(static_cast<int>(conf[i] * 100.f + 0.5f), 0, 100));
  jbyteArray confidence=b.env->NewByteArray(static_cast<jsize>(percent.size()));
  if (!percent.empty()) b.env->SetByteArrayRegion(confidence,0,static_cast<jsize>(percent.size()),percent.data());
+ // Word timing (absolute ms, start/end per word) for speaker turns and word-level work.
+ std::vector<jint> ms(times.size());
+ for (size_t i = 0; i < times.size(); ++i) ms[i] = static_cast<jint>(times[i] * 1000 / 16000);
+ jintArray wordTimes=b.env->NewIntArray(static_cast<jsize>(ms.size()));
+ if (!ms.empty()) b.env->SetIntArrayRegion(wordTimes,0,static_cast<jsize>(ms.size()),ms.data());
  jstring language=b.env->NewStringUTF(b.language.c_str());
- b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes,confidence,language);
- b.env->DeleteLocalRef(bytes); b.env->DeleteLocalRef(confidence); b.env->DeleteLocalRef(language);
+ b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes,confidence,wordTimes,language);
+ b.env->DeleteLocalRef(bytes); b.env->DeleteLocalRef(confidence); b.env->DeleteLocalRef(wordTimes); b.env->DeleteLocalRef(language);
  if (b.env->ExceptionCheck()) cancelled=true;
 }
 
@@ -115,8 +120,7 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
   if (b.max_chars <= 0) {
    // Whisper's own segments, unchanged (one cue each).
    studio::LaidCue cue{text, start, end};
-   for (const auto &w : segment) cue.conf.push_back(w.p);
-   if (static_cast<int>(cue.conf.size()) != static_cast<int>(segment.size())) cue.conf.clear();
+   for (const auto &w : segment) { cue.conf.push_back(w.p); cue.times.push_back(w.start); cue.times.push_back(w.end); }
    plain.push_back(cue);
    continue;
   }
@@ -131,7 +135,7 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
   c.start = s; c.end = e;
  }
  studio::ensure_readable(cues, window_end + 16000);
- for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf); }
+ for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf, c.times); }
 }
 
 bool abortRun(void *) { return cancelled.load(); }
@@ -191,7 +195,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const jmethodID progressMethod=env->GetMethodID(cls,"onProgress","(ILjava/lang/String;)V");
   const jmethodID notice=env->GetMethodID(cls,"onNotice","(I)V");
   Bridge b{};
-  b.env=env; b.callback=cb; b.segment=env->GetMethodID(cls,"onSegment","(JJ[B[BLjava/lang/String;)V");
+  b.env=env; b.callback=cb; b.segment=env->GetMethodID(cls,"onSegment","(JJ[B[B[ILjava/lang/String;)V");
   b.audio=audio.data; b.snap=snap; b.max_chars=max_chars; b.max_lines=std::clamp<int>(max_lines,1,2);
   auto status=[&](int progress,const std::string &text) { auto s=env->NewStringUTF(text.c_str()); env->CallVoidMethod(cb,progressMethod,progress,s); env->DeleteLocalRef(s); if(env->ExceptionCheck()) cancelled=true; };
   // Library logging is formatted even though Android discards stderr.

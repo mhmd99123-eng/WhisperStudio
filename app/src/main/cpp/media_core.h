@@ -132,7 +132,7 @@ struct AudioIn {
 // ---------------------------------------------------------------------------
 // 16 kHz mono float PCM on the absolute media timeline (gaps stay silent),
 // written with positional writes exactly like the MediaCodec path.
-inline std::string decode_pcm16k(int fd, const std::string &out, const Progress &p) {
+inline std::string decode_pcm(int fd, const std::string &out, int out_rate, const Progress &p) {
     AudioIn a(fd);
     auto e = a.open(); if (!e.empty()) return e;
     FILE *file = std::fopen(out.c_str(), "wb");
@@ -140,7 +140,7 @@ inline std::string decode_pcm16k(int fd, const std::string &out, const Progress 
     const int ofd = fileno(file);
     SwrContext *swr = nullptr;
     AVChannelLayout layout{}; int rate = 0, format = -1;
-    int64_t next = -1;          // next output sample index (16 kHz)
+    int64_t next = -1;          // next output sample index (at out_rate)
     int64_t written = 0;
     std::vector<float> buffer;
     auto write = [&](const float *data, int count) {
@@ -160,7 +160,7 @@ inline std::string decode_pcm16k(int fd, const std::string &out, const Progress 
     auto reset = [&](const AVFrame *f) {
         flush(); swr_free(&swr);
         AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
-        swr_alloc_set_opts2(&swr, &mono, AV_SAMPLE_FMT_FLT, 16000, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
+        swr_alloc_set_opts2(&swr, &mono, AV_SAMPLE_FMT_FLT, out_rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
         av_opt_set_double(swr, "rematrix_maxval", 1.0, 0); // average channels, never clip
         swr_init(swr);
         av_channel_layout_uninit(&layout); av_channel_layout_copy(&layout, &f->ch_layout);
@@ -169,9 +169,9 @@ inline std::string decode_pcm16k(int fd, const std::string &out, const Progress 
     e = a.run(p, [&](AVFrame *f, double t) {
         if (!swr || rate != f->sample_rate || format != f->format || av_channel_layout_compare(&layout, &f->ch_layout) != 0) reset(f);
         if (t >= 0) {
-            const int64_t at = std::llround(t * 16000);
+            const int64_t at = std::llround(t * out_rate);
             // Small PTS jitter is ignored; a real gap stays silent at its true place.
-            if (next < 0 || std::llabs(at - next) > 160) { flush(); swr_free(&swr); reset(f); next = std::max<int64_t>(0, at); }
+            if (next < 0 || std::llabs(at - next) > out_rate / 100) { flush(); swr_free(&swr); reset(f); next = std::max<int64_t>(0, at); }
         } else if (next < 0) next = 0;
         const int capacity = swr_get_out_samples(swr, f->nb_samples) + 64;
         buffer.resize(static_cast<size_t>(capacity));
@@ -188,6 +188,7 @@ inline std::string decode_pcm16k(int fd, const std::string &out, const Progress 
     p.report(100);
     return "";
 }
+inline std::string decode_pcm16k(int fd, const std::string &out, const Progress &p) { return decode_pcm(fd, out, 16000, p); }
 
 // ---------------------------------------------------------------------------
 // Subtitle tracks added to a copy of the file; audio and video are copied as is.

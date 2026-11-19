@@ -137,6 +137,7 @@ private val presets = listOf(
  Preset("جودة عالية","أدق نموذج متاح · متوازن",listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin","ggml-large-v3-q5_0.bin","ggml-medium-q8_0.bin","ggml-small.bin","ggml-small-q8_0.bin"),1,1,1),
  Preset("همس وأصوات واطية","رفع قوي للصوت + حساسية عالية + مرور ثانٍ",listOf(),1,2,2),
  Preset("ضوضاء","إزالة الضوضاء الثابتة + مرور ثانٍ",listOf(),1,3,1),
+ Preset("موسيقى وضوضاء قوية","تنقية بالذكاء الاصطناعي + مرور ثانٍ",listOf(),1,4,1),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
 private fun applyPreset(p: Preset): String? {
@@ -150,7 +151,8 @@ private val enhancements = listOf(
  "بدون" to "الصوت كما هو.",
  "خفيف" to "يزيل الطنين ويضبط مستوى الصوت. مناسب لأغلب الملفات.",
  "همس" to "يرفع الأصوات الواطية بقوة ويرفع حساسية كشف الكلام. للهمس والكلام البعيد.",
- "ضوضاء" to "يزيل الضوضاء الثابتة (مكيف، مروحة، زحمة) بعد أخذ بصمتها من فترات الصمت."
+ "ضوضاء" to "يزيل الضوضاء الثابتة (مكيف، مروحة، زحمة) بعد أخذ بصمتها من فترات الصمت.",
+ "ذكاء اصطناعي" to "شبكة عصبية (DPDFNet) تعزل الكلام عن الموسيقى والريح والزحمة والضوضاء المتغيرة. أبطأ قليلاً في المرة الأولى، ويُحفظ الصوت المنقّى لإعادة التفريغ."
 )
 private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "متوازن"; else -> "دقيق" }
 
@@ -312,7 +314,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      FilterChip(selected=s.options.enhance==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(enhance=index)) } },label={Text(label)})
     }
    }
-   Text(enhancements[s.options.enhance.coerceIn(0,3)].second,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+   Text(enhancements[s.options.enhance.coerceIn(0,enhancements.lastIndex)].second,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   }
   // Action
   if(s.running) {
@@ -345,6 +347,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   // Results
   var searching by rememberSaveable { mutableStateOf(false) }
   var reviewing by rememberSaveable { mutableStateOf(false) }
+  var overlaps by rememberSaveable { mutableStateOf(false) }
+  var speakersDialog by remember { mutableStateOf(false) }
+  if(speakersDialog) SpeakersDialog(s,onDismiss={speakersDialog=false},onDetect={ speakersDialog=false; start(context,permission,speakers=true) })
   var query by rememberSaveable { mutableStateOf("") }
   var exportMenu by remember { mutableStateOf(false) }
   var refineFor by remember { mutableStateOf<List<Cue>?>(null) }
@@ -363,7 +368,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   Row(verticalAlignment=Alignment.CenterVertically) {
    Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
    val doubtful = s.cues.count { it.doubt.isNotEmpty() }
-   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing},label={Text("مراجعة · $doubtful")})
+   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) overlaps=false},label={Text("مراجعة · $doubtful")})
+   val overlapping = s.cues.count { it.overlap }
+   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) reviewing=false},label={Text("تداخل · $overlapping")})
    if(!s.running && (s.canUndo || s.canRedo)) {
     TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶") }
     TextButton(enabled=s.canRedo,onClick={Sessions.redo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↷") }
@@ -376,14 +383,17 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      HorizontalDivider()
      DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
      DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
-     DropdownMenuItem(text={Text("تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
+     DropdownMenuItem(text={Text(if(s.speakers.isEmpty()) "تمييز المتحدثين" else "المتحدثون…")},onClick={ exportMenu=false
+      if(s.speakers.isEmpty()) start(context,permission,speakers=true) else speakersDialog=true })
+     DropdownMenuItem(text={Text(if(s.options.enhance==4) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
       BurnService.exportAudio(context, s.options.enhance.coerceAtLeast(1)); Toast.makeText(context,"بدأ التصدير · يُحفظ في Music/WhisperStudio",Toast.LENGTH_SHORT).show() })
      DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
-      (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",Srt.renderText(s.cues)))
+      (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",plainText(s.cues,s.speakers,s.options)))
       Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
     }
    }
   }
+  if(s.speakers.isNotEmpty() && s.cues.isNotEmpty()) SpeakerBar(s) { speakersDialog=true }
   if(searching) {
    var replacement by rememberSaveable { mutableStateOf("") }
    OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
@@ -401,7 +411,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
+  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  if(showProjects) ProjectsDialog(s,onDismiss={showProjects=false},onNew={ showProjects=false; picker.launch(arrayOf("video/*","audio/*")) })
@@ -428,9 +438,9 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
  if (current.cues.isEmpty() && (current.uri == null || current.uri == uri.toString())) Sessions.update { if (it.running) it else it.copy(uri = uri.toString(), name = name, status = "جاهز للتفريغ") }
  else Sessions.newProject(uri.toString(), name)
 }
-private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null) {
- if (ranges == null) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
- val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume)
+private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false) {
+ if (ranges == null && !speakers) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
+ val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
  runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
@@ -448,15 +458,21 @@ private enum class ExportFormat(val label: String, val extension: String, val mi
  Txt("TXT · نص فقط", "txt", "text/plain"),
  Pdf("PDF · مستند بالتوقيتات", "pdf", "application/pdf");
  fun write(cues: List<Cue>, title: String, out: java.io.OutputStream) {
-  val o = Sessions.state.value.options
+  val state = Sessions.state.value
+  val o = state.options
+  // Voices as chosen in the settings: dialogue dashes or names.
+  val shown = Speakers.present(cues, o.speakerStyle, state.speakers)
   when(this) {
-   Pdf -> Exporters.pdf(cues, title, out)
+   Pdf -> Exporters.pdf(if (cues.any { it.speaker >= 0 }) Speakers.present(cues, Speakers.STYLE_NAMES, state.speakers) else cues, title, out)
    else -> out.bufferedWriter(Charsets.UTF_8).let { w -> w.write(when(this) {
-    Srt -> com.whisperstudio.Srt.render(cues); Vtt -> com.whisperstudio.Srt.renderVtt(cues)
-    Ass -> Exporters.ass(cues, o); else -> com.whisperstudio.Srt.renderText(cues) }); w.flush() }
+    Srt -> com.whisperstudio.Srt.render(shown); Vtt -> com.whisperstudio.Srt.renderVtt(shown)
+    Ass -> Exporters.ass(shown, o, if (o.speakerColors) state.speakers else null); else -> plainText(cues, state.speakers, o) }); w.flush() }
   }
  }
 }
+/** Transcript text: a paragraph per voice with names when speakers are known. */
+private fun plainText(cues: List<Cue>, speakers: List<Speaker>, o: Options) =
+ if (o.speakerStyle != Speakers.STYLE_NONE && cues.any { it.speaker >= 0 }) Speakers.transcript(cues, speakers) else Srt.renderText(cues)
 private fun export(context: Context,cues: List<Cue>,source: String,format: ExportFormat): Pair<String,Uri> {
  val base=source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(80).ifBlank { "subtitles" }
  val name="$base-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.${format.extension}"
@@ -567,7 +583,7 @@ private class CueTimeline(private val cues: List<Cue>) {
    latestEnd[index] = end
   }
  }
- fun textAt(position: Long): String {
+ fun activeAt(position: Long): List<Cue> {
   var low = 0
   var high = cues.size
   while (low < high) {
@@ -576,10 +592,10 @@ private class CueTimeline(private val cues: List<Cue>) {
   }
   var first = low
   while (first > 0 && latestEnd[first - 1] > position) first--
-  if (first == low) return ""
-  return (first until low).asSequence().map(cues::get)
-   .filter { it.endMs > position }.joinToString("\n") { it.text }
+  if (first == low) return emptyList()
+  return (first until low).map(cues::get).filter { it.endMs > position }
  }
+ fun textAt(position: Long): String = activeAt(position).joinToString("\n") { it.text }
  /** Index of the last cue that has started, or -1. */
  fun indexAt(position: Long): Int {
   var low = 0; var high = cues.size
@@ -864,8 +880,13 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   }
  }
  val position = Playback.position.collectAsStateWithLifecycle()
- val timeline = remember(s.cues) { CueTimeline(s.cues) }
- val text by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
+ // As burned: voices shown with dashes or names, optionally in their own colours.
+ val presented = remember(s.cues, s.options.speakerStyle, s.speakers) { Speakers.present(s.cues, s.options.speakerStyle, s.speakers) }
+ val timeline = remember(presented) { CueTimeline(presented) }
+ val active by remember(timeline) { derivedStateOf { timeline.activeAt(position.value) } }
+ val text = active.joinToString("\n") { it.text.trim() }
+ val lineColors = if (s.options.speakerColors) active.flatMap { c -> val n = c.text.trim().split('\n').size; val v = Speakers.lineSpeakers(c.copy(text = c.text.trim()))
+  List(n) { k -> v.getOrNull(k)?.takeIf { it >= 0 }?.let { id -> Speakers.color(s.speakers, id) } } } else emptyList()
  val secondTimeline = remember(s.second) { CueTimeline(s.second) }
  val secondText by remember(secondTimeline) { derivedStateOf { secondTimeline.textAt(position.value) } }
  // Video surfaces and transport controls stay left-to-right.
@@ -874,7 +895,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
    if (s.options.safeArea && videoSize.height > videoSize.width) SafeAreaGuide(videoSize, constraints.maxWidth, constraints.maxHeight)
-   SubtitlePreview(if(text.isBlank() && secondText.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, secondText, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning)
+   SubtitlePreview(if(text.isBlank() && secondText.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, secondText, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning, lineColors)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
  }
@@ -898,7 +919,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 /** The subtitle exactly as it will be burned: same size relative to the video,
  * same outline or box, same place. Drag it to move it. */
-@Composable private fun SubtitlePreview(text: String, second: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean) {
+@Composable private fun SubtitlePreview(text: String, second: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean, lineColors: List<Int?> = emptyList()) {
  if ((text.isBlank() && second.isBlank()) || boxWidth == 0 || boxHeight == 0) return
  val context = LocalContext.current
  val family = remember(o.burnFont) { androidx.compose.ui.text.font.FontFamily(Fonts.typeface(context, o.burnFont)) }
@@ -915,7 +936,11 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  // Same text as the burn: first track, then the second track in its colour and size.
  val joined = listOf(text, second).filter { it.isNotBlank() }.joinToString("\n")
  fun styled(colored: Boolean) = buildAnnotatedString {
-  append(text.takeIf { it.isNotBlank() } ?: "")
+  if (colored && lineColors.any { it != null }) text.split('\n').forEachIndexed { k, line ->
+   if (k > 0) append("\n")
+   val c = lineColors.getOrNull(k)
+   if (c != null) withStyle(SpanStyle(color = Color(c))) { append(line) } else append(line)
+  } else append(text.takeIf { it.isNotBlank() } ?: "")
   if (second.isNotBlank()) {
    if (text.isNotBlank()) append("\n")
    withStyle(SpanStyle(fontSize = size * o.secondScale, color = if (colored) Color(o.secondColor) else Color.Unspecified)) { append(second) }
@@ -952,11 +977,11 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 // ───────────────────────── Cue list & editor ─────────────────────────
 
-@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, overlapOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
- val shown = remember(s.cues, query, reviewOnly) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) } }
+ val shown = remember(s.cues, query, reviewOnly, overlapOnly) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) } }
  val severalLanguages = remember(s.cues) { s.cues.mapTo(HashSet()) { it.lang }.count { it.isNotEmpty() } > 1 }
  val doubtColor = Color(0xFFFFC069)
  // While transcribing, keep the newest cue in view unless the user scrolled up.
@@ -982,7 +1007,12 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
    Surface(color=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().clickable {onSelect(c.startMs)}) {
     Row(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
      Column(Modifier.weight(1f)) {
-      Text("${i+1}  ·  ${range(c.startMs,c.endMs)}"+(if(severalLanguages && c.lang.isNotEmpty()) "  ·  ${c.lang.uppercase()}" else "")+(if(c.refined) "  ·  مُحسّن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+      Row(verticalAlignment=Alignment.CenterVertically) {
+       Text("${i+1}  ·  ${range(c.startMs,c.endMs)}"+(if(severalLanguages && c.lang.isNotEmpty()) "  ·  ${c.lang.uppercase()}" else "")+(if(c.refined) "  ·  مُحسّن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+       if(c.speaker>=0) { Spacer(Modifier.width(8.dp)); VoiceTag(s.speakers,c.speaker) }
+       if(Speakers.isDialogue(c)) { Text(" ← ",style=MaterialTheme.typography.labelSmall); VoiceTag(s.speakers,c.speaker2) }
+       if(c.overlap) Text("  ⇄ تداخل",style=MaterialTheme.typography.labelSmall,color=doubtColor)
+      }
       // Each line follows its own script: English left-to-right, Arabic right-to-left.
       // Words the model was unsure about are underlined in amber for review.
       Text(if(c.doubt.isEmpty()) androidx.compose.ui.text.AnnotatedString(c.text) else highlightDoubt(c, doubtColor),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content),modifier=Modifier.fillMaxWidth())
@@ -992,7 +1022,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
    }
   }
  }
- editing?.let { c -> CueEditor(c,onDismiss={editing=null},onSave={Sessions.edit(it);editing=null},onDelete={Sessions.delete(c.id);editing=null},onMerge={Sessions.merge(c.id);editing=null},canMerge=s.cues.lastOrNull()?.id!=c.id,
+ editing?.let { c -> CueEditor(c,s.speakers,onDismiss={editing=null},onSave={Sessions.edit(it);editing=null},onDelete={Sessions.delete(c.id);editing=null},onMerge={Sessions.merge(c.id);editing=null},canMerge=s.cues.lastOrNull()?.id!=c.id,
   onRefine=onRefine?.let { f -> { editing=null; f(c) } }) }
 }
 private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
@@ -1005,17 +1035,104 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  }
  append(c.text.substring(last))
 }
-@Composable private fun CueEditor(c: Cue,onDismiss:()->Unit,onSave:(Cue)->Unit,onDelete:()->Unit,onMerge:()->Unit,canMerge: Boolean,onRefine: (()->Unit)? = null) {
+@Composable private fun CueEditor(c: Cue,speakers: List<Speaker>,onDismiss:()->Unit,onSave:(Cue)->Unit,onDelete:()->Unit,onMerge:()->Unit,canMerge: Boolean,onRefine: (()->Unit)? = null) {
  var text by remember(c.id) { mutableStateOf(c.text) }; var start by remember(c.id) { mutableStateOf(Srt.time(c.startMs)) }; var end by remember(c.id) { mutableStateOf(Srt.time(c.endMs)) }
+ var voice by remember(c.id) { mutableIntStateOf(c.speaker) }; var voice2 by remember(c.id) { mutableIntStateOf(if(Speakers.isDialogue(c)) c.speaker2 else -1) }
  val a=Srt.parse(start);val b=Srt.parse(end);val valid=a!=null&&b!=null&&b>a&&text.isNotBlank()
+ val known = remember(speakers, c.id) { (speakers.map { it.id } + c.speaker + c.speaker2).filter { it>=0 }.distinct().sorted() }
+ val fresh = (known + (-1)).max() + 1
  AlertDialog(onDismissRequest=onDismiss,title={Text("تعديل المقطع")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
   OutlinedTextField(value=text,onValueChange={text=it},label={Text("النص")},textStyle=LocalTextStyle.current.copy(textDirection=TextDirection.Content))
   TimeField("البداية",start,{start=it}); TimeField("النهاية",end,{end=it})
+  if(known.isNotEmpty() || c.speaker>=0) {
+   Text(if(voice2>=0) "الصوت الأول" else "المتحدث",style=MaterialTheme.typography.bodyMedium)
+   VoicePicker(speakers,known,fresh,voice) { voice=it }
+   if(voice2>=0) {
+    val w = Speakers.words(c.text)
+    Text("الصوت الثاني · من «${w.getOrNull(c.turn) ?: ""}»",style=MaterialTheme.typography.bodyMedium)
+    VoicePicker(speakers,known,fresh,voice2) { voice2=it }
+    TextButton(onClick={ voice2=-1 }) { Text("مقطع بصوت واحد") }
+   }
+  }
   if(!valid) Text("الصيغة HH:MM:SS,mmm والنهاية بعد البداية.",color=MaterialTheme.colorScheme.error)
   Row { TextButton(onClick=onDelete) { Text("حذف",color=MaterialTheme.colorScheme.error) }; TextButton(onClick=onMerge,enabled=canMerge) {Text("دمج مع التالي")} }
   if(onRefine!=null) OutlinedButton(onClick=onRefine,modifier=Modifier.fillMaxWidth()) { Text("إعادة تفريغه بنموذج أكبر") }
- }},confirmButton={TextButton(enabled=valid,onClick={onSave(c.copy(startMs=a!!,endMs=b!!,text=text.trim()))}){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
+ }},confirmButton={TextButton(enabled=valid,onClick={
+  val r=c.revised(text.trim(),a!!,b!!)
+  val dialogue=voice2>=0 && voice2!=voice && r.turn>0
+  onSave(r.copy(speaker=voice,speaker2=if(dialogue) voice2 else -1,turn=if(dialogue) r.turn else 0)) }){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
+// ───────────────────────── Speakers ─────────────────────────
+
+@Composable private fun VoiceDot(color: Int, size: androidx.compose.ui.unit.Dp = 10.dp) =
+ Box(Modifier.size(size).background(Color(color), androidx.compose.foundation.shape.CircleShape).border(1.dp, Color(0x55000000), androidx.compose.foundation.shape.CircleShape))
+@Composable private fun VoiceTag(speakers: List<Speaker>, id: Int) {
+ Row(verticalAlignment=Alignment.CenterVertically) {
+  VoiceDot(Speakers.color(speakers,id),8.dp); Spacer(Modifier.width(4.dp))
+  Text(Speakers.name(speakers,id),style=MaterialTheme.typography.labelSmall,maxLines=1)
+ }
+}
+@Composable private fun VoicePicker(speakers: List<Speaker>, known: List<Int>, fresh: Int, selected: Int, onPick: (Int)->Unit) {
+ Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+  known.forEach { id -> FilterChip(selected=selected==id,onClick={onPick(id)},leadingIcon={VoiceDot(Speakers.color(speakers,id))},label={Text(Speakers.name(speakers,id))}) }
+  val isNew = selected>=0 && selected !in known
+  FilterChip(selected=isNew,onClick={onPick(fresh)},label={Text(if(isNew) Speakers.defaultName(selected) else "+ متحدث جديد")})
+ }
+}
+/** Voices of the project with their share of speech; tap to rename or recolour. */
+@Composable private fun SpeakerBar(s: StudioState, onEdit: ()->Unit) {
+ val talk = remember(s.cues) { s.cues.filter { it.speaker>=0 }.groupBy { it.speaker }.mapValues { e -> e.value.sumOf { it.endMs-it.startMs } } }
+ val total = talk.values.sum().coerceAtLeast(1)
+ Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+  s.speakers.filter { it.id in talk }.forEach { v ->
+   AssistChip(onClick=onEdit,leadingIcon={VoiceDot(v.color)},label={Text("${v.name} · ${talk[v.id]!!*100/total}%",maxLines=1)})
+  }
+  TextButton(enabled=!s.running,onClick=onEdit) { Text("المتحدثون") }
+ }
+}
+@Composable private fun SpeakersDialog(s: StudioState, onDismiss: ()->Unit, onDetect: ()->Unit) {
+ val o = s.options
+ fun set(f: (Options)->Options) = Sessions.update { it.copy(options=f(it.options)) }
+ var mergeFrom by remember { mutableStateOf<Int?>(null) }
+ val talk = remember(s.cues) { s.cues.filter { it.speaker>=0 }.groupBy { it.speaker }.mapValues { e -> e.value.sumOf { it.endMs-it.startMs } } }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("المتحدثون")},text={
+  Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+   if(s.speakers.isEmpty()) Hint("لم يُميَّز المتحدثون بعد.")
+   s.speakers.forEach { v ->
+    var name by remember(v.id) { mutableStateOf(v.name) }
+    Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+     Row(verticalAlignment=Alignment.CenterVertically) {
+      OutlinedTextField(value=name,onValueChange={ name=it; Sessions.renameSpeaker(v.id,it) },singleLine=true,modifier=Modifier.weight(1f),
+       label={Text("${Models.duration((talk[v.id]?:0L)/1000)} من الكلام")},leadingIcon={VoiceDot(v.color,14.dp)})
+      if(s.speakers.size>1) TextButton(onClick={ mergeFrom=v.id }) { Text("دمج") }
+     }
+     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+      Speakers.palette.forEach { c ->
+       Box(Modifier.size(26.dp).background(Color(c),androidx.compose.foundation.shape.CircleShape)
+        .border(if(c==v.color) 3.dp else 1.dp,if(c==v.color) MaterialTheme.colorScheme.primary else Color(0x55000000),androidx.compose.foundation.shape.CircleShape)
+        .clickable { Sessions.recolorSpeaker(v.id,c) })
+      }
+     }
+    }
+   }
+   HorizontalDivider()
+   Text("الظهور في الترجمة",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(Speakers.STYLE_NONE to "بدون",Speakers.STYLE_DASHES to "شرطة الحوار",Speakers.STYLE_NAMES to "الأسماء").forEach { (v,label) ->
+     FilterChip(selected=o.speakerStyle==v,onClick={ set { it.copy(speakerStyle=v) } },label={Text(label)}) }
+   }
+   Toggle("لون لكل متحدث في الحرق","في المعاينة والحرق وملف ASS. ملفات SRT تبقى بلا ألوان لتعمل في كل البرامج.",o.speakerColors,true) { v -> set { it.copy(speakerColors=v) } }
+   Hint("الدمج: إذا قسّم التمييز شخصاً واحداً إلى صوتين. وفي «تعديل» أي مقطع تقدر تغيّر متحدثه.")
+  }
+ },confirmButton={TextButton(onClick=onDismiss){Text("تم")}},dismissButton={Row {
+  TextButton(enabled=!s.running,onClick=onDetect){Text("إعادة التمييز")}
+  if(s.speakers.isNotEmpty()) TextButton(enabled=!s.running,onClick={ Sessions.clearSpeakers(); onDismiss() }){Text("إزالة",color=MaterialTheme.colorScheme.error)}
+ }})
+ mergeFrom?.let { from -> AlertDialog(onDismissRequest={mergeFrom=null},title={Text("دمج «${Speakers.name(s.speakers,from)}» مع…")},text={
+  Column { s.speakers.filter { it.id!=from }.forEach { v -> TextButton(onClick={ Sessions.mergeSpeakers(from,v.id); mergeFrom=null }) { VoiceDot(v.color); Spacer(Modifier.width(8.dp)); Text(v.name) } } }
+ },confirmButton={TextButton(onClick={mergeFrom=null}){Text("إلغاء")}}) }
+}
+
 @Composable private fun TimeField(label: String,value: String,onChange:(String)->Unit) {
  Column {
   OutlinedTextField(value=value,onValueChange=onChange,label={Text(label)},singleLine=true,textStyle=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))
@@ -1158,6 +1275,26 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Hint("سطران: الجملة المتصلة تبقى في مقطع واحد حتى سطرين، ولا تُقسم إلا عند نهاية جملة أو فاصلة أو توقف.")
    Toggle("مرور ثانٍ للأصوات الفائتة","بعد التفريغ يعود للأماكن التي فيها صوت يشبه الكلام ولم يُكتب لها شيء، ويعيد تفريغها بعد رفع الصوت. يضيف وقتاً قليلاً.",o.secondPass,enabled && o.vad) { v -> set { it.copy(secondPass=v) } }
   }
+  Section("المتحدثون") {
+   Toggle("تمييز المتحدثين بعد كل تفريغ","يعرف من تكلم ومتى على جهازك (pyannote + CAM++). يضيف دقيقة تقريباً لكل 10 دقائق. تقدر تشغّله لاحقاً من «حفظ ومشاركة».",o.speakersAuto,enabled) { v -> set { it.copy(speakersAuto=v) } }
+   Text("عدد المتحدثين",style=MaterialTheme.typography.bodyMedium)
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(0,2,3,4,5,6).forEach { n -> FilterChip(selected=o.speakerCount==n,enabled=enabled,onClick={ set { it.copy(speakerCount=n) } },label={Text(if(n==0) "تلقائي" else "$n")}) }
+   }
+   Hint("إذا كنت تعرف العدد حدّده: النتيجة أدق، خصوصاً مع أصوات متشابهة.")
+   Text("التفريق بين الأصوات المتشابهة",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(0 to "أقل",1 to "متوازن",2 to "أدق").forEach { (v,label) -> FilterChip(selected=o.speakerSplit==v,enabled=enabled,onClick={ set { it.copy(speakerSplit=v) } },label={Text(label)}) }
+   }
+   Hint("«أدق» يفصل الأصوات المتقاربة لكنه قد يقسم الشخص نفسه إلى صوتين (تقدر تدمجهما). «أقل» عكسه.")
+   Text("الظهور في الترجمة",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf(Speakers.STYLE_NONE to "بدون",Speakers.STYLE_DASHES to "شرطة الحوار",Speakers.STYLE_NAMES to "الأسماء").forEach { (v,label) ->
+     FilterChip(selected=o.speakerStyle==v,onClick={ set { it.copy(speakerStyle=v) } },label={Text(label)}) }
+   }
+   Hint("شرطة الحوار: المقطع الذي يرد فيه شخص على آخر يُكتب سطرين يبدأ كل منهما بشرطة. الأسماء: «أحمد: …» عند تغيّر المتحدث.")
+   Toggle("لون لكل متحدث في الحرق","المعاينة والحرق وملف ASS بلون لكل صوت.",o.speakerColors,true) { v -> set { it.copy(speakerColors=v) } }
+  }
   Section("التصحيح التلقائي") {
    Toggle("حذف أصوات التردد","يحذف «آآ»، «اممم»، «uh»، «um» وما شابه من الترجمة الجديدة.",o.fillers,enabled) { v -> set { it.copy(fillers=v) } }
    Text("شكل الأرقام",style=MaterialTheme.typography.bodyMedium)
@@ -1250,6 +1387,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• كل ملف مشروع مستقل: زر «المشاريع» يفتح أي تفريغ سابق.")
   Hint("• شارك فيديو من المعرض إلى WhisperStudio ليُفتح مباشرة، أو عدة فيديوهات لتدخل «قائمة الانتظار».")
   Hint("• «دمج فوري» يضيف الترجمة كمسار في ثوانٍ؛ «الحرق» يرسمها داخل الصورة.")
+  Hint("• «حفظ ومشاركة» ← «تمييز المتحدثين» يعرف من تكلم ومتى: مقطع فيه صوتان يُعرض بشرطة حوار لكل صوت، أو بأسماء المتحدثين، أو بلون لكل متحدث في الحرق.")
+  Hint("• لموسيقى أو ريح أو زحمة: «ذكاء اصطناعي» في تحسين الصوت ينقّي الكلام قبل التفريغ.")
   Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
   Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")

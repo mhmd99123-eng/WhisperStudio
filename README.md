@@ -58,6 +58,22 @@ account, or audio upload. Internet is used only when downloading a model.
   it restarts and resumes from the last saved cue (at most three automatic attempts). Decoding and
   detection also run at foreground thread priority.
 - **Help**: a short how-to on the empty Transcribe tab and behind «التعليمات» in the top bar.
+- **v2.3–2.5**: per-window language identification (optional allowed-language list); projects
+  library with undo/redo; partial refinement with a larger model merged into the same transcript;
+  clean-up rules (fillers toggle, digit style, replacements); quality report; ASS and PDF export;
+  burn-in with draggable WYSIWYG placement, bundled Arabic fonts, colours, box, second (bilingual)
+  track, safe-area guides, logo, clip and 9:16, H.264/HEVC; performance screen for long jobs.
+- **v2.6 FFmpeg**: a minimal LGPL FFmpeg n7.1 is built into the app: audio decoding of most
+  containers, instant MP4/MKV subtitle tracks (no re-encode), cleaned-audio WAV export at the
+  source rate; share one or many videos from the gallery; transcription queue.
+- **v2.7 speakers and AI clean-up**: on-device diarization (sherpa-onnx: pyannote segmentation
+  3.0 + WeSpeaker CAM++; files over ~28 min are processed in 20-minute pieces whose voices are
+  linked by voiceprint). Word timing now comes from the engine, so a cue in which a second voice
+  answers gets a turn point and can be shown as a two-line dialogue with dashes, with speaker
+  names, or in a colour per voice (preview, burn, ASS); simultaneous speech is flagged. Voices can
+  be renamed, recoloured, merged and set per cue. A neural denoiser (DPDFNet, 16 kHz, spread over
+  the fast cores, cached) can clean the audio before recognition, and a 48 kHz model cleans
+  exported audio. Long-cue splitting uses real word times.
 
 ## Use
 

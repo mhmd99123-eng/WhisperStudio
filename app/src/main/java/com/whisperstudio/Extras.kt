@@ -37,7 +37,7 @@ object Exporters {
  private fun assTime(ms: Long): String { val cs = ms.coerceAtLeast(0) / 10; return String.format(Locale.US, "%d:%02d:%02d.%02d", cs / 360000, cs / 6000 % 60, cs / 100 % 60, cs % 100) }
 
  /** Advanced SubStation Alpha: keeps the chosen size, outline/box and position for editors that read ASS. */
- fun ass(cues: List<Cue>, o: Options, width: Int = 1920, height: Int = 1080): String = buildString {
+ fun ass(cues: List<Cue>, o: Options, speakers: List<Speaker>? = null, width: Int = 1920, height: Int = 1080): String = buildString {
   val size = (SubtitleLook.textPx(o.burnSize, width, height)).toInt()
   val border = if (o.burnBox) 3 else 1
   val outline = if (o.burnBox) (size * 0.25f).toInt() else (size * SubtitleLook.stroke).toInt().coerceAtLeast(2)
@@ -47,7 +47,12 @@ object Exporters {
   append("Style: Default,Arial,$size,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,$border,$outline,0,5,40,40,40,1\n\n")
   append("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
   cues.sortedBy { it.startMs }.forEach { c ->
-   val text = c.text.trim().replace("\n", "\\N").replace("{", "(").replace("}", ")")
+   // A colour per voice (line by line) when [speakers] is given.
+   val voices = Speakers.lineSpeakers(c.copy(text = c.text.trim()))
+   val text = c.text.trim().replace("{", "(").replace("}", ")").split('\n').mapIndexed { k, line ->
+    val v = voices.getOrNull(k) ?: -1
+    if (speakers != null && v >= 0) { val argb = Speakers.color(speakers, v); "{\\c&H%02X%02X%02X&}".format(argb and 0xFF, (argb shr 8) and 0xFF, (argb shr 16) and 0xFF) + line } else line
+   }.joinToString("\\N")
    append("Dialogue: 0,${assTime(c.startMs)},${assTime(c.endMs)},Default,,0,0,0,,{\\pos($x,$y)}$text\n")
   }
  }

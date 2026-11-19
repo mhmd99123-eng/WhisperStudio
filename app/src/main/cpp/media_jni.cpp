@@ -56,6 +56,11 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_decode(J
     return result(env, media::decode_pcm16k(fd, text(env, out), progressFor(env, callback)));
 }
 
+extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_decodeAt(JNIEnv *env, jobject, jint fd, jstring out, jint rate, jobject callback) {
+    av_log_set_level(AV_LOG_QUIET);
+    return result(env, media::decode_pcm(fd, text(env, out), rate, progressFor(env, callback)));
+}
+
 extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_mux(JNIEnv *env, jobject, jint fd, jstring out,
     jlongArray s1, jlongArray e1, jobjectArray t1, jstring l1, jlongArray s2, jlongArray e2, jobjectArray t2, jstring l2, jobject callback) {
     av_log_set_level(AV_LOG_QUIET);
