@@ -115,4 +115,50 @@ inline std::vector<Line> split_cue(const std::vector<Piece> &tokens, int64_t seg
     }
     return out;
 }
+
+// Lower-cased ASCII; other scripts unchanged. Enough for phrase matching.
+inline std::string fold(const std::string &s) {
+    std::string out(s);
+    for (auto &c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+
+// Phrases Whisper is known to invent over silence or music (subtitle credits,
+// channel outros). Dropped only when the cue is not backed by detected speech.
+inline bool is_boilerplate(const std::string &text) {
+    static const char *phrases[] = {
+        "thanks for watching", "thank you for watching", "please subscribe", "subscribe to", "amara.org",
+        "subtitles by", "translated by",
+        "\xD8\xAA\xD8\xB1\xD8\xAC\xD9\x85\xD8\xA9 \xD9\x86\xD8\xA7\xD9\x86\xD8\xB3\xD9\x8A", // ترجمة نانسي
+        "\xD8\xA7\xD8\xB4\xD8\xAA\xD8\xB1\xD9\x83\xD9\x88\xD8\xA7 \xD9\x81\xD9\x8A", // اشتركوا في
+        "\xD8\xB4\xD9\x83\xD8\xB1\xD8\xA7 \xD9\x84\xD9\x84\xD9\x85\xD8\xB4\xD8\xA7\xD9\x87\xD8\xAF\xD8\xA9", // شكرا للمشاهدة
+        "\xD0\xA1\xD1\x83\xD0\xB1\xD1\x82\xD0\xB8\xD1\x82\xD1\x80\xD1\x8B", // Субтитры
+        "\xD1\x81\xD1\x83\xD0\xB1\xD1\x82\xD0\xB8\xD1\x82\xD1\x80\xD1\x8B", // субтитры
+        "\xD0\x9F\xD1\x80\xD0\xBE\xD0\xB4\xD0\xBE\xD0\xBB\xD0\xB6\xD0\xB5\xD0\xBD\xD0\xB8\xD0\xB5 \xD1\x81\xD0\xBB\xD0\xB5\xD0\xB4\xD1\x83\xD0\xB5\xD1\x82", // Продолжение следует
+    };
+    const std::string t = fold(text);
+    for (const char *p : phrases) if (t.find(p) != std::string::npos) return true;
+    return false;
+}
+
+// Whisper decoding loops ("no no no no no no …"): keep at most three repeats of
+// any run of the same word.
+inline std::string collapse_repeats(const std::string &text) {
+    std::vector<std::string> words;
+    std::string current;
+    for (char c : text) {
+        if (c == ' ') { if (!current.empty()) { words.push_back(current); current.clear(); } }
+        else current += c;
+    }
+    if (!current.empty()) words.push_back(current);
+    std::string out;
+    int run = 0;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        run = (i > 0 && fold(words[i]) == fold(words[i - 1])) ? run + 1 : 1;
+        if (run > 3) continue;
+        if (!out.empty()) out += ' ';
+        out += words[i];
+    }
+    return out;
+}
 }

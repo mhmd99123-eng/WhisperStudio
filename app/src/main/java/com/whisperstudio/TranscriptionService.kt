@@ -169,12 +169,17 @@ class TranscriptionService : Service() {
             Sessions.addBatch(batch)
             batch.clear()
         }
+        // Inference threads inherit this priority; keep it high so the work is not
+        // starved when the app is in the background.
+        val previousPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND) }
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.boost, settings.accurate,
+                settings.sensitivity, settings.boost, settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
-                Cpu.threads(settings.threads), settings.maxChars, settings.snap, resumeMs,
+                settings.threads, settings.maxChars, settings.snap, resumeMs,
+                settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
                 object : NativeEngine.Callback {
                     override fun onSegment(start: Long, end: Long, utf8: ByteArray) {
                         batch += Cue(startMs = start, endMs = end, text = utf8.toString(Charsets.UTF_8).trim())
@@ -183,10 +188,15 @@ class TranscriptionService : Service() {
                         flush()
                         report(10 + percent * 9 / 10, message)
                     }
+                    override fun onNotice(kind: Int) {
+                        // Remember it: Vulkan will not be tried again on this device.
+                        if (kind == 1) Sessions.update { it.copy(options = it.options.copy(gpu = false)) }
+                    }
                 }
             )
         } finally {
             flush()
+            runCatching { android.os.Process.setThreadPriority(previousPriority) }
         }
     }
 
@@ -215,8 +225,21 @@ class TranscriptionService : Service() {
         if (cancelled.get()) throw CancellationException("Transcription cancelled")
     }
 
-    private fun report(percent: Int, message: String) {
+    private var etaOrigin = -1L
+    private var etaPercent = 0
+
+    private fun report(percent: Int, rawMessage: String) {
         if (cancelled.get()) return
+        // Time left, from the transcription rate so far (decode/detection excluded).
+        var message = rawMessage
+        if (rawMessage.startsWith("التفريغ")) {
+            val now = SystemClock.elapsedRealtime()
+            if (etaOrigin < 0) { etaOrigin = now; etaPercent = percent }
+            else if (percent > etaPercent + 1 && now - etaOrigin > 15000) {
+                val left = (now - etaOrigin) * (100 - percent) / (percent - etaPercent) / 1000
+                message = "$rawMessage · متبقٍ ${Models.duration(left)}"
+            }
+        }
         Sessions.update {
             val progress = maxOf(it.progress, percent)
             if (it.progress == progress && it.status == message) it else it.copy(progress = progress, status = message)

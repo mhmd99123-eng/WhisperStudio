@@ -76,6 +76,11 @@
     {
       "filename": "ggml-large-v3-q5_0.bin",
       "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"
+    },
+    {
+      "filename": "ggml-small.bin",
+      "bytes": 487601967,
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
     }
   ],
   "community": {

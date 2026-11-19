@@ -32,6 +32,15 @@ account, or audio upload. Internet is used only when downloading a model.
   counted in letters, not UTF-8 bytes), at word boundaries with punctuation preferred and no lone
   trailing word; each line is timed from its first token. Each cue is then trimmed to the speech
   it covers (never past detected speech). Existing transcripts can be split from the Transcribe tab.
+- **v2.1 speed and stability**: three modes (fast / balanced default / accurate beam 5); Auto
+  language is detected once then locked (no extra encoder pass per window); thread count follows
+  the fast cores the process may use *now*, so backgrounding no longer oversubscribes CPUs; the
+  inference thread runs at foreground priority; a Vulkan failure switches GPU off for good; cues
+  with no detected speech under them, known hallucinated credits, and decoding loops are dropped;
+  optional names/terms prompt; translate to English; ETA in status and notification.
+- **Downloads**: four parallel HTTP Range segments with per-segment resume state, retries and
+  a foreground service; whole-file SHA-256 check.
+- **Export**: SRT, VTT, TXT, share sheet; search in cues; cue text follows its own script direction.
 - **Help**: a short how-to on the empty Transcribe tab and behind «التعليمات» in the top bar.
 
 ## Use

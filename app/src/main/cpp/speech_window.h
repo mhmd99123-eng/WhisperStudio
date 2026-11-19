@@ -140,4 +140,15 @@ inline bool snap_to_speech(const std::vector<SpeechWindow> &speech, long long &s
     end = e;
     return true;
 }
+
+// Fraction of [start, end) covered by detected speech.
+inline double speech_coverage(const std::vector<SpeechWindow> &speech, long long start, long long end) {
+    if (end <= start) return 0;
+    long long covered = 0;
+    auto it = std::upper_bound(speech.begin(), speech.end(), start,
+                               [](long long v, const SpeechWindow &r) { return v < static_cast<long long>(r.end); });
+    for (; it != speech.end() && static_cast<long long>(it->start) < end; ++it)
+        covered += std::min<long long>(end, it->end) - std::max<long long>(start, it->start);
+    return static_cast<double>(covered) / static_cast<double>(end - start);
+}
 }

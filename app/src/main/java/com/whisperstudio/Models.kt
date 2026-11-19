@@ -34,8 +34,9 @@ object Models {
   official("ggml-base-q5_1.bin","Base · سريع","~60 MB",ModelGroup.Multilingual,"422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898","مسودة سريعة للمقاطع الواضحة."),
   official("ggml-base-q8_0.bin","Base · Q8","~82 MB",ModelGroup.Multilingual,"c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9","Base بدقة أرقام أعلى."),
   official("ggml-small-q5_1.bin","Small · متوازن","~190 MB",ModelGroup.Multilingual,"ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb","توازن جيد بين السرعة والدقة."),
-  official("ggml-small-q8_0.bin","Small · Q8 · أدق قليلاً","~264 MB",ModelGroup.Multilingual,"49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f","نفس Small بدقة أرقام أعلى؛ فرق صغير في السرعة."),
-  official("ggml-medium-q5_0.bin","Medium · دقيق","~539 MB",ModelGroup.Multilingual,"19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f","أدق من Small وأبطأ بوضوح."),
+  official("ggml-small.bin","Small كامل · F16","~488 MB",ModelGroup.Multilingual,"1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b","Small بدقته الأصلية بلا ضغط. أدق قليلاً من Q8 وأبطأ قليلاً."),
+  official("ggml-small-q8_0.bin","Small · Q8 · سريع ودقيق","~264 MB",ModelGroup.Multilingual,"49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f","أفضل خيار للسرعة: عدة أضعاف سرعة Turbo بدقة جيدة.", recommended = true),
+  official("ggml-medium-q5_0.bin","Medium · دقيق","~539 MB",ModelGroup.Multilingual,"19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f","أبطأ بوضوح من Small. على الجوال Large v3 Turbo أدق منه وبسرعة قريبة، فهو الأفضل غالباً."),
   official("ggml-medium-q8_0.bin","Medium · Q8","~823 MB",ModelGroup.Multilingual,"42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502","Medium بأقل فقد في الدقة."),
   official("ggml-large-v3-turbo-q5_0.bin","Large v3 Turbo · Q5","~574 MB",ModelGroup.Multilingual,"394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2","دقة Large بسرعة قريبة من Medium.", recommended = true),
   official("ggml-large-v3-turbo-q8_0.bin","Large v3 Turbo · Q8","~874 MB",ModelGroup.Multilingual,"317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1","أفضل توازن للعربي والروسي على S23 Ultra إن كانت الدقة أهم من السرعة."),
@@ -51,8 +52,10 @@ object Models {
  )
  fun spec(file: String) = catalog.firstOrNull { it.file == file }
  fun isEnglishOnly(file: String) = Regex("""\.en[-.]""").containsMatchIn(file)
- /** Short display name for chips and summaries. */
+ /** Display name for lists and notifications. */
  fun label(file: String) = spec(file)?.label ?: file.removePrefix("ggml-").removeSuffix(".bin")
+ /** Compact technical name for chips, e.g. "large-v3-turbo-q5_0". */
+ fun shortLabel(file: String) = file.removePrefix("ggml-").removeSuffix(".bin")
  fun select(file: String) {
   val language = spec(file)?.language
   Sessions.update { it.copy(selectedModel = file, options = if (language != null) it.options.copy(language = language) else it.options) }
@@ -67,6 +70,7 @@ object Models {
  val files=local.asStateFlow()
  val directory get()=File(context.filesDir,"models").apply { mkdirs() }
  private fun partFile(name: String) = File(directory, "$name.part")
+ private fun stateFile(name: String) = File(directory, "$name.segments")
  fun init(c: Application) {
   context=c
   // Download parts are kept so an interrupted download resumes; imports restart.
@@ -78,12 +82,15 @@ object Models {
  fun partialBytes(name: String): Long = partFile(name).length()
  private fun state(name: String,t: ModelTransfer) = mutable.update { it+(name to t) }
  fun anyBusy() = transfers.value.values.any { it.busy }
- fun cancel(name: String) { jobs[name]?.cancel(); connections.remove(name)?.disconnect() }
+ fun cancel(name: String) {
+  jobs[name]?.cancel()
+  connections.keys.filter { it == name || it.startsWith("$name#") }.forEach { connections.remove(it)?.disconnect() }
+ }
  fun cancelAll() { jobs.keys.toList().forEach(::cancel) }
  fun delete(name: String) {
   if(Sessions.state.value.running) return
   require(File(name).name==name)
-  cancel(name); File(directory,name).delete(); partFile(name).delete(); refresh()
+  cancel(name); File(directory,name).delete(); partFile(name).delete(); stateFile(name).delete(); refresh()
   mutable.update { it - name }
   if(Sessions.state.value.selectedModel==name) Sessions.update { it.copy(selectedModel="") }
  }
@@ -111,65 +118,200 @@ object Models {
    }
    finally {
     // Keep a partial download for resuming unless the user cancelled it or it is corrupt.
-    if(!keepPart || cancelled || File(directory,name).exists()) part.delete()
+    if(!keepPart || cancelled || File(directory,name).exists()) { part.delete(); stateFile(name).delete() }
     connections.remove(name)?.disconnect(); jobs.remove(name)
    }
   }
   jobs[name]=job; job.start()
  }
 
- /** Resumable download: HTTP Range continues from the bytes on disk, network
-  * drops are retried with back-off, and the whole file is hashed at the end. */
+ /** Fast, resumable download. Large files are fetched as four parallel HTTP
+  * Range segments (a single CDN stream is often capped well below the line
+  * speed); each segment resumes on its own after a drop, and progress is
+  * persisted so even a killed app continues where it stopped. The whole file is
+  * hashed at the end. Servers without Range support fall back to one stream. */
  fun download(spec: ModelSpec) = launch(spec.file, partFile(spec.file), keepPart = true) { part ->
   val url=requireNotNull(spec.url) { "لا يوجد مصدر للتنزيل" }
-  var failures=0
-  while(true) {
-   ensureActive()
-   val before=part.length()
-   try {
-    if(fetch(url, spec.file, part)) break
-   } catch(e: CancellationException) { throw e }
-   catch(e: IllegalArgumentException) { throw e } // HTTP / space / checksum errors are final
-   catch(e: java.io.IOException) {
-    if(part.length()>before) failures=0 // progress was made; this is a fresh outage
-    if(++failures>8) throw java.io.IOException("انقطع الاتصال عدة مرات. اضغط «متابعة» عند توفر الإنترنت.", e)
-    val wait=minOf(30, 2 shl failures)
-    for(second in wait downTo 1) {
-     ensureActive()
-     state(spec.file,ModelTransfer(progressOf(spec.file),"انقطع الاتصال · إعادة المحاولة بعد $second ث",true))
-     delay(1000)
-    }
-   }
-  }
+  state(spec.file,ModelTransfer(progressOf(spec.file),"الاتصال بالخادم…",true))
+  val total=retrying(spec.file) { probe(url, spec.file) }
+  if(total>0) segmented(url, spec.file, part, total) else sequential(url, spec.file, part)
   spec.sha256?.let { expected ->
    state(spec.file,ModelTransfer(1f,"التحقق من سلامة الملف…",true))
    val digest=java.security.MessageDigest.getInstance("SHA-256")
    part.inputStream().buffered(1 shl 20).use { input -> val b=ByteArray(1 shl 20); while(true) { ensureActive(); val n=input.read(b); if(n<0) break; digest.update(b,0,n) } }
    val actual=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-   if(actual!=expected) { part.delete(); throw IllegalArgumentException("بصمة SHA-256 لا تطابق. حُذف الملف؛ أعد التنزيل.") }
+   if(actual!=expected) { part.delete(); stateFile(spec.file).delete(); throw IllegalArgumentException("بصمة SHA-256 لا تطابق. حُذف الملف؛ أعد التنزيل.") }
   }
  }
+
+ /** Retries network failures with back-off; HTTP/space/checksum errors are final. */
+ private suspend fun <T> CoroutineScope.retrying(name: String, progress: () -> Boolean = { false }, block: () -> T): T {
+  var failures=0
+  while(true) {
+   ensureActive()
+   try { return block() }
+   catch(e: CancellationException) { throw e }
+   catch(e: IllegalArgumentException) { throw e }
+   catch(e: java.io.IOException) {
+    if(!isActive) throw CancellationException()
+    if(progress()) failures=0
+    if(++failures>10) throw java.io.IOException("انقطع الاتصال عدة مرات. اضغط «متابعة» عند توفر الإنترنت.", e)
+    val wait=minOf(30, 1 shl failures)
+    for(second in wait downTo 1) {
+     ensureActive()
+     state(name,ModelTransfer(progressOf(name),"انقطع الاتصال · إعادة المحاولة بعد $second ث",true))
+     delay(1000)
+    }
+   }
+  }
+ }
+
+ private fun open(url: String, key: String, range: String?): HttpURLConnection {
+  val connection=URL(url).openConnection() as HttpURLConnection
+  connections[key]=connection
+  connection.connectTimeout=20000; connection.readTimeout=45000; connection.instanceFollowRedirects=true
+  connection.setRequestProperty("Accept-Encoding","identity")
+  connection.setRequestProperty("User-Agent","WhisperStudio/2 (Android)")
+  if(range!=null) connection.setRequestProperty("Range","bytes=$range")
+  return connection
+ }
+ private fun check(code: Int) {
+  if(code==429 || code in 500..599) throw java.io.IOException("HTTP $code")
+  require(code==200 || code==206) { "فشل التنزيل: HTTP $code" }
+ }
+
+ /** Total size if the server honours Range requests, otherwise -1. */
+ private fun probe(url: String, name: String): Long {
+  val connection=open(url, "$name#probe", "0-0")
+  try {
+   val code=connection.responseCode
+   check(code)
+   val total = if(code==206) connection.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: -1L else -1L
+   if(total>0) totals[name]=total
+   return total
+  } finally { connections.remove("$name#probe")?.disconnect() }
+ }
+
+ private class Segment(val start: Long, val end: Long, done: Long) {
+  val done=java.util.concurrent.atomic.AtomicLong(done)
+  val length get()=end-start+1
+ }
+
+ private suspend fun CoroutineScope.segmented(url: String, name: String, part: File, total: Long) {
+  val count = if(total < 48L*1024*1024) 1 else 4
+  val state=stateFile(name)
+  val segments = loadSegments(state, total, count) ?: run {
+   // No state file: an older single-stream part holds valid bytes from 0.
+   val contiguous = if(part.length() in 1 until total) part.length() else 0L
+   val size=(total+count-1)/count
+   (0 until count).map { i ->
+    val start=i*size; val end=minOf(total, start+size)-1
+    Segment(start, end, (contiguous-start).coerceIn(0, end-start+1))
+   }
+  }
+  val missing = total - segments.sumOf { it.done.get() }
+  require(directory.usableSpace > missing + 64L*1024*1024) { "المساحة الفارغة لا تكفي" }
+  java.io.RandomAccessFile(part,"rw").use { file ->
+   if(file.length()!=total) file.setLength(total)
+   val channel=file.channel
+   try {
+    coroutineScope {
+     val workers = segments.mapIndexed { index, segment ->
+      launch(Dispatchers.IO) {
+       if(segment.done.get()>=segment.length) return@launch
+       var before=segment.done.get()
+       retrying(name, progress = { (segment.done.get()>before).also { before=segment.done.get() } }) {
+        fetchSegment(url, "$name#$index", segment, channel)
+       }
+      }
+     }
+     // Progress, speed, time left, and a resumable checkpoint once a second.
+     val reporter = launch {
+      var lastBytes=segments.sumOf { it.done.get() }; var lastTime=System.currentTimeMillis(); var speed=0.0; var tick=0
+      while(isActive) {
+       delay(500)
+       val done=segments.sumOf { it.done.get() }
+       val now=System.currentTimeMillis()
+       val instant=(done-lastBytes)*1000.0/maxOf(1, now-lastTime)
+       speed = if(speed==0.0) instant else speed*0.8+instant*0.2
+       lastBytes=done; lastTime=now
+       val left = if(speed>1) ((total-done)/speed).toLong() else -1
+       state(name,ModelTransfer(done.toFloat()/total, "${done/1048576} من ${total/1048576} MB" +
+        (if(speed>1) String.format(java.util.Locale.US," · %.1f MB/ث",speed/1048576) else "") +
+        (if(left>=0) " · متبقٍ ${duration(left)}" else ""), true))
+       if(++tick%2==0) saveSegments(state, total, segments)
+      }
+     }
+     workers.joinAll()
+     reporter.cancel()
+    }
+   } finally { saveSegments(state, total, segments) }
+  }
+  state.delete()
+ }
+
+ private fun CoroutineScope.fetchSegment(url: String, key: String, segment: Segment, channel: java.nio.channels.FileChannel) {
+  val from=segment.start+segment.done.get()
+  if(from>segment.end) return
+  val connection=open(url, key, "$from-${segment.end}")
+  try {
+   val code=connection.responseCode
+   check(code)
+   if(code!=206) throw java.io.IOException("Range ignored")
+   connection.inputStream.use { input ->
+    val bytes=ByteArray(128*1024)
+    while(true) {
+     ensureActive()
+     val n=input.read(bytes); if(n<0) break
+     val buffer=java.nio.ByteBuffer.wrap(bytes,0,minOf(n.toLong(), segment.length-segment.done.get()).toInt())
+     var at=segment.start+segment.done.get()
+     while(buffer.hasRemaining()) at+=channel.write(buffer, at)
+     segment.done.set(at-segment.start)
+     if(segment.done.get()>=segment.length) break
+    }
+   }
+   if(segment.done.get()<segment.length) throw java.io.IOException("Connection closed early")
+  } finally { connections.remove(key)?.disconnect() }
+ }
+
+ private fun loadSegments(file: File, total: Long, count: Int): List<Segment>? = runCatching {
+  val lines=file.readLines().filter { it.isNotBlank() }
+  if(lines.firstOrNull()?.toLongOrNull()!=total) return null
+  val segments=lines.drop(1).map { line -> val (a,b,c)=line.split(',').map(String::toLong); Segment(a,b,c) }
+  if(segments.isEmpty() || segments.first().start!=0L || segments.last().end!=total-1) null else segments
+ }.getOrNull()?.takeIf { it.size==count }
+
+ private fun saveSegments(file: File, total: Long, segments: List<Segment>) = runCatching {
+  val temp=File(file.path+".tmp")
+  temp.writeText(buildString { appendLine(total); segments.forEach { appendLine("${it.start},${it.end},${it.done.get()}") } })
+  temp.renameTo(file)
+ }
+
+ private suspend fun CoroutineScope.sequential(url: String, name: String, part: File) {
+  var before=part.length()
+  retrying(name, progress = { (part.length()>before).also { before=part.length() } }) { fetch(url, name, part) }
+ }
+
+ fun duration(seconds: Long): String = when {
+  seconds < 60 -> "$seconds ث"
+  seconds < 3600 -> "${(seconds+30)/60} د"
+  else -> "${seconds/3600} س ${(seconds%3600)/60} د"
+ }
+
  private val totals=ConcurrentHashMap<String,Long>()
  private fun progressOf(name: String): Float { val t=totals[name]?:return 0f; return if(t>0) partFile(name).length().toFloat()/t else 0f }
 
- /** One HTTP attempt. Returns true when the file is complete. */
+ /** One single-stream HTTP attempt. Returns true when the file is complete. */
  private fun CoroutineScope.fetch(url: String, name: String, part: File): Boolean {
   val existing=part.length()
-  val connection=URL(url).openConnection() as HttpURLConnection
-  connections[name]=connection
+  val connection=open(url, name, if(existing>0) "$existing-" else null)
   try {
-   connection.connectTimeout=20000; connection.readTimeout=45000; connection.instanceFollowRedirects=true
-   connection.setRequestProperty("Accept-Encoding","identity")
-   connection.setRequestProperty("User-Agent","WhisperStudio/2 (Android)")
-   if(existing>0) connection.setRequestProperty("Range","bytes=$existing-")
    val code=connection.responseCode
    if(code==416 && existing>0) {
     // Already have every byte (or the part is longer than the file): let validation decide.
     return true
    }
-   // Server hiccups and rate limits are retried; other HTTP errors are final.
-   if(code==429 || code in 500..599) throw java.io.IOException("HTTP $code")
-   require(code==200 || code==206) { "فشل التنزيل: HTTP $code" }
+   check(code)
    val append = code==206
    val remaining=connection.contentLengthLong
    val total = when {

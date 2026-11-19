@@ -84,6 +84,7 @@ private val languages = listOf(
  "so" to "Soomaali", "tl" to "Tagalog", "vi" to "Tiếng Việt", "th" to "ไทย", "az" to "Azərbaycan", "kk" to "Қазақ", "uz" to "Oʻzbek"
 )
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
+private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "متوازن"; else -> "دقيق" }
 
 /** Bidi-isolated so "start → end" never flips inside Arabic text. */
 private val isolateLtr = Char(0x2066)
@@ -162,9 +163,9 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
   }
   // Current setup, one tap to change it
   Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.fillMaxWidth()) {
-   AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.label(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1.4f))
-   AssistChip(onClick=onSettings,label={Text(languageName(s.options.language),maxLines=1)},modifier=Modifier.weight(1f))
-   AssistChip(onClick=onSettings,label={Text(if(s.options.accurate) "دقيق" else "سريع",maxLines=1)},modifier=Modifier.weight(.8f))
+   AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.shortLabel(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis,style=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))},modifier=Modifier.weight(1.5f))
+   AssistChip(onClick=onSettings,label={Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else ""),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1f))
+   AssistChip(onClick=onSettings,label={Text(qualityName(s.options.quality),maxLines=1)},modifier=Modifier.weight(.8f))
   }
   // Action
   if(s.running) {
@@ -185,18 +186,42 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
    if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
   }
   // Results
-  Row(verticalAlignment=Alignment.CenterVertically) {
-   Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
-   if(!s.running && s.cues.isNotEmpty()) {
-    TextButton(enabled=!exporting,onClick={ exporting=true; val cues=s.cues.toList(); scope.launch { val result=withContext(Dispatchers.IO) { runCatching { export(context,cues,s.name) } }; exporting=false; Toast.makeText(context,result.fold({"حُفظ في التنزيلات: $it"},{"تعذّر الحفظ: ${it.message}"}),Toast.LENGTH_LONG).show() } }) { Text("حفظ SRT") }
-    TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",s.cues.joinToString("\n") {it.text})); Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() }) { Text("نسخ النص") }
+  var searching by rememberSaveable { mutableStateOf(false) }
+  var query by rememberSaveable { mutableStateOf("") }
+  var exportMenu by remember { mutableStateOf(false) }
+  fun save(format: ExportFormat, share: Boolean) {
+   exporting=true; val cues=s.cues.toList()
+   scope.launch {
+    val result=withContext(Dispatchers.IO) { runCatching { export(context,cues,s.name,format) } }
+    exporting=false
+    result.onSuccess { (name,uri) ->
+     if(share) context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(format.mime).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"مشاركة الترجمة"))
+     else Toast.makeText(context,"حُفظ في التنزيلات/WhisperStudio: $name",Toast.LENGTH_LONG).show()
+    }.onFailure { Toast.makeText(context,"تعذّر الحفظ: ${it.message}",Toast.LENGTH_LONG).show() }
    }
   }
+  Row(verticalAlignment=Alignment.CenterVertically) {
+   Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+   if(s.cues.isNotEmpty()) TextButton(onClick={ searching=!searching; if(!searching) query="" }) { Text(if(searching) "إغلاق البحث" else "بحث") }
+   if(!s.running && s.cues.isNotEmpty()) Box {
+    TextButton(enabled=!exporting,onClick={exportMenu=true}) { Text("حفظ ومشاركة ▾") }
+    DropdownMenu(expanded=exportMenu,onDismissRequest={exportMenu=false}) {
+     ExportFormat.entries.forEach { f -> DropdownMenuItem(text={Text("حفظ ${f.label}")},onClick={ exportMenu=false; save(f,false) }) }
+     HorizontalDivider()
+     DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
+     DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
+      (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",Srt.renderText(s.cues)))
+      Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
+    }
+   }
+  }
+  if(searching) OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
+   placeholder={Text("ابحث في النص…")},supportingText={ if(query.isNotBlank()) Text("${s.cues.count { it.text.contains(query.trim(),ignoreCase=true) }} نتيجة") })
   if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit); Toast.makeText(context,"قُسّمت الجمل الطويلة · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
    Text("تقسيم الجمل الطويلة (أقصى $limit حرف للسطر)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,onSelect=onPlayCue)
+  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",onSelect=onPlayCue)
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("فتح ملف جديد؟")},text={Text("سيُمسح تفريغ الملف الحالي. احفظ SRT أولاً للاحتفاظ بالتعديلات.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("فتح الملف")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("إبقاء الجلسة")}}) }
@@ -232,18 +257,24 @@ private fun start(context: Context, permission: ActivityResultLauncher<String>, 
   }
   .onFailure { error -> Sessions.update { it.copy(status = "تعذّر البدء: ${error.message.orEmpty()}") } }
 }
-private fun export(context: Context,cues: List<Cue>,source: String): String {
+private enum class ExportFormat(val label: String, val extension: String, val mime: String) {
+ Srt("SRT", "srt", "application/x-subrip"),
+ Vtt("VTT · للويب ويوتيوب", "vtt", "text/vtt"),
+ Txt("TXT · نص فقط", "txt", "text/plain");
+ fun render(cues: List<Cue>) = when(this) { Srt -> com.whisperstudio.Srt.render(cues); Vtt -> com.whisperstudio.Srt.renderVtt(cues); Txt -> com.whisperstudio.Srt.renderText(cues) }
+}
+private fun export(context: Context,cues: List<Cue>,source: String,format: ExportFormat): Pair<String,Uri> {
  val base=source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(80).ifBlank { "subtitles" }
- val name="$base-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.srt"
+ val name="$base-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.${format.extension}"
  val resolver=context.contentResolver
  val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
-  put(MediaStore.Downloads.DISPLAY_NAME,name); put(MediaStore.Downloads.MIME_TYPE,"application/x-subrip"); put(MediaStore.Downloads.RELATIVE_PATH,"Download/WhisperStudio"); put(MediaStore.Downloads.IS_PENDING,1)
+  put(MediaStore.Downloads.DISPLAY_NAME,name); put(MediaStore.Downloads.MIME_TYPE,format.mime); put(MediaStore.Downloads.RELATIVE_PATH,"Download/WhisperStudio"); put(MediaStore.Downloads.IS_PENDING,1)
  })?:error("Cannot create subtitle file")
  try {
-  resolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(Srt.render(cues)) }?:error("Cannot write subtitle file")
+  resolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(format.render(cues)) }?:error("Cannot write subtitle file")
   resolver.update(uri,ContentValues().apply { put(MediaStore.Downloads.IS_PENDING,0) },null,null)
  } catch(e: Exception) { resolver.delete(uri,null,null); throw e }
- return name
+ return name to uri
 }
 
 // ───────────────────────── Watch ─────────────────────────
@@ -301,7 +332,7 @@ private class CueTimeline(private val cues: List<Cue>) {
   val current by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
   Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth().heightIn(min=72.dp)) {
    Text(current.ifBlank { if(s.cues.isEmpty()) "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول" else "…" },
-    modifier=Modifier.padding(16.dp),style=MaterialTheme.typography.titleMedium,textAlign=TextAlign.Center)
+    modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.titleMedium.copy(textDirection=TextDirection.Content),textAlign=TextAlign.Center)
   }
   CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
  }
@@ -352,7 +383,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
   Box(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
-   if(text.isNotBlank()) Text(text,maxLines=3,overflow=TextOverflow.Ellipsis,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=42.dp,start=12.dp,end=12.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(6.dp)).padding(horizontal=8.dp,vertical=4.dp),color=Color.White,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
+   if(text.isNotBlank()) Text(text,maxLines=3,overflow=TextOverflow.Ellipsis,modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=42.dp,start=12.dp,end=12.dp).background(Color.Black.copy(alpha=.72f),RoundedCornerShape(6.dp)).padding(horizontal=8.dp,vertical=4.dp),color=Color.White,style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content),textAlign=TextAlign.Center)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
  }
@@ -360,10 +391,18 @@ private class CueTimeline(private val cues: List<Cue>) {
 
 // ───────────────────────── Cue list & editor ─────────────────────────
 
-@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, onSelect: (Long)->Unit) {
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", onSelect: (Long)->Unit) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
+ val shown = remember(s.cues, query) { s.cues.withIndex().filter { query.isEmpty() || it.value.text.contains(query, ignoreCase = true) } }
+ // While transcribing, keep the newest cue in view unless the user scrolled up.
+ var seen by remember { mutableIntStateOf(s.cues.size) }
+ LaunchedEffect(s.cues.size) {
+  val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+  if (s.running && query.isEmpty() && s.cues.isNotEmpty() && lastVisible >= seen - 2) list.animateScrollToItem(s.cues.lastIndex)
+  seen = s.cues.size
+ }
  if (follow) {
   val timeline = remember(s.cues) { CueTimeline(s.cues) }
   val active by remember(timeline) { derivedStateOf { timeline.indexAt(position.value) } }
@@ -373,7 +412,7 @@ private class CueTimeline(private val cues: List<Cue>) {
   Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "ستظهر الترجمة هنا بعد التفريغ.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
  }
  else LazyColumn(modifier.fillMaxWidth(),state=list,verticalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=8.dp)) {
-  itemsIndexed(s.cues,key={_,c->c.id}) { i,c ->
+  items(shown,key={it.value.id}) { (i,c) ->
    val active by remember(c.startMs, c.endMs) {
     derivedStateOf { position.value >= c.startMs && position.value < c.endMs }
    }
@@ -381,7 +420,8 @@ private class CueTimeline(private val cues: List<Cue>) {
     Row(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
      Column(Modifier.weight(1f)) {
       Text("${i+1}  ·  ${range(c.startMs,c.endMs)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
-      Text(c.text,style=MaterialTheme.typography.bodyLarge)
+      // Each line follows its own script: English left-to-right, Arabic right-to-left.
+      Text(c.text,style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content),modifier=Modifier.fillMaxWidth())
      }
      if(editable) TextButton(onClick={editing=c},enabled=!s.running) {Text("تعديل")}
     }
@@ -394,7 +434,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  var text by remember(c.id) { mutableStateOf(c.text) }; var start by remember(c.id) { mutableStateOf(Srt.time(c.startMs)) }; var end by remember(c.id) { mutableStateOf(Srt.time(c.endMs)) }
  val a=Srt.parse(start);val b=Srt.parse(end);val valid=a!=null&&b!=null&&b>a&&text.isNotBlank()
  AlertDialog(onDismissRequest=onDismiss,title={Text("تعديل المقطع")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-  OutlinedTextField(value=text,onValueChange={text=it},label={Text("النص")})
+  OutlinedTextField(value=text,onValueChange={text=it},label={Text("النص")},textStyle=LocalTextStyle.current.copy(textDirection=TextDirection.Content))
   TimeField("البداية",start,{start=it}); TimeField("النهاية",end,{end=it})
   if(!valid) Text("الصيغة HH:MM:SS,mmm والنهاية بعد البداية.",color=MaterialTheme.colorScheme.error)
   Row { TextButton(onClick=onDelete) { Text("حذف",color=MaterialTheme.colorScheme.error) }; TextButton(onClick=onMerge,enabled=canMerge) {Text("دمج مع التالي")} }
@@ -483,17 +523,25 @@ private class CueTimeline(private val cues: List<Cue>) {
     }
    }
    SettingRow("لغة الكلام", languageName(o.language)) { TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("تغيير") } }
-   Hint("التحديد اليدوي للغة أسرع وأدق من «تلقائي» عندما يكون الملف بلغة واحدة.")
+   Hint("«تلقائي» يكتشف اللغة من أول مقطع ثم يثبّتها. اختيارها يدوياً أدق لو بداية الملف موسيقى أو صمت.")
+   Toggle("ترجمة إلى الإنجليزية","يكتب الترجمة الإنجليزية بدل النص الأصلي. نماذج Turbo ضعيفة في الترجمة؛ استخدم Small أو Medium أو Large v3.",o.translate,enabled) { v -> set { it.copy(translate=v) } }
+   OutlinedTextField(value=o.prompt,onValueChange={ v -> set { it.copy(prompt=v.take(300)) } },enabled=enabled,
+    label={Text("أسماء ومصطلحات (اختياري)")},placeholder={Text("مثال: WhisperStudio، Samsung، سمو الأمير…")},
+    supportingText={Text("يساعد النموذج يكتب الأسماء والمصطلحات صح. اكتب كلمات قليلة مفصولة بفواصل.")},
+    modifier=Modifier.fillMaxWidth(),maxLines=3)
    if(Models.isEnglishOnly(s.selectedModel) && o.language !in setOf("auto","en")) Text("النموذج الحالي إنجليزي فقط.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
   }
   Section("الجودة والسرعة") {
    Text("الوضع",style=MaterialTheme.typography.bodyMedium)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    FilterChip(selected=!o.accurate,onClick={set { it.copy(accurate=false) }},enabled=enabled,label={Text("سريع")})
-    FilterChip(selected=o.accurate,onClick={set { it.copy(accurate=true) }},enabled=enabled,label={Text("دقيق · Beam 5")})
+    (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q) }},enabled=enabled,label={Text(qualityName(q))}) }
    }
-   Hint(if(o.accurate) "يبحث بين عدة احتمالات ويعيد فك المقاطع المشكوك فيها. أبطأ بمرتين إلى ثلاث." else "قراءة واحدة لكل مقطع مع تقصير نافذة المُرمّز للمقاطع القصيرة.")
-   Text("عدد الأنوية · تلقائي = ${Cpu.performanceCores}",style=MaterialTheme.typography.bodyMedium)
+   Hint(when(o.quality) {
+    0 -> "قراءة واحدة لكل مقطع ونافذة مُرمّز أقصر للمقاطع القصيرة. الأسرع، وقد يخطئ في الكلام غير الواضح."
+    1 -> "قراءة واحدة، ويعيد فك المقطع فقط إذا بدا خاطئاً أو مكرراً. أفضل توازن، وهو المقترح."
+    else -> "بحث شعاعي (Beam 5) بين عدة احتمالات. أدق قليلاً وأبطأ بمرتين إلى ثلاث."
+   })
+   Text("عدد الأنوية · تلقائي يتكيّف مع الخلفية (الآن ${Cpu.performanceCores})",style=MaterialTheme.typography.bodyMedium)
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
     listOf(0,3,4,5,6,8).forEach { n -> FilterChip(selected=o.threads==n,onClick={set { it.copy(threads=n) }},enabled=enabled,label={Text(if(n==0) "تلقائي" else "$n")}) }
    }
@@ -564,14 +612,16 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
 @Composable private fun Guide() {
  Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Text("طريقة الاستخدام",style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
-  Step("1","النماذج","نزّل نموذجاً واضغط «استخدام». Small سريع، وLarge v3 Turbo أدق للعربي والروسي.")
-  Step("2","الإعدادات","اختر لغة الكلام (أو تلقائي) والوضع: سريع أو دقيق.")
+  Step("1","النماذج","نزّل نموذجاً واضغط «استخدام». Small Q8 للسرعة، وLarge v3 Turbo للدقة في العربي والروسي.")
+  Step("2","الإعدادات","اختر لغة الكلام (أو تلقائي) والوضع. «متوازن» هو الأنسب غالباً.")
   Step("3","تفريغ","اختر ملف فيديو أو صوت ثم «ابدأ التفريغ». تقدر تقفل الشاشة، والتفريغ يكمل في الخلفية.")
   Step("4","مشاهدة","اضغط أي مقطع لتشوفه مع الفيديو، و«تعديل» لتصحيح النص أو الوقت.")
   Step("5","حفظ","«حفظ SRT» يحفظ الترجمة في مجلد التنزيلات/WhisperStudio.")
   Text("نصائح",style=MaterialTheme.typography.titleSmall)
   Hint("• الجمل الطويلة تتقسم تلقائياً حسب «أقصى طول للسطر» في الإعدادات. للتفريغ القديم اضغط «تقسيم الجمل الطويلة».")
-  Hint("• حدّد اللغة يدوياً إذا كان الملف بلغة واحدة؛ أسرع وأدق.")
+  Hint("• الأسرع: Small Q8 + وضع سريع. الأدق: Large v3 Turbo + وضع دقيق. Medium أبطأ من Turbo وأقل دقة.")
+  Hint("• أضف الأسماء والمصطلحات المتكررة في الإعدادات ليكتبها النموذج صح.")
+  Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً، أو يشارك الملف مباشرة.")
   Hint("• إذا ضاع كلام هادئ أو همس: ارفع الحساسية أو فعّل «تعزيز الصوت المنخفض».")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• إذا انقطع التنزيل أو التفريغ، يظهر زر «متابعة» ويكمل من حيث توقف.")
