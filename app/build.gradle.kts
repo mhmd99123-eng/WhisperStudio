@@ -159,10 +159,12 @@ val prepareSpeechModels by tasks.registering {
   File(work, "seg/sherpa-onnx-pyannote-segmentation-3-0/model.onnx").copyTo(File(out, "segmentation.onnx"), overwrite = true)
   // Speaker embeddings (WeSpeaker CAM++, VoxCeleb: many languages and accents).
   fetchVerified("$release/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx", File(out, "embedding.onnx"),
-   "", logger)
+   "7acd352a0372de23ce49379b02864833b7f3f501b4ea25248fc977389f08e5fc", logger)
   // DPDFNet speech enhancement: 16 kHz before recognition, 48 kHz for audio export.
-  fetchVerified("$release/speech-enhancement-models/dpdfnet2.onnx", File(out, "denoise16k.onnx"), "", logger)
-  fetchVerified("$release/speech-enhancement-models/dpdfnet2_48khz_hr.onnx", File(out, "denoise48k.onnx"), "", logger)
+  fetchVerified("$release/speech-enhancement-models/dpdfnet2.onnx", File(out, "denoise16k.onnx"),
+   "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9", logger)
+  fetchVerified("$release/speech-enhancement-models/dpdfnet2_48khz_hr.onnx", File(out, "denoise48k.onnx"),
+   "0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928", logger)
  }
 }
 val sherpaLibraries = layout.buildDirectory.dir("generated/sherpa-jni")
