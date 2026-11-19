@@ -45,7 +45,41 @@ if(NOT whisper_POPULATED)
 endif()
 include(patch-upstream.cmake)
 add_subdirectory("${whisper_SOURCE_DIR}" "${whisper_BINARY_DIR}")
-add_library(whisperstudio SHARED engine.cpp)
-target_link_libraries(whisperstudio PRIVATE whisper android log)
+# FFmpeg (LGPL, audio decoders + mp4/mkv demux/mux only), built from source for this ABI.
+include(ExternalProject)
+set(FF_PREFIX "${CMAKE_BINARY_DIR}/ffmpeg-install")
+set(FF_BIN "${ANDROID_TOOLCHAIN_ROOT}/bin")
+set(FF_CC "${FF_BIN}/aarch64-linux-android${ANDROID_PLATFORM_LEVEL}-clang")
+set(FF_LIBS avformat avcodec swresample avutil)
+set(FF_ARCHIVES "")
+foreach(lib ${FF_LIBS})
+ list(APPEND FF_ARCHIVES "${FF_PREFIX}/lib/lib${lib}.a")
+endforeach()
+ExternalProject_Add(ffmpeg_build
+ GIT_REPOSITORY https://github.com/FFmpeg/FFmpeg.git
+ GIT_TAG n7.1
+ GIT_SHALLOW TRUE
+ CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=${FF_PREFIX} --target-os=android --arch=aarch64 --cpu=armv8.2-a --enable-cross-compile
+  --cc=${FF_CC} --cxx=${FF_CC}++ --ar=${FF_BIN}/llvm-ar --nm=${FF_BIN}/llvm-nm --ranlib=${FF_BIN}/llvm-ranlib --strip=${FF_BIN}/llvm-strip
+  --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-avdevice --disable-postproc
+  --disable-avfilter --disable-swscale --disable-network --disable-debug --enable-pic --enable-static --disable-shared
+  --enable-avformat --enable-avcodec --enable-swresample --enable-protocol=file
+  --enable-demuxer=mov,matroska,mp3,aac,wav,ogg,flac,avi,mpegts,flv,asf,amr
+  --enable-decoder=aac,aac_latm,aac_fixed,mp3,mp3float,mp2,mp2float,opus,vorbis,flac,ac3,ac3_fixed,eac3,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw,wmav1,wmav2,amrnb,amrwb
+  --enable-parser=aac,aac_latm,mpegaudio,opus,vorbis,flac,ac3,h264,hevc,mpeg4video,vp9,av1
+  --enable-muxer=mp4,mov,matroska,webm --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata
+ BUILD_COMMAND make -j4
+ INSTALL_COMMAND make install
+ BUILD_BYPRODUCTS ${FF_ARCHIVES}
+ LOG_CONFIGURE ON LOG_BUILD ON LOG_INSTALL ON LOG_OUTPUT_ON_FAILURE ON)
+file(MAKE_DIRECTORY "${FF_PREFIX}/include")
+foreach(lib ${FF_LIBS})
+ add_library(ff_${lib} STATIC IMPORTED)
+ set_target_properties(ff_${lib} PROPERTIES IMPORTED_LOCATION "${FF_PREFIX}/lib/lib${lib}.a" INTERFACE_INCLUDE_DIRECTORIES "${FF_PREFIX}/include")
+ add_dependencies(ff_${lib} ffmpeg_build)
+endforeach()
+
+add_library(whisperstudio SHARED engine.cpp media_jni.cpp)
+target_link_libraries(whisperstudio PRIVATE whisper ff_avformat ff_avcodec ff_swresample ff_avutil android log m)
 target_compile_options(whisperstudio PRIVATE -O3)
 target_link_options(whisperstudio PRIVATE "-Wl,-z,max-page-size=16384")

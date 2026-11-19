@@ -26,15 +26,17 @@ inline void highpass(float *x, std::size_t n, float cutoff = 80.f, float rate = 
 
 // Upward compressor (AGC): 20 ms RMS, fast attack, slow release, bounded gain,
 // hard limiter. Raises quiet and whispered passages towards normal speech.
-inline void compress(float *x, std::size_t n, float target = 0.09f, float max_gain = 12.f) {
+inline void compress(float *x, std::size_t n, float target = 0.09f, float max_gain = 12.f, int rate = 16000) {
     std::vector<double> sum(n + 1, 0);
     for (std::size_t i = 0; i < n; ++i) sum[i + 1] = sum[i] + double(x[i]) * x[i];
     float gain = 1;
+    const std::size_t half = static_cast<std::size_t>(rate / 100);           // 10 ms each side
+    const float attack = 0.02f * 16000.f / rate, release = 0.001f * 16000.f / rate;
     for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t a = i > 160 ? i - 160 : 0, z = std::min(n, i + 161);
+        const std::size_t a = i > half ? i - half : 0, z = std::min(n, i + half + 1);
         const float rms = static_cast<float>(std::sqrt((sum[z] - sum[a]) / double(z - a)));
         const float desired = rms < 0.00005f ? 1.f : std::clamp(target / rms, 1.f, max_gain);
-        gain += (desired - gain) * (desired < gain ? 0.02f : 0.001f);
+        gain += (desired - gain) * (desired < gain ? attack : release);
         x[i] = std::clamp(x[i] * gain, -0.98f, 0.98f);
     }
 }

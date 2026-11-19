@@ -19,7 +19,18 @@ import kotlin.math.*
 object AudioDecoder {
  private const val MAX_BYTES = 64L * 1024 * 1024 * 1024
 
+ /** FFmpeg inside the app first (fast, many formats); Android's MediaCodec if that fails. */
  fun decode(context: Context, uri: Uri, output: File, cancelled: ()->Boolean, progress: (Int)->Unit) {
+  NativeMedia.reset()
+  val error = runCatching {
+   NativeMedia.withFd(context, uri) { fd -> NativeMedia.decode(fd, output.absolutePath) { if (cancelled()) NativeMedia.cancel() else progress(it) } }
+  }.getOrElse { it.message ?: "FFmpeg unavailable" }
+  if (error == null && output.length() > 0) return
+  if (cancelled()) throw CancellationException("Cancelled")
+  decodeWithMediaCodec(context, uri, output, cancelled, progress)
+ }
+
+ private fun decodeWithMediaCodec(context: Context, uri: Uri, output: File, cancelled: ()->Boolean, progress: (Int)->Unit) {
   val extractor=MediaExtractor()
   var decoder: MediaCodec?=null
   try {
