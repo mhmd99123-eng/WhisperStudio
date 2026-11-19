@@ -65,6 +65,14 @@ data class BurnStyle(
  }
 }
 
+data class BurnState(val running: Boolean = false, val progress: Int = 0, val message: String = "", val output: Uri? = null, val outputName: String = "")
+
+object Burns {
+ private val mutable = MutableStateFlow(BurnState())
+ val state = mutable.asStateFlow()
+ internal fun update(f: (BurnState) -> BurnState) = mutable.update(f)
+}
+
 /** One-shot settings for the next burn, set by the screen just before starting. */
 internal object BurnRequest {
  /** Clip range in ms (end < 0: to the end). */
@@ -119,7 +127,7 @@ object Fonts {
  * under the first in its own colour and size. [offsetUs] maps clip time to cue time. */
 @OptIn(UnstableApi::class)
 internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<Cue>, private val width: Int, private val height: Int,
-                               private val style: BurnStyle, private val offsetUs: Long = 0) : BitmapOverlay() {
+                               private val look: BurnStyle, private val offsetUs: Long = 0) : BitmapOverlay() {
  private class Track(list: List<Cue>) {
   val cues = list.sortedBy { it.startMs }
   val starts = LongArray(cues.size) { cues[it].startMs * 1000 }
@@ -142,13 +150,13 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
  private val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
  private var key = ""
  private var current = empty
- private val textSize = SubtitleLook.textPx(style.size, width, height)
- private val face = Fonts.typeface(context, style.font)
- private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = style.color; this.textSize = this@SubtitleOverlay.textSize; typeface = face }
+ private val textSize = SubtitleLook.textPx(look.size, width, height)
+ private val face = Fonts.typeface(context, look.font)
+ private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = look.color; this.textSize = this@SubtitleOverlay.textSize; typeface = face }
  private val stroke = TextPaint(fill).apply {
-  color = style.outline; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
+  color = look.outline; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
  }
- private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((style.boxAlpha * 255).toInt(), 0, 0, 0) }
+ private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((look.boxAlpha * 255).toInt(), 0, 0, 0) }
  private var settings: OverlaySettings = place(1, 1)
 
  /** Centre of the text at the chosen point, kept fully inside the frame. */
@@ -157,7 +165,7 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
   val limitY = (1f - bitmapHeight.toFloat() / height).coerceAtLeast(0f)
   return StaticOverlaySettings.Builder()
    .setOverlayFrameAnchor(0f, 0f)
-   .setBackgroundFrameAnchor(style.x.coerceIn(-limitX, limitX), (1f - 2f * style.y).coerceIn(-limitY, limitY))
+   .setBackgroundFrameAnchor(look.x.coerceIn(-limitX, limitX), (1f - 2f * look.y).coerceIn(-limitY, limitY))
    .build()
  }
 
@@ -182,8 +190,8 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
    val span = android.text.SpannableString(joined)
    if (b.isNotEmpty()) {
     val from = joined.length - b.length
-    span.setSpan(android.text.style.RelativeSizeSpan(style.secondScale), from, joined.length, 0)
-    if (colored) span.setSpan(android.text.style.ForegroundColorSpan(style.secondColor), from, joined.length, 0)
+    span.setSpan(android.text.style.RelativeSizeSpan(look.secondScale), from, joined.length, 0)
+    if (colored) span.setSpan(android.text.style.ForegroundColorSpan(look.secondColor), from, joined.length, 0)
    }
    return span
   }
@@ -198,12 +206,12 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
   val bitmap = Bitmap.createBitmap(bitmapWidth, main.height + pad * 2, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(bitmap)
   canvas.translate((bitmapWidth - maxWidth) / 2f, pad.toFloat())
-  if (style.box) {
+  if (look.box) {
    for (line in 0 until main.lineCount) {
     val r = RectF(main.getLineLeft(line) - pad, main.getLineTop(line).toFloat() - pad * 0.4f, main.getLineRight(line) + pad, main.getLineBottom(line) + pad * 0.4f)
     canvas.drawRoundRect(r, pad * 0.5f, pad * 0.5f, boxPaint)
    }
-  } else if (Color.alpha(style.outline) > 0) layout(text(false), stroke).draw(canvas)
+  } else if (Color.alpha(look.outline) > 0) layout(text(false), stroke).draw(canvas)
   main.draw(canvas)
   return bitmap
  }
