@@ -5,6 +5,7 @@ import android.content.*
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.pm.PackageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -23,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.*
@@ -329,7 +331,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
       OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))},modifier=Modifier.weight(1f)) { Text("إيقاف") }
       Button(onClick={ Performance.on.value = true },modifier=Modifier.weight(1.4f)) { Text("وضع الأداء") }
      }
-     Hint("وضع الأداء: شاشة سوداء بأقل إضاءة تُبقي كل الأنوية تعمل بأقصى سرعة. اقلب الجوال على وجهه، والمس الشاشة للخروج.")
+     Hint("وضع الأداء: شاشة سوداء بأقل إضاءة تُبقي كل الأنوية تعمل بأقصى سرعة. اقلب الجوال على وجهه، وللخروج اسحب للأعلى أو اضغط 3 مرات.")
     }
    }
   } else {
@@ -638,20 +640,39 @@ private class CueTimeline(private val cues: List<Cue>) {
   }
   return
  }
+ // Tools between the player and the transcript fold away (drag the handle up, or tap it)
+ // so the live transcript gets the screen; drag down to bring them back.
+ var tools by rememberSaveable { mutableStateOf(true) }
  Column(modifier) {
   MediaPlayer(s)
-  val position = Playback.position.collectAsStateWithLifecycle()
-  val timeline = remember(s.cues) { CueTimeline(s.cues) }
-  val current by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
-  Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth().heightIn(min=72.dp)) {
-   Text(current.ifBlank { if(s.cues.isEmpty()) "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول" else "…" },
-    modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.titleMedium.copy(textDirection=TextDirection.Content),textAlign=TextAlign.Center)
+  androidx.compose.animation.AnimatedVisibility(visible=tools) {
+   Column {
+    PlaybackTools(s)
+    val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
+    if (showTimeline) WaveTimeline(s)
+    BurnPanel(s)
+   }
   }
-  PlaybackTools(s)
-  val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
-  if (showTimeline) WaveTimeline(s)
-  BurnPanel(s)
-  CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
+  var pulled by remember { mutableFloatStateOf(0f) }
+  Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()
+   .pointerInput(Unit) {
+    detectVerticalDragGestures(onDragStart={ pulled=0f }, onDragEnd={
+     if(pulled < -24.dp.toPx()) tools=false else if(pulled > 24.dp.toPx()) tools=true
+     pulled=0f
+    }) { change, dy -> change.consume(); pulled += dy }
+   }
+   .clickable { tools=!tools }) {
+   Column(Modifier.padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+    Box(Modifier.size(width=40.dp,height=4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.5f),RoundedCornerShape(2.dp)))
+    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("التفريغ · ${s.cues.size}"+(if(s.running) " · يُكتب الآن ${s.progress}%" else ""),style=MaterialTheme.typography.labelLarge,modifier=Modifier.weight(1f))
+     Text(if(tools) "اسحب للأعلى لتكبيره ▴" else "اسحب للأسفل للأدوات ▾",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+   }
+  }
+  if(s.cues.isEmpty()) Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول",
+   modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)
+  else CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
  }
 }
 
@@ -1566,7 +1587,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     if(!exempt) TextButton(onClick={ Power.request(context) }) { Text("السماح") }
    }
    Hint("في سامسونج أيضاً: الإعدادات ← العناية بالجهاز ← البطارية ← حدود استخدام الخلفية، وتأكد أن WhisperStudio ليس ضمن التطبيقات النائمة.")
-   Toggle("وضع الأداء تلقائياً","أثناء التفريغ أو الحرق، إذا تُرك الجوال 30 ثانية تتحول الشاشة إلى سوداء خافتة بدل أن تنطفئ، فيبقى التطبيق على كل الأنوية. المس الشاشة للخروج.",o.autoPerformance,true) { v -> set { it.copy(autoPerformance=v) } }
+   Toggle("وضع الأداء تلقائياً","أثناء التفريغ أو الحرق، إذا تُرك الجوال 30 ثانية تتحول الشاشة إلى سوداء خافتة بدل أن تنطفئ، فيبقى التطبيق على كل الأنوية. للخروج اسحب للأعلى أو اضغط 3 مرات.",o.autoPerformance,true) { v -> set { it.copy(autoPerformance=v) } }
    Hint("للأفضل: العناية بالجهاز ← الأداء ← «قياسي» لا «خفيف»، وضع الجوال على سطح بارد بلا غطاء أثناء الملفات الطويلة.")
   }
   Section("الخصوصية") {
@@ -1710,12 +1731,33 @@ private object Power {
  LaunchedEffect(Unit) { while (true) { delay(20_000); shift = (shift + 1) % 8 } }
  val progress = if (s.running) s.progress else burn.progress
  val status = if (s.running) s.status else burn.message
- Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onExit)) {
+ // Locked like Galaxy's game mode: a long swipe up or three quick taps leave it,
+ // so a touch in the pocket or a brushed hand does not.
+ var pulled by remember { mutableFloatStateOf(0f) }
+ var taps by remember { mutableStateOf(emptyList<Long>()) }
+ val exit by rememberUpdatedState(onExit)
+ Box(Modifier.fillMaxSize().background(Color.Black)
+  .pointerInput(Unit) {
+   detectTapGestures {
+    val now = SystemClock.uptimeMillis()
+    taps = (taps + now).filter { now - it < 1200 }
+    if (taps.size >= 3) { taps = emptyList(); exit() }
+   }
+  }
+  .pointerInput(Unit) {
+   detectVerticalDragGestures(onDragStart = { pulled = 0f }, onDragEnd = {
+    if (-pulled > size.height * 0.3f) exit()
+    pulled = 0f
+   }, onDragCancel = { pulled = 0f }) { change, dy -> change.consume(); pulled += dy }
+  }) {
   Column(Modifier.align(Alignment.Center).offset(x = ((shift % 4) * 14 - 21).dp, y = ((shift / 4) * 40 - 20).dp),
    horizontalAlignment = Alignment.CenterHorizontally) {
    Text("$progress%", color = Color(0xFF3A3F4A), style = MaterialTheme.typography.displaySmall)
    Text(status, color = Color(0xFF30343C), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
-   Text("المس الشاشة للخروج", color = Color(0xFF24272E), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp))
+   // The hint brightens as the swipe or the taps get closer to unlocking.
+   val near = maxOf((-pulled / 600f).coerceIn(0f, 1f), taps.size / 3f)
+   Text("🔒 اسحب للأعلى أو اضغط 3 مرات للخروج", color = androidx.compose.ui.graphics.lerp(Color(0xFF24272E), Color(0xFF8A93A6), near),
+    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp))
   }
  }
 }
