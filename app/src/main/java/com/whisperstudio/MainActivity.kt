@@ -117,10 +117,17 @@ private val isolateLtr = Char(0x2066)
 private val popIsolate = Char(0x2069)
 private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(b)}$popIsolate"
 
+/** Shared switch for the black performance screen. */
+private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(false) }
+
 @Composable private fun Studio() {
  val s by Sessions.state.collectAsStateWithLifecycle()
+ val burn by Burns.state.collectAsStateWithLifecycle()
+ val performance by Performance.on.collectAsStateWithLifecycle()
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
  var help by rememberSaveable { mutableStateOf(false) }
+ if (performance && (s.running || burn.running)) { PerformanceScreen(s, burn) { Performance.on.value = false }; return }
+ if (performance) Performance.on.value = false
  Scaffold(
   modifier=Modifier.fillMaxSize(),
   topBar={
@@ -220,7 +227,11 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
      Text(s.status,style=MaterialTheme.typography.bodyMedium)
      LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
-     OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))},modifier=Modifier.fillMaxWidth()) { Text("إيقاف") }
+     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(onClick={context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL))},modifier=Modifier.weight(1f)) { Text("إيقاف") }
+      Button(onClick={ Performance.on.value = true },modifier=Modifier.weight(1.4f)) { Text("وضع الأداء") }
+     }
+     Hint("وضع الأداء: شاشة سوداء بأقل إضاءة تُبقي كل الأنوية تعمل بأقصى سرعة. اقلب الجوال على وجهه، والمس الشاشة للخروج.")
     }
    }
   } else {
@@ -430,7 +441,10 @@ private class CueTimeline(private val cues: List<Cue>) {
     if(burn.running) {
      LinearProgressIndicator(progress={burn.progress/100f},modifier=Modifier.fillMaxWidth())
      Text(burn.message,style=MaterialTheme.typography.bodySmall)
-     OutlinedButton(onClick={ BurnService.cancel(context) },modifier=Modifier.fillMaxWidth()) { Text("إيقاف الحرق") }
+     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(onClick={ BurnService.cancel(context) },modifier=Modifier.weight(1f)) { Text("إيقاف الحرق") }
+      Button(onClick={ Performance.on.value = true },modifier=Modifier.weight(1.4f)) { Text("وضع الأداء") }
+     }
     } else {
      Button(enabled=s.cues.isNotEmpty() && !s.running,onClick={
       BurnService.start(context, BurnStyle(o.burnSize,o.burnBox,o.burnRaised))
@@ -782,6 +796,7 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
+  Hint("• لأقصى سرعة أثناء التفريغ أو الحرق: «وضع الأداء» ثم اقلب الجوال على وجهه.")
   Hint("• إذا انقطع التنزيل أو التفريغ، يظهر زر «متابعة» ويكمل من حيث توقف.")
  }
 }
@@ -823,6 +838,43 @@ private object Power {
   Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
    Text("ليكمل التفريغ والتنزيل والشاشة مطفأة، اسمح للتطبيق بالعمل بلا قيود البطارية.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
    TextButton(onClick = { Power.request(context) }) { Text("السماح") }
+  }
+ }
+}
+
+// ───────────────────────── Performance screen ─────────────────────────
+
+/** Android gives the app every CPU core (and the highest clocks) only while it
+ * is on screen; with the screen off a foreground service is moved to a smaller
+ * core set. This keeps the app on screen at minimum brightness with a black
+ * OLED image (almost no battery) until the job ends or the screen is touched. */
+@Composable private fun PerformanceScreen(s: StudioState, burn: BurnState, onExit: () -> Unit) {
+ val activity = LocalContext.current as? android.app.Activity
+ DisposableEffect(activity) {
+  val window = activity?.window
+  val previous = window?.attributes?.screenBrightness
+  window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+  window?.attributes = window?.attributes?.apply { screenBrightness = 0.01f }
+  val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
+  bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+  bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+  onDispose {
+   window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+   window?.attributes = window?.attributes?.apply { screenBrightness = previous ?: -1f }
+   bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+  }
+ }
+ // Slowly move the text so no pixel stays lit in one place.
+ var shift by remember { mutableIntStateOf(0) }
+ LaunchedEffect(Unit) { while (true) { delay(20_000); shift = (shift + 1) % 8 } }
+ val progress = if (s.running) s.progress else burn.progress
+ val status = if (s.running) s.status else burn.message
+ Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onExit)) {
+  Column(Modifier.align(Alignment.Center).offset(x = ((shift % 4) * 14 - 21).dp, y = ((shift / 4) * 40 - 20).dp),
+   horizontalAlignment = Alignment.CenterHorizontally) {
+   Text("$progress%", color = Color(0xFF3A3F4A), style = MaterialTheme.typography.displaySmall)
+   Text(status, color = Color(0xFF30343C), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
+   Text("المس الشاشة للخروج", color = Color(0xFF24272E), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp))
   }
  }
 }
