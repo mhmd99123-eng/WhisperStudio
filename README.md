@@ -6,8 +6,9 @@ account, or audio upload. Internet is used only when downloading a model.
 
 ## Requirements
 
-- Android 12+ (API 31), ARM64 CPU with ARMv8.2 FP16 support. Snapdragon 8 Gen 2 /
-  Galaxy S23 Ultra is a target device. Older ARM64 CPUs without FP16 are unsupported.
+- Android 12+ (API 31), ARM64 CPU with FP16, dot-product and int8 matrix-multiply (i8mm)
+  instructions: Snapdragon 8 Gen 1 and newer, Tensor G1+, Dimensity 9000+, Exynos 2200+.
+  Snapdragon 8 Gen 2 / Galaxy S23 Ultra is the target device. Older CPUs are unsupported.
 - Space for the model plus roughly **230 MB per hour** of decoded float PCM.
 - Sufficient free RAM for the selected model. The tiny/base/small models are safer
   starting points on phones. Model file size is not peak inference memory usage.
@@ -99,7 +100,7 @@ these reduce repetition but cannot guarantee hallucination-free transcription.
   source: forward Ninja to the host shader build, and supply the Android target
   to the ARM feature diagnostic. Inference source is unchanged.
 - `WHISPER_VULKAN=ON` maps to upstream `GGML_VULKAN=ON`.
-- ARM64 NEON / ARMv8.2 FP16, six CPU threads, greedy best-of 1 or beam search 5.
+- ARM64 NEON, FP16, dotprod and i8mm kernels; threads follow the available fast cores.
 - GPU-off chooses CPU explicitly. Unavailable GPU / recoverable initialization or
   inference failure falls back to CPU. A failed GPU window is discarded before
   retrying, so callbacks do not duplicate cues.

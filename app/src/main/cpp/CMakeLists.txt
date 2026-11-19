@@ -16,8 +16,10 @@ set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-# ARM64 NEON is mandatory; this Snapdragon-targeted build also uses FP16 arithmetic.
-set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16" CACHE STRING "" FORCE)
+# Snapdragon 8 Gen 1+/Tensor/Dimensity 9000+ class CPUs (S23 Ultra target): FP16 arithmetic,
+# int8 dot product (SDOT) and int8 matrix multiply (SMMLA). The quantized Q5/Q8 matmul kernels
+# use dotprod/i8mm directly; without them they fall back to much slower widening multiplies.
+set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16+dotprod+i8mm" CACHE STRING "" FORCE)
 set(GGML_VULKAN ${WHISPER_VULKAN} CACHE BOOL "" FORCE)
 if(WHISPER_VULKAN)
  find_program(WS_HOST_CC NAMES cc gcc clang NO_CMAKE_FIND_ROOT_PATH REQUIRED)
