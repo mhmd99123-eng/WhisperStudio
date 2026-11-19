@@ -197,13 +197,14 @@ fun Cue.wordList(): List<String> = Speakers.words(text)
 fun Cue.timed(): Boolean = words.isNotEmpty() && words.size == wordList().size * 2
 
 /** The cue after the user changed its text and/or times: word timing and the
- * dialogue turn survive when the words still line up; word marks are cleared. */
-fun Cue.revised(newText: String, newStart: Long, newEnd: Long): Cue {
+ * dialogue turn survive when the words still line up. Word marks are cleared when
+ * [reviewed] (saved from the editor) or when the text changed. */
+fun Cue.revised(newText: String, newStart: Long, newEnd: Long, reviewed: Boolean = true): Cue {
  val sameCount = Speakers.words(newText).size == wordList().size
  val shift = startMs - newStart
  val span = (newEnd - newStart).toInt()
  val rebased = if (sameCount && timed()) words.map { (it + shift).toInt().coerceIn(0, span) } else emptyList()
- return copy(startMs = newStart, endMs = newEnd, text = newText, doubt = emptyList(), words = rebased,
+ return copy(startMs = newStart, endMs = newEnd, text = newText, doubt = if (reviewed || newText != text) emptyList() else doubt, words = rebased,
   turn = if (sameCount) turn else 0, speaker2 = if (sameCount) speaker2 else -1)
 }
 
@@ -230,4 +231,60 @@ fun Cue.slice(from: Int, to: Int, text: String, start: Long, end: Long): Cue {
  }
  return copy(id = java.util.UUID.randomUUID().toString(), startMs = start, endMs = end, text = text,
   doubt = doubt.filter { it in from until to }.map { it - from }, words = ws, speaker = sp, speaker2 = sp2, turn = t)
+}
+
+// ---------------------------------------------------------------- word highlight (karaoke)
+
+/** Index of the word being spoken at [ms] (the last one that has started), or -1. */
+fun Cue.wordAt(ms: Long, count: Int = wordList().size): Int {
+ if (words.size != count * 2 || count == 0 || ms < startMs || ms >= endMs) return -1
+ var low = 0; var high = count
+ while (low < high) { val m = (low + high) ushr 1; if (startMs + words[2 * m] <= ms) low = m + 1 else high = m }
+ return low - 1
+}
+
+/** Character range of every word of [originalText] inside [shown].text, where [shown]
+ * is the same cue after [Speakers.present] (dashes or names may open its lines).
+ * Null when the words cannot be found in order. */
+fun wordRanges(shown: Cue, originalText: String): List<IntRange>? {
+ val words = Speakers.words(originalText)
+ val text = shown.text
+ val prefixed = text.trim() != originalText.trim()
+ val dialogue = shown.turn > 0 && shown.speaker2 >= 0 && text.count { it == '\n' } == 1
+ val lineStarts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+ fun contentStart(line: Int): Int {
+  val s = lineStarts.getOrElse(line) { return text.length }
+  val end = text.indexOf('\n', s).let { if (it < 0) text.length else it }
+  val l = text.substring(s, end)
+  return when {
+   !prefixed || (line > 0 && !dialogue) -> s
+   l.startsWith("- ") -> s + 2
+   else -> l.indexOf(": ").let { if (it >= 0) s + it + 2 else s }
+  }
+ }
+ var cursor = contentStart(0)
+ val out = ArrayList<IntRange>(words.size)
+ for ((i, w) in words.withIndex()) {
+  if (dialogue && i == shown.turn) cursor = maxOf(cursor, contentStart(1))
+  val at = text.indexOf(w, cursor)
+  if (at < 0) return null
+  out += at until at + w.length
+  cursor = at + w.length
+ }
+ return out
+}
+
+/** Highlight ranges for the spoken word of each shown cue, in the text the cues make
+ * when trimmed and joined with '\n'. [originals]: cue id → text before [Speakers.present]. */
+fun karaokeRanges(shown: List<Cue>, originals: Map<String, String>, ms: Long): List<IntRange> {
+ val out = ArrayList<IntRange>(2)
+ var offset = 0
+ for (c in shown) {
+  val t = c.text.trim()
+  val original = originals[c.id] ?: t
+  val i = c.wordAt(ms, Speakers.words(original).size)
+  if (i >= 0) wordRanges(c.copy(text = t), original)?.getOrNull(i)?.let { out += (it.first + offset)..(it.last + offset) }
+  offset += t.length + 1
+ }
+ return out
 }

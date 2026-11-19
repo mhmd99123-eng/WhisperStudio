@@ -59,9 +59,11 @@ import kotlin.math.min
 data class BurnStyle(
  val size: Int = 1, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f,
  val font: String = "", val color: Int = android.graphics.Color.WHITE, val outline: Int = android.graphics.Color.BLACK,
- val boxAlpha: Float = 0.66f, val secondColor: Int = 0xFFFFD700.toInt(), val secondScale: Float = 0.85f) {
+ val boxAlpha: Float = 0.66f, val secondColor: Int = 0xFFFFD700.toInt(), val secondScale: Float = 0.85f,
+ /** Colour of the word being spoken (0 = off). */
+ val karaoke: Int = 0) {
  companion object {
-  fun of(o: Options) = BurnStyle(o.burnSize, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale)
+  fun of(o: Options) = BurnStyle(o.burnSize, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale, if (o.karaoke) o.karaokeColor else 0)
  }
 }
 
@@ -129,7 +131,9 @@ object Fonts {
 internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<Cue>, private val width: Int, private val height: Int,
                                private val look: BurnStyle, private val offsetUs: Long = 0,
                                /** Colour of each voice (speaker id → ARGB) when voices are coloured; null keeps one colour. */
-                               private val voiceColor: ((Int) -> Int?)? = null) : BitmapOverlay() {
+                               private val voiceColor: ((Int) -> Int?)? = null,
+                               /** Cue id → text before speaker names/dashes were added (for the spoken-word highlight). */
+                               private val originals: Map<String, String> = emptyMap()) : BitmapOverlay() {
  private class Track(list: List<Cue>) {
   val cues = list.sortedBy { it.startMs }
   val starts = LongArray(cues.size) { cues[it].startMs * 1000 }
@@ -182,10 +186,11 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
   val shown = first.at(time)
   val a = shown.joinToString("\n") { it.text.trim() }; val b = other.at(time).joinToString("\n") { it.text.trim() }
   val lineColors = if (voiceColor != null) colors(shown) else emptyList()
-  val text = a + "\u0000" + b + "\u0000" + lineColors.joinToString(",")
+  val spoken = if (look.karaoke != 0) karaokeRanges(shown, originals, time / 1000) else emptyList()
+  val text = a + "\u0000" + b + "\u0000" + lineColors.joinToString(",") + "\u0000" + spoken.joinToString(",") { "${it.first}" }
   if (text != key) {
    key = text
-   current = if (a.isEmpty() && b.isEmpty()) empty else render(a, b, lineColors)
+   current = if (a.isEmpty() && b.isEmpty()) empty else render(a, b, lineColors, spoken)
    settings = place(current.width, current.height)
   }
   return current
@@ -193,7 +198,7 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
 
  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
- private fun render(a: String, b: String, lineColors: List<Int?>): Bitmap {
+ private fun render(a: String, b: String, lineColors: List<Int?>, spoken: List<IntRange>): Bitmap {
   val maxWidth = (width * SubtitleLook.maxWidth).toInt()
   val joined = listOf(a, b).filter { it.isNotEmpty() }.joinToString("\n")
   fun text(colored: Boolean): CharSequence {
@@ -206,6 +211,7 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
      at += line.length + 1
     }
    }
+   if (colored) for (r in spoken) if (r.last < a.length) span.setSpan(android.text.style.ForegroundColorSpan(look.karaoke), r.first, r.last + 1, 0)
    if (b.isNotEmpty()) {
     val from = joined.length - b.length
     span.setSpan(android.text.style.RelativeSizeSpan(look.secondScale), from, joined.length, 0)
@@ -310,13 +316,14 @@ class BurnService : Service() {
   val voices = session.speakers
   val colorOf: (Int) -> Int? = { id -> Speakers.color(voices, id) }
   val voiceColor = colorOf.takeIf { session.options.speakerColors && shown.any { it.speaker >= 0 } }
-  runCatching { begin(source, session.name, shown, session.second.toList(), session.options, voiceColor) }.onFailure { e ->
+  val originals = session.cues.associate { it.id to it.text }
+  runCatching { begin(source, session.name, shown, session.second.toList(), session.options, voiceColor, originals) }.onFailure { e ->
    Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish()
   }
   return START_NOT_STICKY
  }
 
- private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options, voiceColor: ((Int) -> Int?)? = null) {
+ private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options, voiceColor: ((Int) -> Int?)? = null, originals: Map<String, String> = emptyMap()) {
   val style = BurnStyle.of(o)
   // Displayed size (rotation applied) and source bitrate, to keep quality.
   val retriever = MediaMetadataRetriever()
@@ -365,7 +372,7 @@ class BurnService : Service() {
 
   // Clipped frames start at time 0; the overlay adds the clip start back to find the cues.
   val overlays = ArrayList<androidx.media3.effect.TextureOverlay>()
-  overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000, voiceColor)
+  overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000, voiceColor, originals)
   if (o.logo.isNotBlank()) logoOverlay(this, Uri.parse(o.logo), outW, outH, o)?.let { overlays += it }
   effects += OverlayEffect(ImmutableList.copyOf(overlays))
   val item = MediaItem.Builder().setUri(source).apply {

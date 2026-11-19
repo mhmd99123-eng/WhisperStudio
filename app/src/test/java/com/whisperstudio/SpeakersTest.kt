@@ -56,4 +56,15 @@ class SpeakersTest {
   for (p in parts.drop(1)) { val first = words.indexOf(p.text.split(" ").first()); assertEquals(10_000L + first * 1000, p.startMs) }
   assertTrue(parts.all { it.speaker == 2 && it.timed() })
  }
+ @Test fun spokenWordIsFoundInsidePresentedText() {
+  val a = Speakers.assign(listOf(dialogue), listOf(Turn(900, 2150, 0), Turn(2700, 5200, 1)))[0]
+  for (style in listOf(Speakers.STYLE_NONE, Speakers.STYLE_DASHES, Speakers.STYLE_NAMES)) {
+   val shown = Speakers.present(listOf(a), style, listOf(Speaker(0, "كيف", 0)))[0]
+   val ranges = wordRanges(shown, a.text)!!
+   assertEquals(Speakers.words(a.text), ranges.map { shown.text.substring(it.first, it.last + 1) })
+   // The name "كيف" equals the first word: the word, not the name, is highlighted.
+   if (style == Speakers.STYLE_NAMES) assertTrue(ranges[0].first > shown.text.indexOf(": "))
+  }
+  assertEquals(-1, a.wordAt(999)); assertEquals(0, a.wordAt(1000)); assertEquals(2, a.wordAt(2500)); assertEquals(3, a.wordAt(2900)); assertEquals(5, a.wordAt(4999))
+ }
 }

@@ -13,6 +13,38 @@ import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 
+/** Decoded audio (16 kHz mono float) is kept for the last few files, so running the
+ * same file again (another model, resuming, speakers, the waveform) skips decoding. */
+object AudioCache {
+ fun file(context: Context, uri: Uri): File {
+  val resolver = context.contentResolver
+  val size = runCatching { resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
+  val modified = runCatching { resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
+  val key = java.security.MessageDigest.getInstance("SHA-1").digest("v1|$uri|$size|$modified".toByteArray())
+   .joinToString("") { "%02x".format(it.toInt() and 255) }
+  return File(File(context.cacheDir, "audio").apply { mkdirs() }, "$key.pcm")
+ }
+ /** Keeps the audio (and its AI-cleaned copy and waveform) of the three most recent files. */
+ fun trim(keep: File) {
+  val key = keep.name.substringBefore('.')
+  keep.parentFile?.listFiles()?.filter { it.extension == "pcm" || it.extension == "peaks" }?.groupBy { it.name.substringBefore('.') }
+   ?.filterKeys { it != key }?.values?.sortedByDescending { group -> group.maxOf { it.lastModified() } }
+   ?.drop(2)?.flatten()?.forEach { it.delete() }
+ }
+ /** Decodes [uri] into the cache unless it is there already. */
+ fun ensure(context: Context, uri: Uri, cancelled: () -> Boolean, progress: (Int) -> Unit): File {
+  val cached = file(context, uri)
+  if (cached.length() > 0) { cached.setLastModified(System.currentTimeMillis()); return cached }
+  val partial = File(cached.path + ".wave.tmp")
+  try {
+   AudioDecoder.decode(context, uri, partial, cancelled, progress)
+   check(partial.renameTo(cached)) { "Cannot store decoded audio" }
+   trim(cached)
+  } finally { partial.delete() }
+  return cached
+ }
+}
+
 /** Disk-backed absolute media timeline. Never concatenates speech across gaps.
  * Bulk PCM reads, block resampling and positional writes keep decoding fast:
  * no per-sample callbacks or seeks on the hot path. */

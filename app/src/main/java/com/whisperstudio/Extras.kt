@@ -37,7 +37,7 @@ object Exporters {
  private fun assTime(ms: Long): String { val cs = ms.coerceAtLeast(0) / 10; return String.format(Locale.US, "%d:%02d:%02d.%02d", cs / 360000, cs / 6000 % 60, cs / 100 % 60, cs % 100) }
 
  /** Advanced SubStation Alpha: keeps the chosen size, outline/box and position for editors that read ASS. */
- fun ass(cues: List<Cue>, o: Options, speakers: List<Speaker>? = null, width: Int = 1920, height: Int = 1080): String = buildString {
+ fun ass(cues: List<Cue>, o: Options, speakers: List<Speaker>? = null, originals: Map<String, String>? = null, width: Int = 1920, height: Int = 1080): String = buildString {
   val size = (SubtitleLook.textPx(o.burnSize, width, height)).toInt()
   val border = if (o.burnBox) 3 else 1
   val outline = if (o.burnBox) (size * 0.25f).toInt() else (size * SubtitleLook.stroke).toInt().coerceAtLeast(2)
@@ -46,14 +46,38 @@ object Exporters {
   append("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
   append("Style: Default,Arial,$size,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,$border,$outline,0,5,40,40,40,1\n\n")
   append("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-  cues.sortedBy { it.startMs }.forEach { c ->
-   // A colour per voice (line by line) when [speakers] is given.
-   val voices = Speakers.lineSpeakers(c.copy(text = c.text.trim()))
-   val text = c.text.trim().replace("{", "(").replace("}", ")").split('\n').mapIndexed { k, line ->
+  fun tag(argb: Int) = "{\\c&H%02X%02X%02X&}".format(argb and 0xFF, (argb shr 8) and 0xFF, (argb shr 16) and 0xFF)
+  // Text of one event: a colour per voice (line by line) when [speakers] is given, and the
+  // spoken word [spoken] (character range) in the karaoke colour.
+  fun body(c: Cue, spoken: IntRange?): String {
+   val trimmed = c.text.trim().replace("{", "(").replace("}", ")")
+   val voices = Speakers.lineSpeakers(c.copy(text = trimmed))
+   val out = StringBuilder(); var lineStart = 0
+   trimmed.split('\n').forEachIndexed { k, line ->
+    if (k > 0) out.append("\\N")
     val v = voices.getOrNull(k) ?: -1
-    if (speakers != null && v >= 0) { val argb = Speakers.color(speakers, v); "{\\c&H%02X%02X%02X&}".format(argb and 0xFF, (argb shr 8) and 0xFF, (argb shr 16) and 0xFF) + line } else line
-   }.joinToString("\\N")
-   append("Dialogue: 0,${assTime(c.startMs)},${assTime(c.endMs)},Default,,0,0,0,,{\\pos($x,$y)}$text\n")
+    val lineTag = if (speakers != null && v >= 0) tag(Speakers.color(speakers, v)) else null
+    lineTag?.let(out::append)
+    val a = spoken?.let { it.first - lineStart } ?: -1; val b = spoken?.let { it.last - lineStart } ?: -1
+    if (a >= 0 && b < line.length) out.append(line, 0, a).append(tag(o.karaokeColor)).append(line, a, b + 1).append(lineTag ?: tag(-1)).append(line, b + 1, line.length)
+    else out.append(line)
+    lineStart += line.length + 1
+   }
+   return out.toString()
+  }
+  fun event(from: Long, to: Long, text: String) { if (to > from) append("Dialogue: 0,${assTime(from)},${assTime(to)},Default,,0,0,0,,{\\pos($x,$y)}$text\n") }
+  cues.sortedBy { it.startMs }.forEach { c ->
+   val original = originals?.get(c.id) ?: c.text
+   val count = Speakers.words(original).size
+   val ranges = if (o.karaoke && originals != null && c.words.size == count * 2 && count > 0) wordRanges(c.copy(text = c.text.trim()), original) else null
+   if (ranges == null) { event(c.startMs, c.endMs, body(c, null)); return@forEach }
+   // Karaoke: one event per spoken word, that word in its colour.
+   event(c.startMs, c.startMs + c.words[0], body(c, null))
+   for (i in 0 until count) {
+    val from = c.startMs + c.words[2 * i]
+    val to = if (i + 1 < count) c.startMs + c.words[2 * (i + 1)] else c.endMs
+    event(from, to, body(c, ranges[i]))
+   }
   }
  }
 

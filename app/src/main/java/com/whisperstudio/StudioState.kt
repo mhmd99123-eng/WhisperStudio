@@ -42,7 +42,9 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhanc
  /** Speakers: detect after every transcription; expected count (0 automatic); how they appear
   * (Speakers.STYLE_*); a colour per voice when burning; how readily similar voices are told apart (0-2). */
  val speakersAuto: Boolean = false, val speakerCount: Int = 0, val speakerStyle: Int = Speakers.STYLE_DASHES,
- val speakerColors: Boolean = false, val speakerSplit: Int = 1) {
+ val speakerColors: Boolean = false, val speakerSplit: Int = 1,
+ /** Burn: colour the word being spoken (needs word timing). */
+ val karaoke: Boolean = false, val karaokeColor: Int = 0xFFFFD54F.toInt()) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
@@ -262,12 +264,13 @@ object Sessions {
     burnHevc=o.optBoolean("burnHevc"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
     speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
-    speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2))
+    speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
+    karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor))
   }
  private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
-  .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit)
+  .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
  fun init(c: Application) {
@@ -343,6 +346,22 @@ object Sessions {
   return added
  }
  fun delete(id: String) { edit { it.filterNot { c -> c.id==id } } }
+ /** New start/end for one cue (timeline); word timing follows, marks stay. */
+ fun retime(id: String, start: Long, end: Long) { edit { list -> list.map { c -> if(c.id==id && end>start) c.revised(c.text,start,end,reviewed=false) else c }.sortedBy(Cue::startMs) } }
+ /** Splits a cue at [ms]: on the nearest word start when word timing is known, otherwise by letters. */
+ fun splitAt(id: String, ms: Long): Boolean {
+  val o=state.value.options; var done=false
+  edit { list -> list.flatMap { c ->
+   val w=c.wordList()
+   if(c.id!=id || w.size<2 || ms<=c.startMs+100 || ms>=c.endMs-100) return@flatMap listOf(c)
+   val k=if(c.timed()) (1 until w.size).minByOrNull { kotlin.math.abs(c.startMs+c.words[2*it]-ms) }!!
+    else { val total=w.sumOf { it.length+1 }.toDouble(); var acc=0; (1 until w.size).minByOrNull { i -> acc=w.take(i).sumOf { it.length+1 }; kotlin.math.abs(acc/total-(ms-c.startMs).toDouble()/(c.endMs-c.startMs)) }!! }
+   fun lay(part: List<String>) = if(o.lines>=2 && o.maxChars>0) Srt.twoLines(part,o.maxChars) else part.joinToString(" ")
+   done=true
+   listOf(c.slice(0,k,lay(w.subList(0,k)),c.startMs,ms), c.slice(k,w.size,lay(w.subList(k,w.size)),ms,c.endMs))
+  } }
+  return done
+ }
  fun merge(id: String) { edit { list ->
   val cues=list.toMutableList(); val i=cues.indexOfFirst { it.id==id }
   if(i>=0 && i<cues.lastIndex) { val a=cues[i]; val b=cues.removeAt(i+1); cues[i]=mergeCues(a,b) }

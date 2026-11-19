@@ -187,22 +187,8 @@ class TranscriptionService : Service() {
         return START_STICKY
     }
 
-    /** Decoded audio is kept for the last few files, so running the same file again
-     * (another model or setting, or resuming) skips decoding entirely. */
-    private fun cachedAudio(uri: Uri): File {
-        val size = runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
-        val modified = runCatching { contentResolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
-        val key = java.security.MessageDigest.getInstance("SHA-1").digest("v1|$uri|$size|$modified".toByteArray())
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
-        return File(File(cacheDir, "audio").apply { mkdirs() }, "$key.pcm")
-    }
-    /** Keeps the audio (and its AI-cleaned copy) of the three most recent files. */
-    private fun trimAudioCache(keep: File) {
-        val key = keep.name.substringBefore('.')
-        File(cacheDir, "audio").listFiles()?.filter { it.extension == "pcm" }?.groupBy { it.name.substringBefore('.') }
-            ?.filterKeys { it != key }?.values?.sortedByDescending { group -> group.maxOf { it.lastModified() } }
-            ?.drop(2)?.flatten()?.forEach { it.delete() }
-    }
+    private fun cachedAudio(uri: Uri): File = AudioCache.file(this, uri)
+    private fun trimAudioCache(keep: File) = AudioCache.trim(keep)
 
     /** DPDFNet-cleaned copy of the decoded audio, cached beside it. */
     private fun aiCleaned(pcm: File, threads: Int): File {

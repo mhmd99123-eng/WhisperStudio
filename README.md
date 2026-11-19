@@ -74,6 +74,11 @@ account, or audio upload. Internet is used only when downloading a model.
   be renamed, recoloured, merged and set per cue. A neural denoiser (DPDFNet, 16 kHz, spread over
   the fast cores, cached) can clean the audio before recognition, and a 48 kHz model cleans
   exported audio. Long-cue splitting uses real word times.
+- **v2.8 word level**: spoken-word highlight (karaoke) in the preview and burn, and as one
+  event per word in ASS; a waveform timeline under the player (peaks cached per file) with the
+  cues as blocks in their speaker colours and word ticks: scrub, tap to jump, drag cue edges
+  (bounded by the neighbours), set start/end at the playhead, split at the playhead (on the
+  nearest word start). All edits are undoable.
 
 ## Use
 

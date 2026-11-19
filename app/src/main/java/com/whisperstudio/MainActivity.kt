@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -466,7 +467,7 @@ private enum class ExportFormat(val label: String, val extension: String, val mi
    Pdf -> Exporters.pdf(if (cues.any { it.speaker >= 0 }) Speakers.present(cues, Speakers.STYLE_NAMES, state.speakers) else cues, title, out)
    else -> out.bufferedWriter(Charsets.UTF_8).let { w -> w.write(when(this) {
     Srt -> com.whisperstudio.Srt.render(shown); Vtt -> com.whisperstudio.Srt.renderVtt(shown)
-    Ass -> Exporters.ass(shown, o, if (o.speakerColors) state.speakers else null); else -> plainText(cues, state.speakers, o) }); w.flush() }
+    Ass -> Exporters.ass(shown, o, if (o.speakerColors) state.speakers else null, cues.associate { it.id to it.text }); else -> plainText(cues, state.speakers, o) }); w.flush() }
   }
  }
 }
@@ -569,6 +570,8 @@ private object Playback {
  val speed = kotlinx.coroutines.flow.MutableStateFlow(1f)
  /** Repeat the cue under the playhead. */
  val loop = kotlinx.coroutines.flow.MutableStateFlow(false)
+ /** Waveform timeline under the player. */
+ val timeline = kotlinx.coroutines.flow.MutableStateFlow(true)
  var seek: ((Long) -> Unit)? = null
  /** Requested from another tab before the player exists. */
  var pendingSeek: Long? = null
@@ -623,6 +626,8 @@ private class CueTimeline(private val cues: List<Cue>) {
     modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.titleMedium.copy(textDirection=TextDirection.Content),textAlign=TextAlign.Center)
   }
   PlaybackTools(s)
+  val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
+  if (showTimeline) WaveTimeline(s)
   BurnPanel(s)
   CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
  }
@@ -645,6 +650,145 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
    listOf(0.5f,0.75f,1f,1.25f,1.5f).forEach { v -> FilterChip(selected=speed==v,onClick={ Playback.speed.value=v },label={Text("${v}x")}) }
    FilterChip(selected=loop,enabled=s.cues.isNotEmpty(),onClick={ Playback.loop.value=!loop },label={Text("🔁 تكرار المقطع")})
+   val wave by Playback.timeline.collectAsStateWithLifecycle()
+   FilterChip(selected=wave,onClick={ Playback.timeline.value=!wave },label={Text("〰 الخط الزمني")})
+  }
+ }
+}
+
+/** Waveform with the cues on it. The playhead stays in the middle: drag to scrub,
+ * tap to jump, drag a cue edge to move its start or end. Buttons set the start/end of
+ * the cue under the playhead to the playhead, or split it there. All edits can be undone. */
+@Composable private fun WaveTimeline(s: StudioState) {
+ val context = LocalContext.current
+ val wave by Waves.state.collectAsStateWithLifecycle()
+ val burn by Burns.state.collectAsStateWithLifecycle()
+ LaunchedEffect(s.uri, s.running, burn.running) { s.uri?.let { Waves.load(context, it, s.running || burn.running) } }
+ val position by Playback.position.collectAsStateWithLifecycle()
+ var span by rememberSaveable { mutableLongStateOf(10_000L) }
+ // Edge being dragged: cue id, 0 start / 1 end, new time.
+ var drag by remember { mutableStateOf<Triple<String, Int, Long>?>(null) }
+ val cues = s.cues
+ val latestCues by rememberUpdatedState(cues)
+ val latestSpan by rememberUpdatedState(span)
+ val latestPosition by rememberUpdatedState(position)
+ val editable = !s.running
+ val latestEditable by rememberUpdatedState(editable)
+ val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+ val primary = MaterialTheme.colorScheme.primary
+ val ink = MaterialTheme.colorScheme.onSurface
+ val waveInk = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+ val peaks = wave?.takeIf { it.uri == s.uri }?.peaks
+ val label = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Content)
+ /** Cue under the playhead, or the last one before it. */
+ val current = remember(cues, position) { cues.lastOrNull { it.startMs <= position }?.takeIf { position < it.endMs + 1500 } }
+ fun bounds(id: String): Pair<Long, Long> {
+  val list = latestCues; val i = list.indexOfFirst { it.id == id }
+  val before = list.getOrNull(i - 1)?.endMs ?: 0L; val after = list.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
+  return before to after
+ }
+ CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+   Box(Modifier.fillMaxWidth().height(104.dp)
+    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+    .pointerInput(Unit) {
+     androidx.compose.foundation.gestures.detectTapGestures { o ->
+      val t = latestPosition - latestSpan / 2 + (o.x / size.width * latestSpan).toLong()
+      Playback.seek?.invoke(t.coerceAtLeast(0))
+     }
+    }
+    .pointerInput(Unit) {
+     var scrubFrom = 0L; var moved = 0f
+     androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+      onDragStart = { o ->
+       moved = 0f; scrubFrom = latestPosition
+       val msPerPx = latestSpan / size.width.toFloat()
+       val start = latestPosition - latestSpan / 2
+       val reach = 22.dp.toPx() * msPerPx
+       val t = start + (o.x * msPerPx).toLong()
+       // The nearest cue edge within reach starts an edge drag; anything else scrubs.
+       drag = if (!latestEditable) null else latestCues.asSequence().filter { it.endMs > start && it.startMs < start + latestSpan }
+        .flatMap { c -> sequenceOf(Triple(c.id, 0, c.startMs), Triple(c.id, 1, c.endMs)) }
+        .minByOrNull { kotlin.math.abs(it.third - t) }?.takeIf { kotlin.math.abs(it.third - t) <= reach }
+      },
+      onDragEnd = {
+       drag?.let { (id, edge, t) ->
+        latestCues.firstOrNull { it.id == id }?.let { c -> if (edge == 0) Sessions.retime(id, t, c.endMs) else Sessions.retime(id, c.startMs, t) }
+       }
+       drag = null
+      },
+      onDragCancel = { drag = null },
+      onHorizontalDrag = { change, dx ->
+       change.consume()
+       val msPerPx = latestSpan / size.width.toFloat()
+       val d = drag
+       if (d != null) {
+        val c = latestCues.firstOrNull { it.id == d.first }
+        if (c != null) {
+         val (before, after) = bounds(c.id)
+         val t = d.third + (dx * msPerPx).toLong()
+         drag = d.copy(third = if (d.second == 0) t.coerceIn(before, c.endMs - 200) else t.coerceIn(c.startMs + 200, minOf(after, Long.MAX_VALUE)))
+        }
+       } else {
+        moved += dx
+        Playback.seek?.invoke((scrubFrom - moved * msPerPx).toLong().coerceAtLeast(0))
+       }
+      })
+    }) {
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+     val w = size.width; val h = size.height
+     val start = position - span / 2
+     fun x(t: Long) = (t - start).toFloat() / span * w
+     val waveHeight = h * 0.56f
+     val mid = waveHeight / 2f + 4f
+     if (peaks != null) {
+      val msPerPx = span / w
+      var px = 0f
+      while (px < w) {
+       val t0 = start + (px * msPerPx).toLong()
+       val i0 = (t0 / Waves.STEP_MS).toInt(); val i1 = ((t0 + 2 * msPerPx) / Waves.STEP_MS).toInt()
+       var peak = 0f
+       for (i in maxOf(0, i0)..minOf(peaks.size - 1, i1)) if (peaks[i] > peak) peak = peaks[i]
+       val a = kotlin.math.sqrt(peak).coerceAtMost(1f) * (waveHeight / 2f - 2f)
+       if (a > 0.5f) drawLine(waveInk, androidx.compose.ui.geometry.Offset(px, mid - a), androidx.compose.ui.geometry.Offset(px, mid + a), 1.6f)
+       px += 2f
+      }
+     }
+     val top = h * 0.6f; val bottom = h - 4f
+     for (c in cues) {
+      if (c.endMs <= start || c.startMs >= start + span) continue
+      val d = drag?.takeIf { it.first == c.id }
+      val cs = if (d?.second == 0) d.third else c.startMs
+      val ce = if (d?.second == 1) d.third else c.endMs
+      val color = if (c.speaker >= 0) Color(Speakers.color(s.speakers, c.speaker)) else primary
+      val left = x(cs); val right = x(ce)
+      drawRect(color.copy(alpha = if (c === current) 0.45f else 0.25f), androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(right - left, bottom - top))
+      drawRect(color, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(right - left, bottom - top), style = androidx.compose.ui.graphics.drawscope.Stroke(if (d != null) 3f else 1.2f))
+      // Word starts.
+      if (c.timed()) for (k in 0 until c.words.size / 2) { val tx = x(c.startMs + c.words[2 * k]); if (tx in left..right) drawLine(ink.copy(alpha = 0.45f), androidx.compose.ui.geometry.Offset(tx, top), androidx.compose.ui.geometry.Offset(tx, top + 7f), 1.5f) }
+      val room = right - left - 8f
+      if (room > 28f) drawText(measurer, c.text.replace('\n', ' '), androidx.compose.ui.geometry.Offset(left + 4f, top + 8f), label.copy(color = ink),
+       overflow = TextOverflow.Ellipsis, maxLines = 1, size = androidx.compose.ui.geometry.Size(room, bottom - top - 8f))
+      if (c === current && editable) { drawCircle(color, 7f, androidx.compose.ui.geometry.Offset(left, (top + bottom) / 2)); drawCircle(color, 7f, androidx.compose.ui.geometry.Offset(right, (top + bottom) / 2)) }
+     }
+     drawLine(primary, androidx.compose.ui.geometry.Offset(w / 2, 0f), androidx.compose.ui.geometry.Offset(w / 2, h), 2.5f)
+    }
+    if (peaks == null) Text(wave?.takeIf { it.uri == s.uri }?.message ?: "تجهيز موجة الصوت…", Modifier.align(Alignment.TopCenter).padding(6.dp),
+     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   }
+   Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    TextButton(onClick = { span = (span * 2).coerceAtMost(120_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("−") }
+    Text("${span / 1000} ث", style = MaterialTheme.typography.labelSmall)
+    TextButton(onClick = { span = (span / 2).coerceAtLeast(2_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+") }
+    val c = current
+    if (c != null && editable) {
+     val (before, after) = remember(cues, c.id) { bounds(c.id) }
+     OutlinedButton(enabled = position < c.endMs - 200 && position >= before, onClick = { Sessions.retime(c.id, position, c.endMs) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ البداية هنا") }
+     OutlinedButton(enabled = position > c.startMs + 200 && position <= after, onClick = { Sessions.retime(c.id, c.startMs, position) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("النهاية هنا ⇥") }
+     OutlinedButton(enabled = position > c.startMs + 100 && position < c.endMs - 100 && c.wordList().size > 1, onClick = {
+      if (Sessions.splitAt(c.id, position)) Toast.makeText(context, "قُسّم المقطع · ↶ للتراجع", Toast.LENGTH_SHORT).show() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("✂ تقسيم هنا") }
+    }
+   }
   }
  }
 }
@@ -734,6 +878,13 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      Text("لون النص",style=MaterialTheme.typography.bodySmall)
      palette.forEach { c -> ColorDot(c, o.burnColor==c) { set { it.copy(burnColor=c) } } }
     }
+    val timedShare = remember(s.cues) { if(s.cues.isEmpty()) 0 else s.cues.count { it.timed() } * 100 / s.cues.size }
+    Toggle("إبراز الكلمة المنطوقة · كاريوكي","تتلوّن كل كلمة لحظة نطقها، بأسلوب الشورتس."+(if(s.cues.isNotEmpty() && timedShare<50) " يحتاج توقيت الكلمات: أعد التفريغ بهذا الإصدار." else ""),o.karaoke,!burn.running) { v -> set { it.copy(karaoke=v) } }
+    if(o.karaoke) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("لون الكلمة",style=MaterialTheme.typography.bodySmall)
+     (listOf(0xFFFFD54F.toInt(),0xFF4DD0E1.toInt(),0xFF7CFC9A.toInt(),0xFFFF8A80.toInt()) + palette.take(1)).forEach { c -> ColorDot(c, o.karaokeColor==c) { set { it.copy(karaokeColor=c) } } }
+    }
+    if(s.speakers.isNotEmpty()) Toggle("لون لكل متحدث","يُلوَّن كلام كل متحدث بلونه (من «المتحدثون» في تبويب التفريغ).",o.speakerColors,!burn.running) { v -> set { it.copy(speakerColors=v) } }
     if(!o.burnBox) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
      Text("الحدود",style=MaterialTheme.typography.bodySmall)
      listOf(0xFF000000.toInt(),0xFF0D1B3D.toInt(),0xFF3D0D0D.toInt(),0).forEach { c -> ColorDot(c, o.burnOutline==c) { set { it.copy(burnOutline=c) } } }
@@ -885,6 +1036,8 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
  val timeline = remember(presented) { CueTimeline(presented) }
  val active by remember(timeline) { derivedStateOf { timeline.activeAt(position.value) } }
  val text = active.joinToString("\n") { it.text.trim() }
+ val originals = remember(s.cues) { s.cues.associate { it.id to it.text } }
+ val spoken = if (s.options.karaoke) karaokeRanges(active, originals, position.value) else emptyList()
  val lineColors = if (s.options.speakerColors) active.flatMap { c -> val n = c.text.trim().split('\n').size; val v = Speakers.lineSpeakers(c.copy(text = c.text.trim()))
   List(n) { k -> v.getOrNull(k)?.takeIf { it >= 0 }?.let { id -> Speakers.color(s.speakers, id) } } } else emptyList()
  val secondTimeline = remember(s.second) { CueTimeline(s.second) }
@@ -895,7 +1048,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
    if (s.options.safeArea && videoSize.height > videoSize.width) SafeAreaGuide(videoSize, constraints.maxWidth, constraints.maxHeight)
-   SubtitlePreview(if(text.isBlank() && secondText.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, secondText, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning, lineColors)
+   SubtitlePreview(if(text.isBlank() && secondText.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, secondText, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning, lineColors, spoken)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
  }
@@ -919,7 +1072,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 /** The subtitle exactly as it will be burned: same size relative to the video,
  * same outline or box, same place. Drag it to move it. */
-@Composable private fun SubtitlePreview(text: String, second: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean, lineColors: List<Int?> = emptyList()) {
+@Composable private fun SubtitlePreview(text: String, second: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean, lineColors: List<Int?> = emptyList(), spoken: List<IntRange> = emptyList()) {
  if ((text.isBlank() && second.isBlank()) || boxWidth == 0 || boxHeight == 0) return
  val context = LocalContext.current
  val family = remember(o.burnFont) { androidx.compose.ui.text.font.FontFamily(Fonts.typeface(context, o.burnFont)) }
@@ -941,6 +1094,8 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
    val c = lineColors.getOrNull(k)
    if (c != null) withStyle(SpanStyle(color = Color(c))) { append(line) } else append(line)
   } else append(text.takeIf { it.isNotBlank() } ?: "")
+  // The word being spoken, in the karaoke colour.
+  if (colored) for (r in spoken) if (r.last < text.length) addStyle(SpanStyle(color = Color(o.karaokeColor)), r.first, r.last + 1)
   if (second.isNotBlank()) {
    if (text.isNotBlank()) append("\n")
    withStyle(SpanStyle(fontSize = size * o.secondScale, color = if (colored) Color(o.secondColor) else Color.Unspecified)) { append(second) }
@@ -1389,6 +1544,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• «دمج فوري» يضيف الترجمة كمسار في ثوانٍ؛ «الحرق» يرسمها داخل الصورة.")
   Hint("• «حفظ ومشاركة» ← «تمييز المتحدثين» يعرف من تكلم ومتى: مقطع فيه صوتان يُعرض بشرطة حوار لكل صوت، أو بأسماء المتحدثين، أو بلون لكل متحدث في الحرق.")
   Hint("• لموسيقى أو ريح أو زحمة: «ذكاء اصطناعي» في تحسين الصوت ينقّي الكلام قبل التفريغ.")
+  Hint("• في «مشاهدة»: الخط الزمني يعرض موجة الصوت والمقاطع. اسحب طرف أي مقطع لضبط توقيته، أو أوقف الفيديو واضغط «البداية هنا» أو «النهاية هنا» أو «تقسيم هنا».")
+  Hint("• «إبراز الكلمة المنطوقة» في الحرق يلوّن كل كلمة لحظة نطقها.")
   Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
   Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
