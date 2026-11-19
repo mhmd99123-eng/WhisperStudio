@@ -17,7 +17,9 @@ data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long,
  val words: List<Int> = emptyList(),
  /** Voice (speaker id, -1 unknown). [turn] > 0: a second voice [speaker2] begins at that word.
   * [overlap]: two people talk at once or alternate quickly inside the cue. */
- val speaker: Int = -1, val speaker2: Int = -1, val turn: Int = 0, val overlap: Boolean = false)
+ val speaker: Int = -1, val speaker2: Int = -1, val turn: Int = 0, val overlap: Boolean = false,
+ /** Corrected by the context assistant; [before] keeps the text it had before. */
+ val ai: Boolean = false, val before: String = "")
 /** quality: 0 fast, 1 balanced (default), 2 accurate (beam 5).
  * threads = 0 means automatic (fast cores currently available). maxChars = 0 keeps Whisper's sentence-length cues.
  * prompt: names and terms that bias recognition. translate: output English. */
@@ -244,10 +246,11 @@ object Sessions {
  private fun cueJson(c: Cue)=JSONObject().put("id",c.id).put("start",c.startMs).put("end",c.endMs).put("text",c.text).apply {
   if(c.doubt.isNotEmpty()) put("doubt",JSONArray(c.doubt)); if(c.lang.isNotEmpty()) put("lang",c.lang); if(c.refined) put("refined",true)
   if(c.words.isNotEmpty()) put("w",JSONArray(c.words)); if(c.speaker>=0) put("spk",c.speaker)
-  if(c.turn>0 && c.speaker2>=0) { put("spk2",c.speaker2); put("turn",c.turn) }; if(c.overlap) put("ovl",true) }
+  if(c.turn>0 && c.speaker2>=0) { put("spk2",c.speaker2); put("turn",c.turn) }; if(c.overlap) put("ovl",true)
+  if(c.ai) put("ai",true); if(c.before.isNotEmpty()) put("before",c.before) }
  private fun cueOf(v: JSONObject)=Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text"),
   v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang",""),v.optBoolean("refined"),
-  v.optJSONArray("w")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optInt("spk",-1),v.optInt("spk2",-1),v.optInt("turn",0),v.optBoolean("ovl"))
+  v.optJSONArray("w")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optInt("spk",-1),v.optInt("spk2",-1),v.optInt("turn",0),v.optBoolean("ovl"),v.optBoolean("ai"),v.optString("before",""))
  private fun speakersOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Speaker(v.getInt("id"),v.optString("name",Speakers.defaultName(v.getInt("id"))),v.optInt("color",Speakers.palette[0])) } } } ?: emptyList()
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
  private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
@@ -346,6 +349,15 @@ object Sessions {
   return added
  }
  fun delete(id: String) { edit { it.filterNot { c -> c.id==id } } }
+ /** Assistant corrections (by cue id), one undo step. A cue the user edited meanwhile
+  * (no longer equal to the one the assistant read, in [seen]) is left alone. */
+ fun applyCorrections(changed: List<Cue>, seen: Map<String, Cue>) {
+  if(changed.isEmpty()) return
+  val byId=changed.associateBy { it.id }
+  edit { list -> list.map { c -> byId[c.id]?.takeIf { seen[c.id]==c } ?: c } }
+ }
+ /** Back to the text before the assistant changed it. */
+ fun restore(id: String) { edit { list -> list.map { c -> if(c.id==id && c.before.isNotEmpty()) c.revised(c.before,c.startMs,c.endMs,reviewed=false).copy(ai=false,before="") else c } } }
  /** New start/end for one cue (timeline); word timing follows, marks stay. */
  fun retime(id: String, start: Long, end: Long) { edit { list -> list.map { c -> if(c.id==id && end>start) c.revised(c.text,start,end,reviewed=false) else c }.sortedBy(Cue::startMs) } }
  /** Splits a cue at [ms]: on the nearest word start when word timing is known, otherwise by letters. */

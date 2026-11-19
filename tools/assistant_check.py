@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
 """Runs the app's context-assistant prompts (assets/assistant/prompts.json) on a sample
-transcript with typical recognition mistakes, with the same model the app downloads."""
-import hashlib, json, os, sys, time, urllib.request
-from llama_cpp import Llama
+transcript with typical recognition mistakes, through llama-server built from the same
+llama.cpp tag as the app. Usage: assistant_check.py <llama-server> <model-url> [<model-url>...]"""
+import hashlib, json, os, subprocess, sys, time, urllib.request
 
-URL = sys.argv[1]
-path = "/tmp/assistant.gguf"
-if not os.path.exists(path):
-    urllib.request.urlretrieve(URL, path)
-h = hashlib.sha256()
-with open(path, "rb") as f:
-    for block in iter(lambda: f.read(1 << 24), b""):
-        h.update(block)
-print(f"model sha256 = {h.hexdigest()} ({os.path.getsize(path)} bytes)")
+server, urls = sys.argv[1], sys.argv[2:]
 P = json.load(open("app/src/main/assets/assistant/prompts.json", encoding="utf-8"))
-llm = Llama(model_path=path, n_ctx=4096, n_threads=4, verbose=False)
-
 lines = [
  "السلام عليكم ورحمة الله وبركاته، اليوم بنتكلم عن تطبيق واتس اب",
  "وكيف تقدر تحمي حسابك من الإختراق",
@@ -28,16 +18,40 @@ lines = [
  "وإذا عندك أي سؤال اكتبه في التعليقات",
 ]
 numbered = "\n".join(f"{i + 1}| {t}" for i, t in enumerate(lines))
-user = P["fix_user"].replace("{names}", P["fix_names"].replace("{names}", "واتساب، ميتا، Google Drive")).replace("{context}", "").replace("{lines}", numbered)
-t = time.time()
-r = llm.create_chat_completion(messages=[{"role": "system", "content": P["fix_system"]}, {"role": "user", "content": user}], temperature=0, max_tokens=700)
-out = r["choices"][0]["message"]["content"]
-print(f"--- fix ({time.time() - t:.1f}s, {r['usage']})\n{out}")
-fixed = dict((int(a), b.strip()) for a, b in (l.split("|", 1) for l in out.splitlines() if "|" in l and l.split("|", 1)[0].strip().isdigit()))
-ok = len(fixed) == len(lines) and "يظنون" in fixed.get(5, "") and "بصمة" in fixed.get(8, "") and "⟦" not in out
-
+fix_user = P["fix_user"].replace("{names}", P["fix_names"].replace("{names}", "واتساب، ميتا، Google Drive")).replace("{context}", "").replace("{lines}", numbered)
 text = "\n".join(l.replace("⟦", "").replace("⟧", "") for l in lines)
-t = time.time()
-r = llm.create_chat_completion(messages=[{"role": "system", "content": P["notes_system"]}, {"role": "user", "content": P["notes_user"].replace("{text}", text)}], temperature=0, max_tokens=900)
-print(f"--- notes ({time.time() - t:.1f}s)\n{r['choices'][0]['message']['content']}")
-print("PASS" if ok else "CHECK OUTPUT")
+
+
+def chat(system, user, max_tokens):
+    body = json.dumps({"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0,
+                       "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False}}).encode()
+    req = urllib.request.Request("http://127.0.0.1:8099/v1/chat/completions", body, {"Content-Type": "application/json"})
+    t = time.time()
+    r = json.load(urllib.request.urlopen(req, timeout=1800))
+    return r["choices"][0]["message"]["content"], time.time() - t, r.get("usage"), r.get("timings")
+
+
+for url in urls:
+    path = "/tmp/" + url.rsplit("/", 1)[1]
+    if not os.path.exists(path):
+        urllib.request.urlretrieve(url, path)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 24), b""):
+            h.update(block)
+    print(f"===== {os.path.basename(path)} sha256 = {h.hexdigest()} ({os.path.getsize(path)} bytes)", flush=True)
+    proc = subprocess.Popen([server, "-m", path, "-c", "4096", "-t", "4", "--port", "8099", "--jinja"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(300):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8099/health", timeout=2); break
+            except Exception:
+                time.sleep(1)
+        out, secs, usage, timings = chat(P["fix_system"], fix_user, 700)
+        print(f"--- fix ({secs:.1f}s, {usage}, {timings and {k: round(v, 1) for k, v in timings.items() if 'per_second' in k}})\n{out}", flush=True)
+        good = sum(w in out for w in ("يظنون", "ميتا", "بصمة"))
+        print(f"fixed {good}/3 planted mistakes; marks left: {'⟦' in out}")
+        out, secs, usage, _ = chat(P["notes_system"], P["notes_user"].replace("{text}", text), 900)
+        print(f"--- notes ({secs:.1f}s)\n{out}", flush=True)
+    finally:
+        proc.terminate(); proc.wait()

@@ -348,9 +348,25 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    }
   } }
   // Results
+  val assistantNow by Assistant.state.collectAsStateWithLifecycle()
+  if(assistantNow.running || assistantNow.message.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+   Row(verticalAlignment=Alignment.CenterVertically) {
+    Text("المساعد الذكي",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+    if(assistantNow.running) TextButton(onClick={ Assistant.cancel(context) }) { Text("إيقاف") }
+    else TextButton(onClick={ Assistant.update { it.copy(message="") } }) { Text("إخفاء") }
+   }
+   Text(assistantNow.message,style=MaterialTheme.typography.bodySmall)
+   if(assistantNow.running) LinearProgressIndicator(progress={assistantNow.progress/100f},modifier=Modifier.fillMaxWidth())
+  } }
   var searching by rememberSaveable { mutableStateOf(false) }
   var reviewing by rememberSaveable { mutableStateOf(false) }
   var overlaps by rememberSaveable { mutableStateOf(false) }
+  var corrected by rememberSaveable { mutableStateOf(false) }
+  var assistantDialog by remember { mutableStateOf(false) }
+  var notesDialog by remember { mutableStateOf(false) }
+  val assistant by Assistant.state.collectAsStateWithLifecycle()
+  if(assistantDialog) AssistantDialog(s,onDismiss={assistantDialog=false},onModels={ assistantDialog=false; onModels() },onNotes={ assistantDialog=false; notesDialog=true })
+  if(notesDialog) assistant.notes?.let { NotesDialog(it,assistant.notesUri,onDismiss={notesDialog=false}) }
   var speakersDialog by remember { mutableStateOf(false) }
   if(speakersDialog) SpeakersDialog(s,onDismiss={speakersDialog=false},onDetect={ speakersDialog=false; start(context,permission,speakers=true) })
   var query by rememberSaveable { mutableStateOf("") }
@@ -373,7 +389,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    val doubtful = s.cues.count { it.doubt.isNotEmpty() }
    if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) overlaps=false},label={Text("مراجعة · $doubtful")})
    val overlapping = s.cues.count { it.overlap }
-   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) reviewing=false},label={Text("تداخل · $overlapping")})
+   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) { reviewing=false; corrected=false } },label={Text("تداخل · $overlapping")})
+   val fixedCount = s.cues.count { it.ai }
+   if(fixedCount>0 || corrected) FilterChip(selected=corrected,onClick={corrected=!corrected; if(corrected) { reviewing=false; overlaps=false } },label={Text("مصحّح · $fixedCount")})
    if(!s.running && (s.canUndo || s.canRedo)) {
     TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶") }
     TextButton(enabled=s.canRedo,onClick={Sessions.redo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↷") }
@@ -386,6 +404,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      HorizontalDivider()
      DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
      DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
+     DropdownMenuItem(text={Text("المساعد الذكي · فهم السياق…")},onClick={ exportMenu=false; assistantDialog=true })
      DropdownMenuItem(text={Text(if(s.speakers.isEmpty()) "تمييز المتحدثين" else "المتحدثون…")},onClick={ exportMenu=false
       if(s.speakers.isEmpty()) start(context,permission,speakers=true) else speakersDialog=true })
      DropdownMenuItem(text={Text(if(s.options.enhance==4) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
@@ -414,7 +433,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
+  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,aiOnly=corrected,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  if(showProjects) ProjectsDialog(s,onDismiss={showProjects=false},onNew={ showProjects=false; picker.launch(arrayOf("video/*","audio/*")) })
@@ -422,6 +441,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
 }
 
 private fun startProblem(s: StudioState): String? = when {
+ Assistant.state.value.running -> "انتظر انتهاء المساعد الذكي"
  s.uri==null -> "اختر ملف فيديو أو صوت"
  s.selectedModel.isBlank() -> "حمّل نموذجاً من تبويب النماذج"
  s.selectedModel !in Models.files.value -> "النموذج المختار غير مثبت"
@@ -1134,11 +1154,11 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 // ───────────────────────── Cue list & editor ─────────────────────────
 
-@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, overlapOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, overlapOnly: Boolean = false, aiOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
- val shown = remember(s.cues, query, reviewOnly, overlapOnly) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) } }
+ val shown = remember(s.cues, query, reviewOnly, overlapOnly, aiOnly) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) && (!aiOnly || it.value.ai) } }
  val severalLanguages = remember(s.cues) { s.cues.mapTo(HashSet()) { it.lang }.count { it.isNotEmpty() } > 1 }
  val doubtColor = Color(0xFFFFC069)
  // While transcribing, keep the newest cue in view unless the user scrolled up.
@@ -1169,6 +1189,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
        if(c.speaker>=0) { Spacer(Modifier.width(8.dp)); VoiceTag(s.speakers,c.speaker) }
        if(Speakers.isDialogue(c)) { Text(" ← ",style=MaterialTheme.typography.labelSmall); VoiceTag(s.speakers,c.speaker2) }
        if(c.overlap) Text("  ⇄ تداخل",style=MaterialTheme.typography.labelSmall,color=doubtColor)
+       if(c.ai) Text("  ✦ مصحّح",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.tertiary)
       }
       // Each line follows its own script: English left-to-right, Arabic right-to-left.
       // Words the model was unsure about are underlined in amber for review.
@@ -1200,6 +1221,13 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val fresh = (known + (-1)).max() + 1
  AlertDialog(onDismissRequest=onDismiss,title={Text("تعديل المقطع")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
   OutlinedTextField(value=text,onValueChange={text=it},label={Text("النص")},textStyle=LocalTextStyle.current.copy(textDirection=TextDirection.Content))
+  if(c.before.isNotEmpty()) Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(8.dp)) {
+   Column(Modifier.padding(8.dp)) {
+    Text("قبل تصحيح المساعد:",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(c.before,style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
+    TextButton(onClick={ Sessions.restore(c.id); onDismiss() }) { Text("استرجاع النص الأصلي") }
+   }
+  }
   TimeField("البداية",start,{start=it}); TimeField("النهاية",end,{end=it})
   if(known.isNotEmpty() || c.speaker>=0) {
    Text(if(voice2>=0) "الصوت الأول" else "المتحدث",style=MaterialTheme.typography.bodyMedium)
@@ -1219,6 +1247,60 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   val dialogue=voice2>=0 && voice2!=voice && r.turn>0
   onSave(r.copy(speaker=voice,speaker2=if(dialogue) voice2 else -1,turn=if(dialogue) r.turn else 0)) }){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
+// ───────────────────────── Context assistant ─────────────────────────
+
+@Composable private fun AssistantDialog(s: StudioState, onDismiss: ()->Unit, onModels: ()->Unit, onNotes: ()->Unit) {
+ val context = LocalContext.current
+ val assistants by Models.assistants.collectAsStateWithLifecycle()
+ val transfers by Models.transfers.collectAsStateWithLifecycle()
+ val state by Assistant.state.collectAsStateWithLifecycle()
+ val installed = assistants.isNotEmpty()
+ val spec = Models.spec(Assistant.MODEL)
+ val doubtful = s.cues.count { it.doubt.isNotEmpty() }
+ var onlyDoubtful by rememberSaveable { mutableStateOf(true) }
+ val busy = s.running || state.running
+ AlertDialog(onDismissRequest=onDismiss,title={Text("المساعد الذكي")},text={
+  Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+   Hint("نموذج لغوي على جهازك يقرأ الترجمة كاملة، فيفهم الموضوع والأسماء ويصحح الكلمات التي سمعها نموذج التفريغ خطأ. لا يترجم ولا يعيد الصياغة، ولا يرسل شيئاً خارج الجوال.")
+   if(!installed) {
+    val t = transfers[Assistant.MODEL]
+    Text("يحتاج تنزيل النموذج مرة واحدة (${spec?.size ?: "~2.5 GB"}).",style=MaterialTheme.typography.bodyMedium)
+    if(t?.busy==true) { LinearProgressIndicator(progress={t.progress},modifier=Modifier.fillMaxWidth()); Text(t.message,style=MaterialTheme.typography.bodySmall) }
+    else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+     Button(enabled=spec!=null,onClick={ spec?.let(Models::download) }) { Text("تنزيل الآن") }
+     TextButton(onClick=onModels) { Text("تبويب النماذج") }
+    }
+   } else {
+    Text("تصحيح الكلمات بالسياق",style=MaterialTheme.typography.titleSmall)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     FilterChip(selected=onlyDoubtful,onClick={onlyDoubtful=true},label={Text("المشكوك فيها · $doubtful")})
+     FilterChip(selected=!onlyDoubtful,onClick={onlyDoubtful=false},label={Text("كل الترجمة · ${s.cues.size}")})
+    }
+    Hint(if(onlyDoubtful) "الأسرع: يراجع المقاطع التي فيها كلمات مسطّرة فقط، مع ما قبلها وبعدها للسياق." else "يراجع كل المقاطع. أبطأ (دقائق لكل 10 دقائق فيديو) لكنه يلتقط أخطاء لم يشك فيها النموذج.")
+    Button(enabled=!busy && s.cues.isNotEmpty() && (!onlyDoubtful || doubtful>0),onClick={ Assistant.start(context,AssistantService.MODE_FIX,onlyDoubtful); onDismiss() },modifier=Modifier.fillMaxWidth()) { Text("ابدأ التصحيح") }
+    Hint("كل تصحيح يظهر بعلامة «✦ مصحّح»، و«تعديل» يعرض النص قبله مع زر الاسترجاع. ↶ يتراجع عنها كلها.")
+    HorizontalDivider()
+    Text("ملاحظات للمترجم",style=MaterialTheme.typography.titleSmall)
+    Hint("ملف نصي: موضوع الفيديو، المتحدثون، الأسماء والمصطلحات بكتابتها الصحيحة، والعبارات العامية مع معناها بالفصحى والإنجليزية. يساعد برنامج الترجمة عندك على ترجمة أدق.")
+    Button(enabled=!busy && s.cues.isNotEmpty(),onClick={ Assistant.start(context,AssistantService.MODE_NOTES); onDismiss() },modifier=Modifier.fillMaxWidth()) { Text("اكتب الملاحظات") }
+    if(state.notes!=null) TextButton(onClick=onNotes) { Text("عرض آخر ملاحظات") }
+    if(s.running) Text("انتظر انتهاء التفريغ.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+   }
+  }
+ },confirmButton={TextButton(onClick=onDismiss){Text("إغلاق")}})
+}
+
+@Composable private fun NotesDialog(notes: String, uri: Uri?, onDismiss: ()->Unit) {
+ val context = LocalContext.current
+ AlertDialog(onDismissRequest=onDismiss,title={Text("ملاحظات للمترجم")},text={
+  Text(notes,modifier=Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
+ },confirmButton={Row {
+  TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Notes",notes)); Toast.makeText(context,"نُسخت",Toast.LENGTH_SHORT).show() }) { Text("نسخ") }
+  if(uri!=null) TextButton(onClick={ context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"مشاركة الملاحظات")) }) { Text("مشاركة") }
+  TextButton(onClick=onDismiss) { Text("إغلاق") }
+ }})
+}
+
 // ───────────────────────── Speakers ─────────────────────────
 
 @Composable private fun VoiceDot(color: Int, size: androidx.compose.ui.unit.Dp = 10.dp) =
@@ -1301,15 +1383,17 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
 
 @Composable private fun ModelsScreen(modifier: Modifier, s: StudioState) {
  val files by Models.files.collectAsStateWithLifecycle(); val transfers by Models.transfers.collectAsStateWithLifecycle()
+ val assistants by Models.assistants.collectAsStateWithLifecycle()
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
- val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}
+ val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
+  assistants.filter { f->Models.catalog.none {it.file==f} }.map { ModelSpec(it,it.removeSuffix(".gguf"),"محلي",ModelGroup.Assistant) }
  LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
   item { BatteryBanner() }
   item {
    Text("للعربي على S23 Ultra: ابدأ بـ Small للسرعة، أو Large v3 Turbo للدقة. للروسي: Turbo أو النموذج المخصص للروسية.",style=MaterialTheme.typography.bodyMedium)
    Spacer(Modifier.height(6.dp))
-   OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد نموذج .bin من الجهاز")}
+   OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد نموذج .bin أو .gguf من الجهاز")}
   }
   ModelGroup.entries.forEach { group ->
    val inGroup = specs.filter { it.group == group }
@@ -1321,7 +1405,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     }
    }
    items(inGroup,key={it.file}) { m ->
-    val t=transfers[m.file];val installed=m.file in files;val selected=s.selectedModel==m.file
+    val t=transfers[m.file];val installed=m.file in files || m.file in assistants;val selected=s.selectedModel==m.file
     Card(Modifier.fillMaxWidth(),colors=if(selected) CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer) else CardDefaults.cardColors()) {
      Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
       Row(verticalAlignment=Alignment.CenterVertically) {
@@ -1335,7 +1419,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        Text(t.message,style=MaterialTheme.typography.bodySmall)
        TextButton(onClick={Models.cancel(m.file)}){Text("إلغاء")}
       } else if(installed) Row {
-       if(selected) Text("المستخدم الآن",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
+       if(Models.isAssistant(m.file)) Text("مثبّت · من «حفظ ومشاركة» ← «المساعد الذكي»",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
+       else if(selected) Text("المستخدم الآن",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
        else TextButton(enabled=!s.running,onClick={Models.select(m.file)}){Text("استخدام")}
        TextButton(enabled=!s.running,onClick={delete=m.file}){Text("حذف")}
       } else {

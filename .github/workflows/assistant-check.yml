@@ -11,10 +11,17 @@ permissions:
 jobs:
  check:
   runs-on: ubuntu-latest
-  timeout-minutes: 45
+  timeout-minutes: 60
   steps:
    - uses: actions/checkout@v4
-   - name: llama.cpp for Python
-     run: pip install --quiet llama-cpp-python --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-   - name: Prompts on a sample transcript with the app's model
-     run: python3 tools/assistant_check.py "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+   - name: llama-server from the app's llama.cpp tag
+     run: |
+      git clone -q --depth 1 --branch b12538 https://github.com/ggml-org/llama.cpp.git /tmp/llama
+      cmake -S /tmp/llama -B /tmp/llama/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > /dev/null
+      cmake --build /tmp/llama/build --target llama-server -j 4 > /dev/null
+      ls -la /tmp/llama/build/bin/llama-server
+   - name: Prompts on a sample transcript
+     run: >
+      python3 tools/assistant_check.py /tmp/llama/build/bin/llama-server
+      "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+      "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf"

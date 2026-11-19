@@ -15,6 +15,7 @@ enum class ModelGroup(val title: String, val note: String) {
  Multilingual("متعددة اللغات", "عربي، روسي، إنجليزي و99 لغة. اختر اللغة من الإعدادات أو اتركها تلقائية."),
  Tuned("مُحسّنة للغة معيّنة", "نماذج مجتمعية مدرّبة على لغة واحدة. مصدرها مرآة مجتمعية، لذا لا توجد بصمة SHA-256 مثبّتة مسبقاً."),
  English("إنجليزي فقط", "أسرع قليلاً وأدق للإنجليزي، لكنها لا تفهم العربية أو الروسية."),
+ Assistant("المساعد الذكي · فهم السياق", "نموذج لغوي يعمل على جهازك: يقرأ الترجمة كاملة فيصحح الكلمات التي سُمعت خطأ من سياق الكلام، ويكتب ملاحظات للمترجم. لا يُستخدم للتفريغ نفسه."),
  Imported("نماذج مستوردة", "ملفات GGML ‏.bin استوردتها من جهازك.")
 }
 /** [sha256] null = community file without a pinned hash; GGML header is still validated. */
@@ -24,6 +25,7 @@ data class ModelSpec(val file: String, val label: String, val size: String, val 
 data class ModelTransfer(val progress: Float = 0f,val message: String = "",val busy: Boolean = false)
 object Models {
  private const val MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
+ private const val ASSISTANT_SHA = "8cdb57cbb880d313736a9bc4e3d3d2485f145b5e19cf33783746e753e82641fc"
  private const val OFFICIAL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/"
  private const val COMMUNITY = "https://huggingface.co/linkstar612/polyvox-whisper-ggml/resolve/main/"
  private fun official(file: String, label: String, size: String, group: ModelGroup, sha: String, note: String = "", recommended: Boolean = false) =
@@ -49,7 +51,12 @@ object Models {
   official("ggml-base.en-q5_1.bin","Base.en","~57 MB",ModelGroup.English,"4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"),
   official("ggml-small.en-q5_1.bin","Small.en","~190 MB",ModelGroup.English,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
   official("ggml-medium.en-q5_0.bin","Medium.en","~539 MB",ModelGroup.English,"76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0"),
+  ModelSpec(Assistant.MODEL,"Qwen3 4B Instruct · المساعد الذكي","~2.5 GB",ModelGroup.Assistant,
+   "يفهم العربية واللهجات و100+ لغة. يحتاج نحو 3.5 GB من الذاكرة أثناء العمل. (Apache-2.0)",
+   "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", ASSISTANT_SHA, recommended = true),
  )
+ /** Language models (GGUF) for the assistant, never offered as transcription models. */
+ fun isAssistant(file: String) = file.endsWith(".gguf")
  fun spec(file: String) = catalog.firstOrNull { it.file == file }
  fun isEnglishOnly(file: String) = Regex("""\.en[-.]""").containsMatchIn(file)
  /** Display name for lists and notifications. */
@@ -68,6 +75,9 @@ object Models {
  val transfers=mutable.asStateFlow()
  private val local=MutableStateFlow<List<String>>(emptyList())
  val files=local.asStateFlow()
+ private val languageModels=MutableStateFlow<List<String>>(emptyList())
+ /** Installed assistant models (.gguf). */
+ val assistants=languageModels.asStateFlow()
  val directory get()=File(context.filesDir,"models").apply { mkdirs() }
  private fun partFile(name: String) = File(directory, "$name.part")
  private fun stateFile(name: String) = File(directory, "$name.segments")
@@ -102,7 +112,10 @@ object Models {
    } catch (e: Exception) { part.delete(); state(BUNDLED, ModelTransfer(message = "تعذّر تجهيز النموذج المدمج: ${e.message}")) }
   }
  }
- fun refresh() { local.value=directory.listFiles()?.filter { it.extension=="bin" }?.map { it.name }?.sorted()?:emptyList() }
+ fun refresh() {
+  local.value=directory.listFiles()?.filter { it.extension=="bin" }?.map { it.name }?.sorted()?:emptyList()
+  languageModels.value=directory.listFiles()?.filter { it.extension=="gguf" }?.map { it.name }?.sorted()?:emptyList()
+ }
  /** Bytes already on disk from an interrupted download. */
  fun partialBytes(name: String): Long = partFile(name).length()
  private fun state(name: String,t: ModelTransfer) = mutable.update { it+(name to t) }
@@ -119,9 +132,12 @@ object Models {
   mutable.update { it - name }
   if(Sessions.state.value.selectedModel==name) Sessions.update { it.copy(selectedModel="") }
  }
- private fun validate(file: File) {
+ private fun validate(file: File, gguf: Boolean = false) {
   require(file.length()>1024) { "الملف فارغ أو ناقص" }
-  RandomAccessFile(file,"r").use { require(Integer.reverseBytes(it.readInt())==0x67676d6c) { "ليس نموذج whisper.cpp بصيغة GGML ‏(.bin)" } }
+  RandomAccessFile(file,"r").use {
+   if(gguf) require(it.readInt()==0x47475546) { "ليس نموذجاً لغوياً بصيغة GGUF" }
+   else require(Integer.reverseBytes(it.readInt())==0x67676d6c) { "ليس نموذج whisper.cpp بصيغة GGML ‏(.bin)" }
+  }
  }
  private fun launch(name: String, part: File, keepPart: Boolean, operation: suspend CoroutineScope.(File)->Unit) {
   if(jobs[name]?.isActive==true || File(directory,name).exists()) return
@@ -131,10 +147,10 @@ object Models {
   val job=scope.launch(start=CoroutineStart.LAZY) {
    var cancelled=false
    try {
-    operation(part); ensureActive(); validate(part)
+    operation(part); ensureActive(); validate(part, isAssistant(name))
     require(part.renameTo(File(directory,name))) { "تعذّر حفظ النموذج" }
     state(name,ModelTransfer(1f,"جاهز",false)); refresh()
-    if(Sessions.state.value.selectedModel.isBlank()) select(name)
+    if(Sessions.state.value.selectedModel.isBlank() && !isAssistant(name)) select(name)
    } catch(e: CancellationException) { cancelled=true; state(name,ModelTransfer(message="أُلغي")) }
    catch(e: Exception) {
     cancelled=!isActive
@@ -369,7 +385,7 @@ object Models {
  fun importLocal(uri: Uri) {
   var display="imported-${System.currentTimeMillis()}.bin"
   context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) display=it.getString(0) }
-  val name=File(display).name.replace(Regex("[^A-Za-z0-9._-]"),"_").let { if(it.endsWith(".bin",true)) it else "$it.bin" }
+  val name=File(display).name.replace(Regex("[^A-Za-z0-9._-]"),"_").let { if(it.endsWith(".bin",true) || it.endsWith(".gguf",true)) it else "$it.bin" }
   launch(name, File(directory, "$name.import"), keepPart = false) { part ->
    context.contentResolver.openInputStream(uri)?.use { input -> part.outputStream().buffered().use { out ->
     val b=ByteArray(256*1024); var total=0L; var last=0L
