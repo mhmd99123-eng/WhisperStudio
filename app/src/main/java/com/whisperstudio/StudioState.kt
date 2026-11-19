@@ -482,10 +482,34 @@ object Sessions {
   update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), speakers=speakersOf(j.optJSONArray("speakers")), turns=turnsOf(j.optJSONArray("turns")), suggestions=suggestionsOf(j.optJSONArray("suggestions")), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
   refreshProjects()
  }
- fun deleteProject(id: String) {
-  if(id==state.value.project) return
-  File(folder,"$id.json").delete(); refreshProjects()
+ /** Something is working on the open project (transcription, burn or assistant). */
+ fun busy() = state.value.running || Burns.state.value.running || Assistant.state.value.running
+ /** Nothing open, like a fresh start (the player closes too); the project stays in the library. */
+ fun closeProject(): Boolean {
+  if(busy()) return false
+  save(); clearToEmpty(); return true
  }
+ private fun clearToEmpty() {
+  clearHistory()
+  update { it.copy(project=UUID.randomUUID().toString(), uri=null, name="لم يُختر ملف بعد", cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز · اختر ملفاً", canUndo=false, canRedo=false) }
+  Assistant.update { a -> if(a.running) a else a.copy(message="", progress=0) }
+  save(); refreshProjects()
+ }
+ /** Deletes projects, the open one included (then nothing is open). The decoded audio kept for
+  * their files goes too when no other project uses it; the video itself is never touched. */
+ fun deleteProjects(ids: Set<String>): Boolean {
+  if(ids.isEmpty()) return true
+  val current=state.value.project in ids
+  if(current && busy()) return false
+  val uris=ids.mapNotNull { id -> runCatching { JSONObject(File(folder,"$id.json").readText()).optString("uri") }.getOrNull()?.ifBlank { null } } +
+   (if(current) listOfNotNull(state.value.uri) else emptyList())
+  ids.forEach { File(folder,"$it.json").delete() }
+  if(current) clearToEmpty() else refreshProjects()
+  val stillUsed=projects.value.map { it.uri }.toSet()+listOfNotNull(state.value.uri)
+  uris.distinct().filter { it !in stillUsed }.forEach { u -> runCatching { AudioCache.forget(context, android.net.Uri.parse(u)) } }
+  return true
+ }
+ fun deleteProject(id: String) = deleteProjects(setOf(id))
 
  // ---------- queue ----------
  fun enqueue(items: List<QueueItem>) = update { s -> s.copy(queue = s.queue + items.filter { i -> s.queue.none { it.uri == i.uri } }) }
@@ -504,7 +528,8 @@ object Sessions {
   val j=JSONObject().put("model",s.selectedModel).put("running",s.running).put("project",s.project).put("options",optionsJson(s.options))
    .put("queueActive",s.queueActive).put("queue",JSONArray().apply { s.queue.forEach { put(JSONObject().put("uri",it.uri).put("name",it.name)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
-  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns,s.suggestions) }
+  // An empty project (nothing opened yet) is not written, so closing leaves no empty files.
+  runCatching { if(s.project.isNotBlank() && (s.uri!=null || s.cues.isNotEmpty())) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns,s.suggestions) }
   scope.launch { refreshProjects() }
  }
 }

@@ -283,6 +283,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("المشاريع") }
     if(s.queue.isEmpty() && !s.queueActive) TextButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) }) { Text("قائمة") }
     FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "ملف جديد") }
+    // Close: nothing open (the player too); the project stays in «المشاريع».
+    if(s.uri!=null) IconButton(enabled=!s.running,onClick={ if(!Sessions.closeProject()) Toast.makeText(context,"انتظر انتهاء العمل الجاري",Toast.LENGTH_SHORT).show() }) {
+     Icon(Icons.Filled.Close,contentDescription="إغلاق المشروع") }
    }
   }
   // Current setup, one tap to change it
@@ -545,29 +548,60 @@ private fun export(context: Context,cues: List<Cue>,source: String,format: Expor
 // ───────────────────────── Projects, refining, timing ─────────────────────────
 
 @Composable private fun ProjectsDialog(s: StudioState, onDismiss: ()->Unit, onNew: ()->Unit) {
+ val context = LocalContext.current
  val projects by Sessions.projects.collectAsStateWithLifecycle()
- var delete by remember { mutableStateOf<ProjectInfo?>(null) }
+ val burn by Burns.state.collectAsStateWithLifecycle()
+ val assistant by Assistant.state.collectAsStateWithLifecycle()
+ val busy = s.running || burn.running || assistant.running
+ var selecting by remember { mutableStateOf(false) }
+ var selected by remember { mutableStateOf(emptySet<String>()) }
+ var confirm by remember { mutableStateOf<Set<String>?>(null) }
  val format = remember { java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.US) }
- AlertDialog(onDismissRequest=onDismiss,title={Text("المشاريع")},text={
-  LazyColumn(Modifier.heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-   if(projects.isEmpty()) item { Text("لا توجد مشاريع محفوظة بعد.",style=MaterialTheme.typography.bodySmall) }
-   items(projects,key={it.id}) { p ->
-    val current = p.id==s.project
-    Surface(shape=MaterialTheme.shapes.medium,color=if(current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-     modifier=Modifier.fillMaxWidth().clickable(enabled=!current && !s.running) { Sessions.openProject(p.id); onDismiss() }) {
-     Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-      Column(Modifier.weight(1f)) {
-       Text(p.name.ifBlank { "بدون اسم" },maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
-       Text("${p.cues} مقطع · ${format.format(java.util.Date(p.updated))}"+(if(current) " · المفتوح الآن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+ AlertDialog(onDismissRequest=onDismiss,title={
+  Row(verticalAlignment=Alignment.CenterVertically) {
+   Text("المشاريع",modifier=Modifier.weight(1f))
+   if(projects.size>1) TextButton(onClick={ selecting=!selecting; selected=emptySet() }) { Text(if(selecting) "إلغاء التحديد" else "تحديد") }
+  }
+ },text={
+  Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+   if(s.uri!=null && !selecting) OutlinedButton(enabled=!busy,onClick={ if(Sessions.closeProject()) onDismiss() },modifier=Modifier.fillMaxWidth()) { Text("إغلاق المشروع المفتوح") }
+   LazyColumn(Modifier.heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    if(projects.isEmpty()) item { Text("لا توجد مشاريع محفوظة بعد.",style=MaterialTheme.typography.bodySmall) }
+    items(projects,key={it.id}) { p ->
+     val current = p.id==s.project
+     val locked = current && busy
+     val checked = p.id in selected
+     Surface(shape=MaterialTheme.shapes.medium,color=if(current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+      modifier=Modifier.fillMaxWidth().clickable(enabled=if(selecting) !locked else !current && !busy) {
+       if(selecting) selected = if(checked) selected-p.id else selected+p.id else { Sessions.openProject(p.id); onDismiss() } }) {
+      Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+       if(selecting) Checkbox(checked=checked,onCheckedChange=null,enabled=!locked,modifier=Modifier.padding(end=8.dp))
+       Column(Modifier.weight(1f)) {
+        Text(p.name.ifBlank { "بدون اسم" },maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+        Text("${p.cues} مقطع · ${format.format(java.util.Date(p.updated))}"+(if(current) " · المفتوح الآن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+       }
+       if(!selecting) TextButton(enabled=!locked,onClick={ confirm=setOf(p.id) }) { Text("حذف",color=if(locked) Color.Unspecified else MaterialTheme.colorScheme.error) }
       }
-      if(!current) TextButton(onClick={delete=p}) { Text("حذف",color=MaterialTheme.colorScheme.error) }
      }
     }
    }
+   if(selecting) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    OutlinedButton(onClick={ selected=projects.filterNot { it.id==s.project && busy }.map { it.id }.toSet() },modifier=Modifier.weight(1f)) { Text("تحديد الكل") }
+    Button(enabled=selected.isNotEmpty(),onClick={ confirm=selected },colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error),modifier=Modifier.weight(1f)) { Text("حذف · ${selected.size}") }
+   }
   }
  },confirmButton={TextButton(enabled=!s.running,onClick=onNew){Text("مشروع جديد من ملف")}},dismissButton={TextButton(onClick=onDismiss){Text("إغلاق")}})
- delete?.let { p -> AlertDialog(onDismissRequest={delete=null},title={Text("حذف المشروع؟")},text={Text(p.name)},
-  confirmButton={TextButton(onClick={ Sessions.deleteProject(p.id); delete=null }){Text("حذف")}},dismissButton={TextButton(onClick={delete=null}){Text("إلغاء")}}) }
+ confirm?.let { ids ->
+  val names = projects.filter { it.id in ids }
+  AlertDialog(onDismissRequest={confirm=null},title={Text(if(ids.size==1) "حذف المشروع؟" else "حذف ${ids.size} مشروع؟")},
+   text={Text((if(ids.size==1) "«${names.firstOrNull()?.name.orEmpty()}»\n" else "")+
+    (if(s.project in ids) "المشروع المفتوح بينها، فيُقفل ويرجع التطبيق فاضياً.\n" else "")+
+    "تُحذف الترجمة والتعديلات من التطبيق. الفيديو نفسه في جوالك لا يُحذف.")},
+   confirmButton={TextButton(onClick={
+    if(Sessions.deleteProjects(ids)) { Toast.makeText(context,if(ids.size==1) "حُذف المشروع" else "حُذف ${ids.size} مشروع",Toast.LENGTH_SHORT).show(); selected=selected-ids; if(selected.isEmpty()) selecting=false }
+    confirm=null }){Text("حذف",color=MaterialTheme.colorScheme.error)}},
+   dismissButton={TextButton(onClick={confirm=null}){Text("إلغاء")}})
+ }
 }
 
 /** Ranges to re-transcribe for these cues, with a little context on each side. */
@@ -758,6 +792,7 @@ private class CueTimeline(private val cues: List<Cue>) {
        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
      }
      TextButton(enabled=!s.running && !burn.running,onClick={ videoPicker.launch(arrayOf("video/*")) }) { Text("فيديو آخر") }
+     TextButton(enabled=!s.running && !burn.running,onClick={ Sessions.closeProject() }) { Text("إغلاق") }
     }
    }
    BurnPanel(s, standalone = true)

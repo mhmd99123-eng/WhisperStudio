@@ -31,6 +31,11 @@ object AudioCache {
    ?.filterKeys { it != key }?.values?.sortedByDescending { group -> group.maxOf { it.lastModified() } }
    ?.drop(2)?.flatten()?.forEach { it.delete() }
  }
+ /** Removes the decoded audio (and its cleaned copy and waveform) kept for [uri]. */
+ fun forget(context: Context, uri: Uri) {
+  val key = file(context, uri).name.substringBefore('.')
+  File(context.cacheDir, "audio").listFiles()?.filter { it.name.substringBefore('.') == key }?.forEach { it.delete() }
+ }
  /** Decodes [uri] into the cache unless it is there already. */
  fun ensure(context: Context, uri: Uri, cancelled: () -> Boolean, progress: (Int) -> Unit): File {
   val cached = file(context, uri)
