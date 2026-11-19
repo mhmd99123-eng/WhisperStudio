@@ -16,7 +16,7 @@ jobs:
    - uses: actions/checkout@v4
    - name: Tools
      run: |
-      sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends espeak-ng && break; sleep 10; done
       pip install --quiet sherpa-onnx==1.13.6 numpy scipy soundfile
    - name: Diarization and DPDFNet with the app's models and settings
      run: python3 tools/speech_check.py
