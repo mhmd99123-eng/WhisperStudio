@@ -24,3 +24,9 @@
 
 Application MIT licensing does not replace component licenses. Preserve upstream
 licenses and notices with any redistributed source or binary package.
+
+## Fonts (SIL Open Font License 1.1)
+
+Bundled in `app/src/main/assets/fonts/` from google/fonts (commit cc5661d), each with its OFL text:
+Tajawal Bold (Boutros Fonts / Mourad Boutros), Almarai Bold (Boutros Fonts), Lalezar (Borna Izadpanah),
+Amiri Bold (Khaled Hosny). The fonts are used unmodified to render burned-in subtitles.

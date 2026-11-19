@@ -55,9 +55,23 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.min
 
-/** Look of burned-in subtitles. size: 0 small, 1 medium, 2 large.
- * x: -1 left … 1 right, y: 0 top … 1 bottom — the centre of the text block. */
-data class BurnStyle(val size: Int = 1, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f)
+/** Everything that decides how burned subtitles look; built from [Options]. */
+data class BurnStyle(
+ val size: Int = 1, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f,
+ val font: String = "", val color: Int = android.graphics.Color.WHITE, val outline: Int = android.graphics.Color.BLACK,
+ val boxAlpha: Float = 0.66f, val secondColor: Int = 0xFFFFD700.toInt(), val secondScale: Float = 0.85f) {
+ companion object {
+  fun of(o: Options) = BurnStyle(o.burnSize, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale)
+ }
+}
+
+/** One-shot settings for the next burn, set by the screen just before starting. */
+internal object BurnRequest {
+ /** Clip range in ms (end < 0: to the end). */
+ var clipStart = 0L; var clipEnd = -1L
+ /** Turn a landscape video into 9:16 with a blurred copy behind it. */
+ var vertical = false
+}
 
 /** Shared by the burn and the preview so both produce the same picture. */
 internal object SubtitleLook {
@@ -68,33 +82,73 @@ internal object SubtitleLook {
  const val stroke = 0.14f
 }
 
-data class BurnState(val running: Boolean = false, val progress: Int = 0, val message: String = "", val output: Uri? = null, val outputName: String = "")
-
-object Burns {
- private val mutable = MutableStateFlow(BurnState())
- val state = mutable.asStateFlow()
- internal fun update(f: (BurnState) -> BurnState) = mutable.update(f)
+/** Bundled Arabic fonts plus fonts the user imported. */
+object Fonts {
+ data class Choice(val id: String, val label: String)
+ val bundled = listOf(
+  Choice("", "خط النظام"), Choice("asset:Tajawal-Bold.ttf", "تجوال"), Choice("asset:Almarai-Bold.ttf", "المراعي"),
+  Choice("asset:Lalezar-Regular.ttf", "لاله‌زار"), Choice("asset:Amiri-Bold.ttf", "أميري"))
+ fun folder(context: Context) = File(context.filesDir, "fonts").apply { mkdirs() }
+ fun all(context: Context) = bundled + (folder(context).listFiles()?.filter { it.extension.lowercase() in setOf("ttf", "otf") }?.sortedBy { it.name }
+  ?.map { Choice(it.absolutePath, it.nameWithoutExtension) } ?: emptyList())
+ private val cache = HashMap<String, Typeface>()
+ fun typeface(context: Context, id: String): Typeface = synchronized(cache) {
+  cache.getOrPut(id) {
+   runCatching {
+    when {
+     id.startsWith("asset:") -> Typeface.createFromAsset(context.assets, "fonts/" + id.removePrefix("asset:"))
+     id.isNotBlank() && File(id).isFile -> Typeface.createFromFile(id)
+     else -> null
+    }
+   }.getOrNull() ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+  }
+ }
+ /** Copies a TTF/OTF the user picked; returns its id. */
+ fun import(context: Context, uri: Uri, name: String): String {
+  val clean = name.replace(Regex("[^\\p{L}\\p{N}._-]"), "_").let { if (it.lowercase().endsWith(".ttf") || it.lowercase().endsWith(".otf")) it else "$it.ttf" }
+  val target = File(folder(context), clean)
+  context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
+  Typeface.createFromFile(target) // throws if the file is not a font
+  return target.absolutePath
+ }
 }
 
-/** Draws each cue once into a bitmap (cached while the cue is on screen); the
+/** Draws the cue(s) on screen once into a bitmap (cached while unchanged); the
  * GPU composites it onto every frame. Android's text layout handles Arabic
- * shaping and right-to-left order. */
+ * shaping and right-to-left order. A second track (e.g. a translation) is drawn
+ * under the first in its own colour and size. [offsetUs] maps clip time to cue time. */
 @OptIn(UnstableApi::class)
-internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, private val height: Int, private val style: BurnStyle) : BitmapOverlay() {
- private val cues = cues.sortedBy { it.startMs }
- private val starts = LongArray(this.cues.size) { this.cues[it].startMs * 1000 }
+internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<Cue>, private val width: Int, private val height: Int,
+                               private val style: BurnStyle, private val offsetUs: Long = 0) : BitmapOverlay() {
+ private class Track(list: List<Cue>) {
+  val cues = list.sortedBy { it.startMs }
+  val starts = LongArray(cues.size) { cues[it].startMs * 1000 }
+  fun at(timeUs: Long): String {
+   var low = 0; var high = starts.size
+   while (low < high) { val m = (low + high) / 2; if (starts[m] <= timeUs) low = m + 1 else high = m }
+   val shown = ArrayList<String>(2)
+   var i = low - 1
+   while (i >= 0 && shown.size < 3) {
+    val c = cues[i]
+    if (c.endMs * 1000 > timeUs) shown.add(0, c.text.trim())
+    if (timeUs - c.startMs * 1000 > 15_000_000) break
+    i--
+   }
+   return shown.joinToString("\n")
+  }
+ }
+ private val first = Track(cues)
+ private val other = Track(second)
  private val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
  private var key = ""
  private var current = empty
  private val textSize = SubtitleLook.textPx(style.size, width, height)
- private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-  color = Color.WHITE; this.textSize = this@SubtitleOverlay.textSize
-  typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
- }
+ private val face = Fonts.typeface(context, style.font)
+ private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = style.color; this.textSize = this@SubtitleOverlay.textSize; typeface = face }
  private val stroke = TextPaint(fill).apply {
-  color = Color.BLACK; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
+  color = style.outline; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
  }
- private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 0, 0) }
+ private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((style.boxAlpha * 255).toInt(), 0, 0, 0) }
  private var settings: OverlaySettings = place(1, 1)
 
  /** Centre of the text at the chosen point, kept fully inside the frame. */
@@ -107,34 +161,35 @@ internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, private 
    .build()
  }
 
- private fun activeText(timeUs: Long): String {
-  var low = 0; var high = starts.size
-  while (low < high) { val m = (low + high) / 2; if (starts[m] <= timeUs) low = m + 1 else high = m }
-  val shown = ArrayList<String>(2)
-  var i = low - 1
-  // Cues can overlap; show every cue that is on screen at this time.
-  while (i >= 0 && shown.size < 3) {
-   val c = cues[i]
-   if (c.endMs * 1000 > timeUs) shown.add(0, c.text.trim())
-   if (timeUs - c.startMs * 1000 > 15_000_000) break
-   i--
-  }
-  return shown.joinToString("\n")
- }
-
  override fun getBitmap(presentationTimeUs: Long): Bitmap {
-  val text = activeText(presentationTimeUs)
-  if (text != key) { key = text; current = if (text.isEmpty()) empty else render(text); settings = place(current.width, current.height) }
+  val time = presentationTimeUs + offsetUs
+  val a = first.at(time); val b = other.at(time)
+  val text = a + "\u0000" + b
+  if (text != key) {
+   key = text
+   current = if (a.isEmpty() && b.isEmpty()) empty else render(a, b)
+   settings = place(current.width, current.height)
+  }
   return current
  }
 
  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
- private fun render(text: String): Bitmap {
+ private fun render(a: String, b: String): Bitmap {
   val maxWidth = (width * SubtitleLook.maxWidth).toInt()
-  fun layout(paint: TextPaint) = StaticLayout.Builder.obtain(text, 0, text.length, paint, maxWidth)
+  val joined = listOf(a, b).filter { it.isNotEmpty() }.joinToString("\n")
+  fun text(colored: Boolean): CharSequence {
+   val span = android.text.SpannableString(joined)
+   if (b.isNotEmpty()) {
+    val from = joined.length - b.length
+    span.setSpan(android.text.style.RelativeSizeSpan(style.secondScale), from, joined.length, 0)
+    if (colored) span.setSpan(android.text.style.ForegroundColorSpan(style.secondColor), from, joined.length, 0)
+   }
+   return span
+  }
+  fun layout(content: CharSequence, paint: TextPaint) = StaticLayout.Builder.obtain(content, 0, content.length, paint, maxWidth)
    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f, 1.05f).build()
-  val main = layout(fill)
+  val main = layout(text(true), fill)
   val pad = (textSize * 0.35f).toInt()
   // Bitmap as wide as the text itself, so it can be placed anywhere.
   var contentWidth = 0f
@@ -148,11 +203,23 @@ internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, private 
     val r = RectF(main.getLineLeft(line) - pad, main.getLineTop(line).toFloat() - pad * 0.4f, main.getLineRight(line) + pad, main.getLineBottom(line) + pad * 0.4f)
     canvas.drawRoundRect(r, pad * 0.5f, pad * 0.5f, boxPaint)
    }
-  } else layout(stroke).draw(canvas)
+  } else if (Color.alpha(style.outline) > 0) layout(text(false), stroke).draw(canvas)
   main.draw(canvas)
   return bitmap
  }
 }
+
+/** A logo or watermark in a corner of the frame. */
+@OptIn(UnstableApi::class)
+internal fun logoOverlay(context: Context, uri: Uri, width: Int, height: Int, o: Options): BitmapOverlay? = runCatching {
+ val source = context.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }!!
+ val target = (width * o.logoSize).toInt().coerceAtLeast(16)
+ val scaled = Bitmap.createScaledBitmap(source, target, (target * source.height / source.width.toFloat()).toInt().coerceAtLeast(1), true)
+ val mx = 1f - 2f * (0.035f * min(width, height) / width) ; val my = 1f - 2f * (0.035f * min(width, height) / height)
+ val (ax, ay) = when (o.logoCorner) { 1 -> -1f to 1f; 2 -> 1f to -1f; 3 -> -1f to -1f; else -> 1f to 1f }
+ val settings = StaticOverlaySettings.Builder().setAlphaScale(o.logoAlpha).setOverlayFrameAnchor(ax, ay).setBackgroundFrameAnchor(ax * mx, ay * my).build()
+ BitmapOverlay.createStaticBitmapOverlay(scaled, settings)
+}.getOrNull()
 
 /** Burns subtitles into a copy of the video with the hardware decoder and
  * encoder; the audio track is copied as is. Runs as a foreground service so it
@@ -160,13 +227,11 @@ internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, private 
 @OptIn(UnstableApi::class)
 class BurnService : Service() {
  companion object {
-  const val EXTRA_SIZE = "size"; const val EXTRA_BOX = "box"; const val EXTRA_X = "x"; const val EXTRA_Y = "y"
   private const val ACTION_CANCEL = "com.whisperstudio.CANCEL_BURN"
   private const val CHANNEL = "burn"
   private const val NOTIFICATION_ID = 3
-  fun start(context: Context, style: BurnStyle) = runCatching {
-   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java)
-    .putExtra(EXTRA_SIZE, style.size).putExtra(EXTRA_BOX, style.box).putExtra(EXTRA_X, style.x).putExtra(EXTRA_Y, style.y))
+  fun start(context: Context) = runCatching {
+   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java))
   }
   fun cancel(context: Context) { context.startService(Intent(context, BurnService::class.java).setAction(ACTION_CANCEL)) }
  }
@@ -200,15 +265,14 @@ class BurnService : Service() {
   } catch (e: RuntimeException) {
    Burns.update { BurnState(message = "تعذّر بدء الحرق: ${e.message.orEmpty()}") }; finish(); return START_NOT_STICKY
   }
-  val style = BurnStyle(intent?.getIntExtra(EXTRA_SIZE, 1) ?: 1, intent?.getBooleanExtra(EXTRA_BOX, false) ?: false,
-   intent?.getFloatExtra(EXTRA_X, 0f) ?: 0f, intent?.getFloatExtra(EXTRA_Y, 0.88f) ?: 0.88f)
-  runCatching { begin(source, session.name, session.cues.toList(), style) }.onFailure { e ->
+  runCatching { begin(source, session.name, session.cues.toList(), session.second.toList(), session.options) }.onFailure { e ->
    Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish()
   }
   return START_NOT_STICKY
  }
 
- private fun begin(source: Uri, name: String, cues: List<Cue>, style: BurnStyle) {
+ private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options) {
+  val style = BurnStyle.of(o)
   // Displayed size (rotation applied) and source bitrate, to keep quality.
   val retriever = MediaMetadataRetriever()
   var width = 1920; var height = 1080; var bitrate = 0
@@ -221,12 +285,32 @@ class BurnService : Service() {
    if (rotation % 180 != 0) { width = h; height = w } else { width = w; height = h }
    bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
   } finally { retriever.release() }
-  val pixels = width.toLong() * height
+  // Output frame: optional 9:16 conversion, optional downscale (short side 1080/720).
+  val effects = ArrayList<androidx.media3.common.Effect>()
+  val vertical = BurnRequest.vertical && width > height
+  var outW = width; var outH = height
+  if (vertical) {
+   outW = 1080; outH = 1920
+   effects += androidx.media3.effect.Presentation.createForWidthAndHeight(outW, outH, androidx.media3.effect.Presentation.LAYOUT_STRETCH_TO_FIT)
+   // The stretched frame is blurred as background; the sharp frame is drawn back at its true aspect.
+   effects += androidx.media3.effect.GaussianBlurWithFrameOverlaid(28f, 1f, (outW.toFloat() * height / width) / outH)
+  } else {
+   val shortSide = when (o.burnRes) { 1 -> 1080; 2 -> 720; else -> 0 }
+   if (shortSide > 0 && min(width, height) > shortSide) {
+    val k = shortSide.toFloat() / min(width, height)
+    outW = (width * k).toInt() / 2 * 2; outH = (height * k).toInt() / 2 * 2
+    effects += androidx.media3.effect.Presentation.createForWidthAndHeight(outW, outH, androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT)
+   }
+  }
+  val pixels = outW.toLong() * outH
   val fallback = (pixels * 30 * 0.12).toInt()
-  val videoBitrate = (if (bitrate > 0) bitrate - 192_000 else fallback).coerceIn(2_000_000, 50_000_000)
+  val sourceShare = if (bitrate > 0) (bitrate - 192_000).toLong() * pixels / (width.toLong() * height) else fallback.toLong()
+  val videoBitrate = (sourceShare * (if (o.burnHevc) 0.65 else 1.0)).toLong().coerceIn(1_500_000, 50_000_000).toInt()
 
   val base = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(70).ifBlank { "video" }
-  val fileName = "$base-subtitled-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.mp4"
+  val clipStart = BurnRequest.clipStart.coerceAtLeast(0); val clipEnd = BurnRequest.clipEnd
+  val tag = (if (clipEnd > 0) "clip" else "subtitled") + if (vertical) "-9x16" else ""
+  val fileName = "$base-$tag-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.mp4"
   // Written straight into Movies/WhisperStudio (no second copy of a large file).
   val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "WhisperStudio")
   val shared = File(folder, fileName)
@@ -234,16 +318,24 @@ class BurnService : Service() {
    else File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), fileName)
   output = target
 
-  val overlay = SubtitleOverlay(cues, width, height, style)
-  val edited = EditedMediaItem.Builder(MediaItem.fromUri(source))
-   .setEffects(Effects(ImmutableList.of(), ImmutableList.of<androidx.media3.common.Effect>(OverlayEffect(ImmutableList.of<androidx.media3.effect.TextureOverlay>(overlay)))))
+  // Clipped frames start at time 0; the overlay adds the clip start back to find the cues.
+  val overlays = ArrayList<androidx.media3.effect.TextureOverlay>()
+  overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000)
+  if (o.logo.isNotBlank()) logoOverlay(this, Uri.parse(o.logo), outW, outH, o)?.let { overlays += it }
+  effects += OverlayEffect(ImmutableList.copyOf(overlays))
+  val item = MediaItem.Builder().setUri(source).apply {
+   if (clipStart > 0 || clipEnd > 0) setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+    .setStartPositionMs(clipStart).apply { if (clipEnd > clipStart) setEndPositionMs(clipEnd) }.build())
+  }.build()
+  val edited = EditedMediaItem.Builder(item)
+   .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(effects)))
    .build()
   val encoder = DefaultEncoderFactory.Builder(this)
    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
    .setEnableFallback(true)
    .build()
   val t = Transformer.Builder(this)
-   .setVideoMimeType(MimeTypes.VIDEO_H264)
+   .setVideoMimeType(if (o.burnHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
    .setEncoderFactory(encoder)
    .addListener(object : Transformer.Listener {
     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -265,7 +357,7 @@ class BurnService : Service() {
    .build()
   transformer = t
   started = SystemClock.elapsedRealtime()
-  Burns.update { BurnState(running = true, message = "الحرق · ${width}×${height}") }
+  Burns.update { BurnState(running = true, message = "الحرق · ${outW}×${outH}" + if (o.burnHevc) " · HEVC" else "") }
   t.start(edited, target.absolutePath)
   poll()
  }

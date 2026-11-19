@@ -543,6 +543,15 @@ private class CueTimeline(private val cues: List<Cue>) {
  }
 }
 
+/** Subtitle colours offered in the burn panel. */
+private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.toInt(),0xFF7CFC9A.toInt(),0xFFFF8A80.toInt(),0xFF000000.toInt())
+@Composable private fun ColorDot(color: Int, selected: Boolean, onClick: ()->Unit) {
+ Box(Modifier.size(28.dp).border(if(selected) 3.dp else 1.dp, if(selected) MaterialTheme.colorScheme.primary else Color.Gray, RoundedCornerShape(50))
+  .padding(4.dp).background(if(android.graphics.Color.alpha(color)==0) Color.Transparent else Color(color), RoundedCornerShape(50)).clickable(onClick=onClick)) {
+  if(android.graphics.Color.alpha(color)==0) Text("✕",Modifier.align(Alignment.Center),style=MaterialTheme.typography.labelSmall)
+ }
+}
+
 /** Slower playback and looping the current cue, for checking hard passages. */
 @Composable private fun PlaybackTools(s: StudioState) {
  val speed by Playback.speed.collectAsStateWithLifecycle()
@@ -578,6 +587,37 @@ private class CueTimeline(private val cues: List<Cue>) {
    }.onFailure { Toast.makeText(context, "تعذّر قراءة الملف: ${it.message}", Toast.LENGTH_LONG).show() }
   }
  }
+ val secondImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+  if (uri == null) return@rememberLauncherForActivityResult
+  scope.launch {
+   val parsed = withContext(Dispatchers.IO) { runCatching {
+    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "subtitles"
+    name to Srt.parseFile(Srt.decode(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }))
+   } }
+   parsed.onSuccess { (name, cues) ->
+    if (cues.isEmpty()) Toast.makeText(context, "لم يُعثر على مقاطع صالحة في الملف", Toast.LENGTH_LONG).show()
+    else Sessions.update { it.copy(second = cues, secondName = name) }
+   }.onFailure { Toast.makeText(context, "تعذّر قراءة الملف: ${it.message}", Toast.LENGTH_LONG).show() }
+  }
+ }
+ var fonts by remember { mutableStateOf(Fonts.all(context)) }
+ val fontImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+  if (uri == null) return@rememberLauncherForActivityResult
+  scope.launch {
+   val id = withContext(Dispatchers.IO) { runCatching {
+    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "font.ttf"
+    Fonts.import(context, uri, name)
+   } }
+   id.onSuccess { f -> fonts = Fonts.all(context); set { it.copy(burnFont = f) } }.onFailure { Toast.makeText(context, "الملف ليس خطاً صالحاً (TTF / OTF)", Toast.LENGTH_LONG).show() }
+  }
+ }
+ val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+  if (uri != null) { runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; set { it.copy(logo = uri.toString()) } }
+ }
+ var clipStart by remember { mutableLongStateOf(-1L) }
+ var clipEnd by remember { mutableLongStateOf(-1L) }
+ var vertical by rememberSaveable { mutableStateOf(false) }
+ val position by Playback.position.collectAsStateWithLifecycle()
  Surface(color=MaterialTheme.colorScheme.surface,modifier=Modifier.fillMaxWidth()) {
   Column(Modifier.padding(horizontal=12.dp,vertical=4.dp)) {
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable { open=!open }.padding(vertical=6.dp)) {
@@ -585,9 +625,37 @@ private class CueTimeline(private val cues: List<Cue>) {
     if(burn.running) Text("${burn.progress}%",color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(end=8.dp))
     Text(if(open) "▴" else "▾")
    }
-   if(open) Column(verticalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.padding(bottom=8.dp)) {
+   if(open) Column(verticalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.heightIn(max=380.dp).verticalScroll(rememberScrollState()).padding(bottom=8.dp)) {
+    Text("الترجمة",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
     OutlinedButton(enabled=!s.running && !burn.running,onClick={ importer.launch(arrayOf("application/x-subrip","text/vtt","text/plain","application/octet-stream","*/*")) },modifier=Modifier.fillMaxWidth()) { Text("استيراد ترجمة (SRT / VTT)") }
     Hint("ترجم ملف SRT ببرنامجك ثم استورده هنا؛ يظهر على الفيديو مباشرة قبل الحرق.")
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     OutlinedButton(enabled=!burn.running,onClick={ secondImporter.launch(arrayOf("application/x-subrip","text/vtt","text/plain","application/octet-stream","*/*")) },modifier=Modifier.weight(1f)) {
+      Text(if(s.second.isEmpty()) "إضافة ترجمة ثانية (لغتين)" else "الثانية: ${s.secondName}",maxLines=1,overflow=TextOverflow.Ellipsis)
+     }
+     if(s.second.isNotEmpty()) TextButton(enabled=!burn.running,onClick={ Sessions.update { it.copy(second=emptyList(), secondName="") } }) { Text("إزالة") }
+    }
+    if(s.second.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("لون الثانية",style=MaterialTheme.typography.bodySmall)
+     palette.forEach { c -> ColorDot(c, o.secondColor==c) { set { it.copy(secondColor=c) } } }
+     FilterChip(selected=o.secondScale<0.9f,onClick={ set { it.copy(secondScale=if(it.secondScale<0.9f) 1f else 0.85f) } },label={Text("أصغر")})
+    }
+    Text("الشكل",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     fonts.forEach { f -> FilterChip(selected=o.burnFont==f.id,enabled=!burn.running,onClick={ set { it.copy(burnFont=f.id) } },label={Text(f.label,fontFamily=androidx.compose.ui.text.font.FontFamily(Fonts.typeface(context,f.id)))}) }
+     AssistChip(enabled=!burn.running,onClick={ fontImporter.launch(arrayOf("font/ttf","font/otf","application/x-font-ttf","application/octet-stream","*/*")) },label={Text("+ خط من الجهاز")})
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("لون النص",style=MaterialTheme.typography.bodySmall)
+     palette.forEach { c -> ColorDot(c, o.burnColor==c) { set { it.copy(burnColor=c) } } }
+    }
+    if(!o.burnBox) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("الحدود",style=MaterialTheme.typography.bodySmall)
+     listOf(0xFF000000.toInt(),0xFF0D1B3D.toInt(),0xFF3D0D0D.toInt(),0).forEach { c -> ColorDot(c, o.burnOutline==c) { set { it.copy(burnOutline=c) } } }
+    } else Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("شفافية الصندوق",style=MaterialTheme.typography.bodySmall)
+     Slider(value=o.burnBoxAlpha,onValueChange={ v -> set { it.copy(burnBoxAlpha=v) } },valueRange=0.2f..1f,modifier=Modifier.weight(1f))
+    }
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      listOf("صغير","متوسط","كبير").forEachIndexed { i, label -> FilterChip(selected=o.burnSize==i,enabled=!burn.running,onClick={ set { it.copy(burnSize=i) } },label={Text(label)}) }
      FilterChip(selected=!o.burnBox,enabled=!burn.running,onClick={ set { it.copy(burnBox=false) } },label={Text("حدود")})
@@ -610,6 +678,33 @@ private class CueTimeline(private val cues: List<Cue>) {
       Slider(value=o.burnX,onValueChange={ v -> set { it.copy(burnX=v) } },valueRange=-1f..1f,enabled=!burn.running,modifier=Modifier.weight(1f))
      }
     }
+    Toggle("المنطقة الآمنة","يظلّل أماكن أزرار الشورتس وتيك توك في الفيديو العمودي حتى لا تغطي الترجمة.",o.safeArea,true) { v -> set { it.copy(safeArea=v) } }
+    Text("الإخراج",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     listOf(0 to "الدقة الأصلية",1 to "1080p",2 to "720p").forEach { (r,label) -> FilterChip(selected=o.burnRes==r,enabled=!burn.running,onClick={ set { it.copy(burnRes=r) } },label={Text(label)}) }
+     FilterChip(selected=o.burnHevc,enabled=!burn.running,onClick={ set { it.copy(burnHevc=!it.burnHevc) } },label={Text("HEVC · حجم أصغر")})
+    }
+    Toggle("تحويل إلى عمودي 9:16","للفيديو الأفقي: الصورة في المنتصف وخلفها نسخة مموهة منها.",vertical,!burn.running) { vertical=it }
+    Text("قص مقطع (اختياري)",style=MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     OutlinedButton(enabled=!burn.running,onClick={ clipStart=position; if(clipEnd in 0..position) clipEnd=-1 },contentPadding=PaddingValues(horizontal=8.dp)) { Text(if(clipStart>=0) "من ${range(clipStart,clipStart).substringBefore(" →")}" else "البداية من هنا") }
+     OutlinedButton(enabled=!burn.running,onClick={ clipEnd=position },contentPadding=PaddingValues(horizontal=8.dp)) { Text(if(clipEnd>=0) "إلى ${range(clipEnd,clipEnd).substringBefore(" →")}" else "النهاية هنا") }
+     if(clipStart>=0 || clipEnd>=0) TextButton(onClick={ clipStart=-1; clipEnd=-1 }) { Text("كامل") }
+    }
+    if(clipEnd>=0 && clipStart>=0 && clipEnd<=clipStart) Text("النهاية يجب أن تكون بعد البداية.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+    Hint("شغّل الفيديو إلى البداية واضغط «البداية من هنا»، ثم إلى النهاية واضغط «النهاية هنا».")
+    Text("الشعار (اختياري)",style=MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     OutlinedButton(enabled=!burn.running,onClick={ logoPicker.launch(arrayOf("image/png","image/*")) }) { Text(if(o.logo.isBlank()) "اختيار صورة" else "تغيير الشعار") }
+     if(o.logo.isNotBlank()) TextButton(onClick={ set { it.copy(logo="") } }) { Text("إزالة") }
+    }
+    if(o.logo.isNotBlank()) {
+     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+      listOf(0 to "أعلى يمين",1 to "أعلى يسار",2 to "أسفل يمين",3 to "أسفل يسار").forEach { (c,label) -> FilterChip(selected=o.logoCorner==c,onClick={ set { it.copy(logoCorner=c) } },label={Text(label)}) }
+     }
+     Row(verticalAlignment=Alignment.CenterVertically) { Text("الحجم",style=MaterialTheme.typography.bodySmall,modifier=Modifier.width(56.dp)); Slider(value=o.logoSize,onValueChange={ v -> set { it.copy(logoSize=v) } },valueRange=0.06f..0.4f,modifier=Modifier.weight(1f)) }
+     Row(verticalAlignment=Alignment.CenterVertically) { Text("الوضوح",style=MaterialTheme.typography.bodySmall,modifier=Modifier.width(56.dp)); Slider(value=o.logoAlpha,onValueChange={ v -> set { it.copy(logoAlpha=v) } },valueRange=0.2f..1f,modifier=Modifier.weight(1f)) }
+    }
     if(burn.running) {
      LinearProgressIndicator(progress={burn.progress/100f},modifier=Modifier.fillMaxWidth())
      Text(burn.message,style=MaterialTheme.typography.bodySmall)
@@ -619,7 +714,9 @@ private class CueTimeline(private val cues: List<Cue>) {
      }
     } else {
      Button(enabled=s.cues.isNotEmpty() && !s.running,onClick={
-      BurnService.start(context, BurnStyle(o.burnSize,o.burnBox,o.burnX,o.burnY))
+      BurnRequest.clipStart = clipStart.coerceAtLeast(0); BurnRequest.clipEnd = if (clipEnd > clipStart.coerceAtLeast(0)) clipEnd else -1
+      BurnRequest.vertical = vertical
+      BurnService.start(context)
      },modifier=Modifier.fillMaxWidth()) { Text("حرق الترجمة في الفيديو") }
      if(burn.message.isNotBlank()) Text(burn.message,style=MaterialTheme.typography.bodySmall)
      burn.output?.let { uri -> Row {
@@ -694,14 +791,30 @@ private class CueTimeline(private val cues: List<Cue>) {
  val position = Playback.position.collectAsStateWithLifecycle()
  val timeline = remember(s.cues) { CueTimeline(s.cues) }
  val text by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
+ val secondTimeline = remember(s.second) { CueTimeline(s.second) }
+ val secondText by remember(secondTimeline) { derivedStateOf { secondTimeline.textAt(position.value) } }
  // Video surfaces and transport controls stay left-to-right.
  val positioning by BurnUi.editing.collectAsStateWithLifecycle()
  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
   BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
-   SubtitlePreview(if(text.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning)
+   if (s.options.safeArea && videoSize.height > videoSize.width) SafeAreaGuide(videoSize, constraints.maxWidth, constraints.maxHeight)
+   SubtitlePreview(if(text.isBlank() && secondText.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, secondText, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
+ }
+}
+
+/** Where Shorts/Reels/TikTok buttons and captions usually cover a 9:16 video. */
+@Composable private fun SafeAreaGuide(video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int) {
+ val scale = minOf(boxWidth / video.width.toFloat(), boxHeight / video.height.toFloat())
+ val w = video.width * scale; val h = video.height * scale
+ val left = (boxWidth - w) / 2f; val top = (boxHeight - h) / 2f
+ androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+  val zone = Color(0x55FF4D4D)
+  drawRect(zone, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(w, h * 0.10f))                  // top bar
+  drawRect(zone, androidx.compose.ui.geometry.Offset(left, top + h * 0.80f), androidx.compose.ui.geometry.Size(w, h * 0.20f))     // caption, channel name
+  drawRect(zone, androidx.compose.ui.geometry.Offset(left + w * 0.84f, top + h * 0.38f), androidx.compose.ui.geometry.Size(w * 0.16f, h * 0.42f)) // buttons
  }
 }
 
@@ -710,8 +823,10 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 /** The subtitle exactly as it will be burned: same size relative to the video,
  * same outline or box, same place. Drag it to move it. */
-@Composable private fun SubtitlePreview(text: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean) {
- if (text.isBlank() || boxWidth == 0 || boxHeight == 0) return
+@Composable private fun SubtitlePreview(text: String, second: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean) {
+ if ((text.isBlank() && second.isBlank()) || boxWidth == 0 || boxHeight == 0) return
+ val context = LocalContext.current
+ val family = remember(o.burnFont) { androidx.compose.ui.text.font.FontFamily(Fonts.typeface(context, o.burnFont)) }
  val vw = if (video.width > 0) video.width.toFloat() else 16f
  val vh = if (video.height > 0) video.height.toFloat() else 9f
  val scale = minOf(boxWidth / vw, boxHeight / vh)
@@ -721,7 +836,16 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  // The burn sizes text from the smaller video side; do the same on screen.
  val px = minOf(rectW, rectH) * SubtitleLook.sizes[o.burnSize.coerceIn(0, 2)]
  val size = with(density) { px.toSp() }
- val base = MaterialTheme.typography.bodyLarge.copy(fontSize = size, lineHeight = size * 1.2f, fontWeight = FontWeight.Bold, textDirection = TextDirection.Content, textAlign = TextAlign.Center)
+ val base = MaterialTheme.typography.bodyLarge.copy(fontSize = size, lineHeight = size * 1.2f, fontFamily = family, textDirection = TextDirection.Content, textAlign = TextAlign.Center)
+ // Same text as the burn: first track, then the second track in its colour and size.
+ val joined = listOf(text, second).filter { it.isNotBlank() }.joinToString("\n")
+ fun styled(colored: Boolean) = buildAnnotatedString {
+  append(text.takeIf { it.isNotBlank() } ?: "")
+  if (second.isNotBlank()) {
+   if (text.isNotBlank()) append("\n")
+   withStyle(SpanStyle(fontSize = size * o.secondScale, color = if (colored) Color(o.secondColor) else Color.Unspecified)) { append(second) }
+  }
+ }
  val latest by rememberUpdatedState(o)
  Box(Modifier
   .layout { measurable, constraints ->
@@ -741,12 +865,13 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
      burnY = (current.burnY + drag.y / rectH).coerceIn(0f, 1f))) }
    }
   } else Modifier)
-  .then(if (o.burnBox) Modifier.background(Color.Black.copy(alpha = .66f), RoundedCornerShape(6.dp)) else Modifier)
+  .then(if (o.burnBox) Modifier.background(Color.Black.copy(alpha = o.burnBoxAlpha), RoundedCornerShape(6.dp)) else Modifier)
   .then(if (draggable) Modifier.border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(6.dp)) else Modifier)
   .padding(horizontal = with(density) { (px * 0.35f).toDp() }, vertical = with(density) { (px * 0.15f).toDp() })
  ) {
-  if (!o.burnBox) Text(text, color = Color.Black, style = base.copy(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
-  Text(text, color = Color.White, style = base)
+  if (joined.isNotBlank() && !o.burnBox && android.graphics.Color.alpha(o.burnOutline) > 0)
+   Text(styled(false), color = Color(o.burnOutline), style = base.copy(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
+  Text(styled(true), color = Color(o.burnColor), style = base)
  }
 }
 

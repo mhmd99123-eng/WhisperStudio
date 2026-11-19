@@ -25,13 +25,23 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhanc
  /** Switch to the black performance screen when the phone is left alone during a job. */
  val autoPerformance: Boolean = true,
  /** Clean-up after transcription: remove filler sounds, digit style (0 as is, 1 123, 2 ١٢٣), find→replace rules. */
- val fillers: Boolean = false, val digits: Int = 0, val rules: List<Pair<String, String>> = emptyList()) {
+ val fillers: Boolean = false, val digits: Int = 0, val rules: List<Pair<String, String>> = emptyList(),
+ /** Burn look: font id ("" system, "asset:…" bundled, file path imported), colours (ARGB, outline 0 = none), box opacity. */
+ val burnFont: String = "asset:Tajawal-Bold.ttf", val burnColor: Int = -1, val burnOutline: Int = -16777216, val burnBoxAlpha: Float = 0.66f,
+ /** Second subtitle track (bilingual): colour and relative size. */
+ val secondColor: Int = -10496 /* #FFD700 */, val secondScale: Float = 0.85f,
+ /** Output: 0 original, 1 1080p, 2 720p; HEVC; safe-area guides in the preview. */
+ val burnRes: Int = 0, val burnHevc: Boolean = false, val safeArea: Boolean = false,
+ /** Logo / watermark: image uri, corner (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left), width share, opacity. */
+ val logo: String = "", val logoCorner: Int = 0, val logoSize: Float = 0.16f, val logoAlpha: Float = 0.85f) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
  val resumeMs: Long? = null,
  val project: String = "",
+ /** Optional second subtitle track (e.g. a translation) shown under the first. */
+ val second: List<Cue> = emptyList(), val secondName: String = "",
  /** Summary shown after a run finishes (quality report). */
  val report: String? = null,
  val canUndo: Boolean = false, val canRedo: Boolean = false)
@@ -212,8 +222,16 @@ object Sessions {
   o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
   o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true),
   o.optBoolean("fillers"),o.optInt("digits",0).coerceIn(0,2),
-  o.optJSONArray("rules")?.let { r -> (0 until r.length()).map { r.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } } } ?: emptyList())
+  o.optJSONArray("rules")?.let { r -> (0 until r.length()).map { r.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } } } ?: emptyList()).let { d ->
+   d.copy(burnFont=o.optString("burnFont",d.burnFont),burnColor=o.optInt("burnColor",d.burnColor),burnOutline=o.optInt("burnOutline",d.burnOutline),
+    burnBoxAlpha=o.optDouble("burnBoxAlpha",d.burnBoxAlpha.toDouble()).toFloat().coerceIn(0f,1f),secondColor=o.optInt("secondColor",d.secondColor),
+    secondScale=o.optDouble("secondScale",d.secondScale.toDouble()).toFloat().coerceIn(0.5f,1.2f),burnRes=o.optInt("burnRes",0).coerceIn(0,2),
+    burnHevc=o.optBoolean("burnHevc"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
+    logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f))
+  }
  private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+  .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
+  .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
  fun init(c: Application) {
@@ -232,7 +250,7 @@ object Sessions {
    val cues=cuesOf(p.optJSONArray("cues"))
    mutable.value=StudioState(uri=p.optString("uri").ifBlank { null },name=p.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=options,
     resumeMs=(if(wasRunning) cues.lastOrNull()?.endMs else p.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
-    project=project,status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
+    project=project,second=cuesOf(p.optJSONArray("second")),secondName=p.optString("secondName"),status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
   if(state.value.project.isBlank()) mutable.value=state.value.copy(project=UUID.randomUUID().toString())
   refreshProjects()
@@ -303,9 +321,10 @@ object Sessions {
  }
 
  // ---------- projects ----------
- private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long) {
+ private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long, second: List<Cue> = emptyList(), secondName: String = "") {
   val j=JSONObject().put("id",id).put("uri",uri).put("name",name).put("resume",resume).put("updated",System.currentTimeMillis())
    .put("cues",JSONArray().apply { cues.forEach { put(cueJson(it)) } })
+   .put("secondName",secondName).put("second",JSONArray().apply { second.forEach { put(cueJson(it)) } })
   val temp=File(folder,"$id.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(folder,"$id.json")))
  }
  private fun refreshProjects() = runCatching {
@@ -318,7 +337,7 @@ object Sessions {
  fun newProject(uri: String, name: String) {
   if(state.value.running) return
   save(); clearHistory()
-  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
+  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), second=emptyList(), secondName="", resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
   save(); refreshProjects()
  }
  fun openProject(id: String) {
@@ -327,7 +346,7 @@ object Sessions {
   val j=runCatching { JSONObject(File(folder,"$id.json").readText()) }.getOrNull() ?: return
   clearHistory()
   val cues=cuesOf(j.optJSONArray("cues"))
-  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
+  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
   refreshProjects()
  }
  fun deleteProject(id: String) {
@@ -339,7 +358,7 @@ object Sessions {
   val s = state.value
   val j=JSONObject().put("model",s.selectedModel).put("running",s.running).put("project",s.project).put("options",optionsJson(s.options))
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
-  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L) }
+  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName) }
   scope.launch { refreshProjects() }
  }
 }
