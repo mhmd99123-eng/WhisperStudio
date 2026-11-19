@@ -11,7 +11,8 @@ import java.util.Locale
 import java.util.UUID
 
 /** doubt: indices (in whitespace-separated words of [text]) of words the model was unsure about. */
-data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long, val endMs: Long, val text: String, val doubt: List<Int> = emptyList(), val lang: String = "")
+/** refined: re-transcribed with another (usually larger) model. */
+data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long, val endMs: Long, val text: String, val doubt: List<Int> = emptyList(), val lang: String = "", val refined: Boolean = false)
 /** quality: 0 fast, 1 balanced (default), 2 accurate (beam 5).
  * threads = 0 means automatic (fast cores currently available). maxChars = 0 keeps Whisper's sentence-length cues.
  * prompt: names and terms that bias recognition. translate: output English. */
@@ -22,12 +23,18 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhanc
  /** Burned subtitle placement on the video: x -1 (left) … 1 (right), y 0 (top) … 1 (bottom), centre of the text. */
  val burnSize: Int = 1, val burnBox: Boolean = false, val burnX: Float = 0f, val burnY: Float = 0.88f,
  /** Switch to the black performance screen when the phone is left alone during a job. */
- val autoPerformance: Boolean = true) {
+ val autoPerformance: Boolean = true,
+ /** Clean-up after transcription: remove filler sounds, digit style (0 as is, 1 123, 2 ١٢٣), find→replace rules. */
+ val fillers: Boolean = false, val digits: Int = 0, val rules: List<Pair<String, String>> = emptyList()) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
- val resumeMs: Long? = null)
+ val resumeMs: Long? = null,
+ val project: String = "",
+ /** Summary shown after a run finishes (quality report). */
+ val report: String? = null,
+ val canUndo: Boolean = false, val canRedo: Boolean = false)
 
 object Srt {
  fun time(ms: Long): String { val v = ms.coerceAtLeast(0); return String.format(Locale.US,"%02d:%02d:%02d,%03d",v/3600000,v/60000%60,v/1000%60,v%1000) }
@@ -146,6 +153,41 @@ object Srt {
 }
 
 class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this) } }
+/** Clean-up applied to new cues: filler sounds, digit style and user rules. */
+object Cleanup {
+ private val fillerWords = setOf(
+  "آآ","آ","اه","آه","ااه","آآه","اا","امم","اممم","ام","ممم","مم","إمم","ايه","إيه","ااا",
+  "uh","um","umm","uhm","erm","er","hmm","mm","mmm","ah","eh",
+  "э","ээ","эм","эээ","ммм","мм","а-а","хм")
+ private val punctuation = Regex("^[\\p{P}\\p{S}]+|[\\p{P}\\p{S}]+$")
+ fun apply(text: String, o: Options): String {
+  var t = text
+  if (o.fillers) {
+   t = t.split('\n').joinToString("\n") { line ->
+    line.split(' ').filter { w -> w.isEmpty() || punctuation.replace(w, "").lowercase() !in fillerWords }.joinToString(" ")
+   }.replace(Regex(" {2,}"), " ").lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() }
+  }
+  for ((from, to) in o.rules) if (from.isNotBlank()) t = t.replace(Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(from.trim()) + "(?![\\p{L}\\p{N}])"), to.trim())
+  t = when (o.digits) {
+   1 -> t.map { c -> if (c in '٠'..'٩') '0' + (c - '٠') else if (c in '۰'..'۹') '0' + (c - '۰') else c }.joinToString("")
+   2 -> t.map { c -> if (c in '0'..'9') '٠' + (c - '0') else c }.joinToString("")
+   else -> t
+  }
+  return t.trim()
+ }
+ /** Cleaned cue; word-confidence marks are kept only if the word count did not change. */
+ fun apply(c: Cue, o: Options): Cue {
+  val t = apply(c.text, o)
+  if (t == c.text) return c
+  val same = t.split(Regex("\\s+")).size == c.text.split(Regex("\\s+")).size
+  return c.copy(text = t, doubt = if (same) c.doubt else emptyList())
+ }
+ fun active(o: Options) = o.fillers || o.digits != 0 || o.rules.any { it.first.isNotBlank() }
+}
+
+/** One transcribed file: its source, cues and resume point. */
+data class ProjectInfo(val id: String, val name: String, val uri: String, val cues: Int, val updated: Long)
+
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 object Sessions {
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
@@ -153,26 +195,67 @@ object Sessions {
  private val lock=Any()
  private val mutable=MutableStateFlow(StudioState())
  val state=mutable.asStateFlow()
+ private val projectList=MutableStateFlow<List<ProjectInfo>>(emptyList())
+ val projects=projectList.asStateFlow()
+ private val folder get()=File(context.filesDir,"projects").apply { mkdirs() }
+ // Undo/redo of cue edits (not of transcription itself).
+ private val undoStack=ArrayDeque<List<Cue>>(); private val redoStack=ArrayDeque<List<Cue>>()
+
+ private fun cueJson(c: Cue)=JSONObject().put("id",c.id).put("start",c.startMs).put("end",c.endMs).put("text",c.text).apply {
+  if(c.doubt.isNotEmpty()) put("doubt",JSONArray(c.doubt)); if(c.lang.isNotEmpty()) put("lang",c.lang); if(c.refined) put("refined",true) }
+ private fun cueOf(v: JSONObject)=Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text"),
+  v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang",""),v.optBoolean("refined"))
+ private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
+
+ private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
+  o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
+  o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
+  o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true),
+  o.optBoolean("fillers"),o.optInt("digits",0).coerceIn(0,2),
+  o.optJSONArray("rules")?.let { r -> (0 until r.length()).map { r.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } } } ?: emptyList())
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+  .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
+
  fun init(c: Application) {
   context=c
   runCatching {
    val j=JSONObject(File(context.filesDir,"session.json").readText())
-   val a=j.optJSONArray("cues")?:JSONArray()
-   val cues=(0 until a.length()).map { val v=a.getJSONObject(it); Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text"),v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang","")) }
-   val o=j.optJSONObject("options")?:JSONObject()
-   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
-    o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
-    o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
-    o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true)),
-    resumeMs=(if(j.optBoolean("running")) cues.lastOrNull()?.endMs else j.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
-    status=if(j.optBoolean("running")) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
+   val wasRunning=j.optBoolean("running")
+   val options=optionsOf(j.optJSONObject("options")?:JSONObject(),wasRunning)
+   var project=j.optString("project")
+   // Older versions kept the cues in session.json: move them into a project.
+   if(project.isBlank()) {
+    project=UUID.randomUUID().toString()
+    writeProject(project,j.optString("uri"),j.optString("name","لم يُختر ملف بعد"),cuesOf(j.optJSONArray("cues")),j.optLong("resume",-1L))
+   }
+   val p=runCatching { JSONObject(File(folder,"$project.json").readText()) }.getOrDefault(JSONObject())
+   val cues=cuesOf(p.optJSONArray("cues"))
+   mutable.value=StudioState(uri=p.optString("uri").ifBlank { null },name=p.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=options,
+    resumeMs=(if(wasRunning) cues.lastOrNull()?.endMs else p.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
+    project=project,status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
+  if(state.value.project.isBlank()) mutable.value=state.value.copy(project=UUID.randomUUID().toString())
+  refreshProjects()
   scope.launch {
-   state.map { it.copy(progress = 0, status = "") }.distinctUntilChanged()
+   state.map { it.copy(progress = 0, status = "", report = null, canUndo = false, canRedo = false) }.distinctUntilChanged()
     .sample(1200).collect { save() }
   }
  }
  fun update(f: (StudioState)->StudioState) { synchronized(lock) { mutable.value=f(mutable.value) } }
+
+ /** Cue edits go through here so they can be undone. */
+ private fun edit(f: (List<Cue>)->List<Cue>) { synchronized(lock) {
+  val before=mutable.value.cues
+  val after=f(before)
+  if(after!=before) {
+   undoStack.addLast(before); if(undoStack.size>60) undoStack.removeFirst(); redoStack.clear()
+   mutable.value=mutable.value.copy(cues=after,canUndo=true,canRedo=false)
+  }
+ } }
+ fun undo() { synchronized(lock) { undoStack.removeLastOrNull()?.let { redoStack.addLast(mutable.value.cues); mutable.value=mutable.value.copy(cues=it,canUndo=undoStack.isNotEmpty(),canRedo=true) } } }
+ fun redo() { synchronized(lock) { redoStack.removeLastOrNull()?.let { undoStack.addLast(mutable.value.cues); mutable.value=mutable.value.copy(cues=it,canUndo=true,canRedo=redoStack.isNotEmpty()) } } }
+ private fun clearHistory() { undoStack.clear(); redoStack.clear() }
+
  fun addBatch(cues: List<Cue>) {
   val valid = cues.filter(Srt::validate).sortedBy(Cue::startMs)
   if (valid.isEmpty()) return
@@ -182,28 +265,82 @@ object Sessions {
                  else merged.sortedBy(Cue::startMs))
   }
  }
- fun edit(cue: Cue) { if(Srt.validate(cue)) update { it.copy(cues=it.cues.map { old -> if(old.id==cue.id) cue.copy(doubt=emptyList()) else old }.sortedBy(Cue::startMs)) } }
+ /** Replaces the cues inside [ranges] (ms pairs) with re-transcribed ones; undoable. */
+ fun replaceRanges(ranges: LongArray, fresh: List<Cue>) { edit { cues ->
+  fun inside(c: Cue): Boolean { val mid=(c.startMs+c.endMs)/2; var i=0; while(i+1<ranges.size) { if(mid in ranges[i]..ranges[i+1]) return true; i+=2 }; return false }
+  (cues.filterNot(::inside) + fresh.filter(Srt::validate).map { it.copy(refined=true) }).sortedBy(Cue::startMs)
+ } }
+ fun edit(cue: Cue) { if(Srt.validate(cue)) edit { it.map { old -> if(old.id==cue.id) cue.copy(doubt=emptyList()) else old }.sortedBy(Cue::startMs) } }
  /** Replaces the cues with subtitles imported from a file (e.g. a translation). */
- fun replaceCues(cues: List<Cue>, status: String) = update { it.copy(cues=cues.filter(Srt::validate).sortedBy(Cue::startMs), resumeMs=null, status=status) }
+ fun replaceCues(cues: List<Cue>, status: String) { edit { cues.filter(Srt::validate).sortedBy(Cue::startMs) }; update { it.copy(resumeMs=null, status=status) } }
  /** Splits every over-long cue; returns how many cues were added. */
  fun splitLong(maxChars: Int, lines: Int): Int {
   var added = 0
-  update { s -> s.copy(cues = s.cues.flatMap { c -> Srt.split(c, maxChars, lines).also { added += it.size - 1 } }) }
+  edit { list -> list.flatMap { c -> Srt.split(c, maxChars, lines).also { added += it.size - 1 } } }
   return added
  }
- fun delete(id: String) = update { it.copy(cues=it.cues.filterNot { c -> c.id==id }) }
- fun merge(id: String) { update { s ->
-  val cues=s.cues.toMutableList(); val i=cues.indexOfFirst { it.id==id }
-  if(i>=0 && i<cues.lastIndex) { val a=cues[i]; val b=cues.removeAt(i+1); cues[i]=a.copy(startMs=minOf(a.startMs,b.startMs),endMs=maxOf(a.endMs,b.endMs),text=a.text.trim()+" "+b.text.trim()) }
-  s.copy(cues=cues)
+ fun delete(id: String) { edit { it.filterNot { c -> c.id==id } } }
+ fun merge(id: String) { edit { list ->
+  val cues=list.toMutableList(); val i=cues.indexOfFirst { it.id==id }
+  if(i>=0 && i<cues.lastIndex) { val a=cues[i]; val b=cues.removeAt(i+1); cues[i]=a.copy(startMs=minOf(a.startMs,b.startMs),endMs=maxOf(a.endMs,b.endMs),text=a.text.trim()+" "+b.text.trim(),doubt=emptyList()) }
+  cues
  } }
+ /** Moves cues by [ms] (all, or from [fromMs] on); never before zero. */
+ fun shift(ms: Long, fromMs: Long = Long.MIN_VALUE) { edit { list -> list.map { c ->
+  if(c.startMs<fromMs) c else { val d=maxOf(ms,-c.startMs); c.copy(startMs=c.startMs+d,endMs=c.endMs+d) } } } }
+ /** Replaces text in all cues; returns the number of cues changed. */
+ fun replaceAll(find: String, with: String, ignoreCase: Boolean = true): Int {
+  if(find.isEmpty()) return 0
+  var changed=0
+  edit { list -> list.map { c -> val t=c.text.replace(find,with,ignoreCase); if(t!=c.text) { changed++; c.copy(text=t,doubt=emptyList()) } else c } }
+  return changed
+ }
+ /** Applies the clean-up settings to existing cues; returns the number changed. */
+ fun cleanup(): Int {
+  val o=state.value.options; var changed=0
+  edit { list -> list.map { c -> Cleanup.apply(c,o).also { if(it!=c) changed++ } }.filter { it.text.isNotBlank() } }
+  return changed
+ }
+
+ // ---------- projects ----------
+ private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long) {
+  val j=JSONObject().put("id",id).put("uri",uri).put("name",name).put("resume",resume).put("updated",System.currentTimeMillis())
+   .put("cues",JSONArray().apply { cues.forEach { put(cueJson(it)) } })
+  val temp=File(folder,"$id.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(folder,"$id.json")))
+ }
+ private fun refreshProjects() = runCatching {
+  projectList.value=folder.listFiles()?.filter { it.extension=="json" }?.mapNotNull { f -> runCatching {
+   val j=JSONObject(f.readText()); val cues=j.optJSONArray("cues")?.length()?:0
+   if(cues==0 && j.optString("uri").isBlank()) null else ProjectInfo(j.getString("id"),j.optString("name"),j.optString("uri"),cues,j.optLong("updated"))
+  }.getOrNull() }?.sortedByDescending { it.updated } ?: emptyList()
+ }
+ /** Starts a new project for a newly opened file; the current one stays in the library. */
+ fun newProject(uri: String, name: String) {
+  if(state.value.running) return
+  save(); clearHistory()
+  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
+  save(); refreshProjects()
+ }
+ fun openProject(id: String) {
+  if(state.value.running || id==state.value.project) return
+  save()
+  val j=runCatching { JSONObject(File(folder,"$id.json").readText()) }.getOrNull() ?: return
+  clearHistory()
+  val cues=cuesOf(j.optJSONArray("cues"))
+  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
+  refreshProjects()
+ }
+ fun deleteProject(id: String) {
+  if(id==state.value.project) return
+  File(folder,"$id.json").delete(); refreshProjects()
+ }
+
  @Synchronized fun save() {
   val s = state.value
-  val o=s.options
-  val j=JSONObject().put("uri",s.uri?:"").put("name",s.name).put("model",s.selectedModel).put("running",s.running).put("resume",s.resumeMs?:-1L)
-   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
-   .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text).apply { if(it.doubt.isNotEmpty()) put("doubt",JSONArray(it.doubt)); if(it.lang.isNotEmpty()) put("lang",it.lang) }) } })
+  val j=JSONObject().put("model",s.selectedModel).put("running",s.running).put("project",s.project).put("options",optionsJson(s.options))
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
+  runCatching { if(s.project.isNotBlank()) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L) }
+  scope.launch { refreshProjects() }
  }
 }
 /** Big-core count: Snapdragon 8 Gen 2 (S23 Ultra) has 1+2+2 fast cores and 3 efficiency
@@ -224,7 +361,7 @@ object NativeEngine {
  init { System.loadLibrary("whisperstudio") }
  external fun reset()
  external fun cancel()
- external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, callback: Callback)
+ external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)
  interface Callback {
   /** confidence: one value 0-100 per whitespace-separated word of the text. */
   fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, language: String)

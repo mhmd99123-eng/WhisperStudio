@@ -179,7 +179,7 @@ std::vector<studio::SpeechWindow> fixedWindows(const float *pcm, size_t total) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
-extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jobject cb) {
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jlongArray ranges,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
  const char *vad_path = env->GetStringUTFChars(vad_model, nullptr);
  const char *prompt_text = env->GetStringUTFChars(prompt, nullptr);
@@ -202,13 +202,26 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const int level=std::clamp<int>(quality,0,2); // 0 fast, 1 balanced, 2 accurate
   const int preset=std::clamp<int>(enhance,0,3);
   const size_t from = resume_ms > 0 ? static_cast<size_t>(resume_ms) * 16 : 0;
+  // Refinement: only these source ranges (ms pairs) are transcribed, e.g. one
+  // cue re-run with a larger model. No speech map or second pass is needed.
+  std::vector<studio::SpeechWindow> only;
+  if (ranges && env->GetArrayLength(ranges) >= 2) {
+   std::vector<jlong> values(static_cast<size_t>(env->GetArrayLength(ranges)));
+   env->GetLongArrayRegion(ranges, 0, static_cast<jsize>(values.size()), values.data());
+   for (size_t i = 0; i + 1 < values.size(); i += 2) {
+    const size_t a = static_cast<size_t>(std::max<jlong>(0, values[i])) * 16, z = std::min(total, static_cast<size_t>(std::max<jlong>(0, values[i + 1])) * 16);
+    if (z > a + 1600) only.push_back({a, z, true});
+   }
+   only = studio::merge_ranges(only, 16000 / 2);
+  }
+  const bool partial = !only.empty();
 
   // 1) Speech map of the whole file (Silero), before the model is loaded so
   //    only one large allocation is resident at a time.
   const int sensitivity_index = std::clamp<int>(preset == studio::EnhanceWhisper ? std::max<int>(sensitivity, 2) : sensitivity, 0, 2);
   std::vector<studio::SpeechWindow> tight, padded, loose;
   bool haveSpeechMap=false;
-  if (vad) {
+  if (vad && !partial) {
    studio::VadModel detector(nullptr, whisper_vad_free);
    try { detector = studio::load_vad(vad_path, 2); } catch (const std::exception &) {}
    if (detector) {
@@ -231,7 +244,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // "multi": the language is identified for every window. Shorter windows,
   // cut at pauses, make each window more likely to hold a single language.
   const bool multi = std::string(lang) == "multi";
-  if (haveSpeechMap) {
+  if (partial) {
+   // Each requested range as one window (split at quiet points if long).
+   for (const auto &r : only) {
+    size_t origin = r.start;
+    while (origin < r.end) {
+     size_t end = std::min(r.end, origin + size_t(28 * 16000));
+     if (end < r.end) { const size_t cut = studio::quietest_point(audio.data, end - 5 * 16000, end); if (cut > origin + 16000) end = cut; }
+     windows.push_back({origin, end, true});
+     origin = end;
+    }
+   }
+  } else if (haveSpeechMap) {
    const size_t pad = (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
    windows = multi ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
                    : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, 28 * 16000);
@@ -264,7 +288,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    throw std::runtime_error("No speech found. Raise the sensitivity or turn off silence skipping.");
   }
   size_t speechSamples=0; for (const auto &w : windows) speechSamples += w.end - w.start;
-  const bool rescue = second_pass && haveSpeechMap;
+  const bool rescue = second_pass && haveSpeechMap && !partial;
   const int mainShare = rescue ? 88 : 95; // progress share of the main pass after loading
 
   std::string detectedLanguage;

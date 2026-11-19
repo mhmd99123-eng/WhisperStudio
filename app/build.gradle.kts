@@ -11,8 +11,8 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio"
   minSdk = 31
   targetSdk = 35
-  versionCode = 7
-  versionName = "2.3.0"
+  versionCode = 8
+  versionName = "2.4.0"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=ON", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
@@ -20,8 +20,20 @@ android {
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
+ // One fixed debug key for every build (CI runners otherwise generate a new one each
+ // time, and Android refuses to install an update signed with a different key).
+ // This is a debug key with the standard "android" password, not a store release key.
+ signingConfigs {
+  getByName("debug") {
+   storeFile = file("debug.keystore")
+   storePassword = "android"
+   keyAlias = "androiddebugkey"
+   keyPassword = "android"
+  }
+ }
  buildTypes {
   debug {
+   signingConfig = signingConfigs.getByName("debug")
    // Allows a signed preview to coexist if the previous signing key is unavailable.
    if (providers.gradleProperty("studioParallelInstall").orNull == "true") {
     applicationIdSuffix = ".next"

@@ -32,6 +32,9 @@ class TranscriptionService : Service() {
         const val ACTION_CANCEL = "com.whisperstudio.CANCEL_TRANSCRIPTION"
         /** Continue an interrupted run from [StudioState.resumeMs] and keep its cues. */
         const val EXTRA_RESUME = "resume"
+        /** Re-transcribe only these ranges (ms pairs) with [EXTRA_MODEL]; results replace the cues there. */
+        const val EXTRA_RANGES = "ranges"
+        const val EXTRA_MODEL = "model"
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
         private const val CHANNEL = "transcription"
@@ -49,6 +52,9 @@ class TranscriptionService : Service() {
     private var lastNotificationMs = 0L
     private var decodeSeconds = 0.0
     private var resumeMs = 0L
+    private var ranges: LongArray? = null
+    @Volatile private var lastNativeStatus = ""
+    private val refined = mutableListOf<Cue>()
     private var runStarted = 0L
 
     override fun onBind(intent: Intent?) = null
@@ -80,8 +86,11 @@ class TranscriptionService : Service() {
 
         val session = Sessions.state.value
         val source = session.uri
-        val model = File(Models.directory, session.selectedModel)
-        if (source == null || session.selectedModel.isBlank() || !model.isFile) {
+        ranges = intent?.getLongArrayExtra(EXTRA_RANGES)?.takeIf { it.size >= 2 }
+        refined.clear()
+        val modelName = intent?.getStringExtra(EXTRA_MODEL)?.takeIf { ranges != null } ?: session.selectedModel
+        val model = File(Models.directory, modelName)
+        if (source == null || modelName.isBlank() || !model.isFile) {
             Sessions.update { it.copy(status = "اختر ملفاً ونموذجاً مثبتاً أولاً") }
             stopSelf()
             return START_NOT_STICKY
@@ -106,14 +115,18 @@ class TranscriptionService : Service() {
         runStarted = SystemClock.elapsedRealtime()
         val resumeFrom = if (autoResume || intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
         resumeMs = resumeFrom
+        val previousResume = session.resumeMs
         Sessions.update {
-            if (resumeFrom > 0) it.copy(running = true, progress = 0, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
-            else it.copy(running = true, cues = emptyList(), progress = 0, status = "تجهيز الصوت", resumeMs = null)
+            when {
+                ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} مقطع · ${Models.label(modelName)}")
+                resumeFrom > 0 -> it.copy(running = true, progress = 0, report = null, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
+                else -> it.copy(running = true, cues = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
+            }
         }
         worker = scope.launch {
             var failure: Exception? = null
             try {
-                withContext(Dispatchers.IO) { transcribe(session, Uri.parse(source), model) }
+                withContext(Dispatchers.IO) { transcribe(session.copy(selectedModel = modelName), Uri.parse(source), model) }
             } catch (e: CancellationException) {
                 if (!cancelled.get()) failure = e
             } catch (e: Exception) {
@@ -123,12 +136,17 @@ class TranscriptionService : Service() {
             } finally {
                 if (!destroyed) {
                     val error = failure
+                    val refine = ranges
+                    if (refine != null && error == null && !cancelled.get()) Sessions.replaceRanges(refine, refined.toList())
                     Sessions.update {
-                        val resume = it.cues.lastOrNull()?.endMs
+                        val resume = if (refine != null) previousResume else it.cues.lastOrNull()?.endMs
                         when {
+                            refine != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التحسين", resumeMs = resume)
+                            refine != null && error != null -> it.copy(running = false, status = "فشل التحسين: ${error.message.orEmpty()}", resumeMs = resume)
+                            refine != null -> it.copy(running = false, progress = 100, status = "حُسّن ${refined.size} مقطع · ${elapsed()}", resumeMs = resume)
                             cancelled.get() -> it.copy(running = false, status = "أُلغي · احتُفظ بالمقاطع المكتملة", resumeMs = resume)
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
-                            else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}")
+                            else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع · ${elapsed()}", report = Reports.of(it.cues, lastNativeStatus))
                         }
                     }
                     try {
@@ -217,16 +235,20 @@ class TranscriptionService : Service() {
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
                 if (Models.isEnglishOnly(session.selectedModel)) "" else settings.languages.joinToString(","),
+                ranges,
                 object : NativeEngine.Callback {
                     override fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, language: String) {
-                        val text = utf8.toString(Charsets.UTF_8).trim()
+                        val text = Cleanup.apply(utf8.toString(Charsets.UTF_8).trim(), settings)
                         // Words the model was unsure about, for review in the editor.
                         val words = text.split(Regex("\\s+")).size
                         val doubt = if (confidence.size == words) confidence.indices.filter { confidence[it] < DOUBT_PERCENT } else emptyList()
-                        batch += Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language)
+                        if (text.isBlank()) return
+                        val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language)
+                        if (ranges != null) refined += cue else batch += cue
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()
+                        lastNativeStatus = message
                         report(10 + percent * 9 / 10, message)
                     }
                     override fun onNotice(kind: Int) {

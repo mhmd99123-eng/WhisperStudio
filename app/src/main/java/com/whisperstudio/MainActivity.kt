@@ -192,13 +192,15 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  val context=LocalContext.current
  val scope=rememberCoroutineScope()
  var confirmStart by remember { mutableStateOf(false) }
- var confirmMedia by remember { mutableStateOf<Uri?>(null) }
+ var showProjects by remember { mutableStateOf(false) }
+ var shiftDialog by remember { mutableStateOf(false) }
  var exporting by remember { mutableStateOf(false) }
  val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
  val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
   if(uri!=null) {
    runCatching { context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-   if(s.cues.isNotEmpty()) confirmMedia=uri else scope.launch { selectMedia(context,uri) }
+   // A new file opens a new project; the current one stays in the library.
+   scope.launch { selectMedia(context,uri) }
   }
  }
  val problem = startProblem(s)
@@ -215,7 +217,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      Text("الملف",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
      Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
     }
-    FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "تغيير") }
+    TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("المشاريع") }
+    FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "ملف جديد") }
    }
   }
   // Current setup, one tap to change it
@@ -266,11 +269,19 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
    if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
   }
+  s.report?.let { report -> if(!s.running) Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) {
+   Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top) {
+    Column(Modifier.weight(1f)) { Text("تقرير الجودة",style=MaterialTheme.typography.titleSmall); Text(report,style=MaterialTheme.typography.bodySmall) }
+    TextButton(onClick={ Sessions.update { it.copy(report=null) } }) { Text("إخفاء") }
+   }
+  } }
   // Results
   var searching by rememberSaveable { mutableStateOf(false) }
   var reviewing by rememberSaveable { mutableStateOf(false) }
   var query by rememberSaveable { mutableStateOf("") }
   var exportMenu by remember { mutableStateOf(false) }
+  var refineFor by remember { mutableStateOf<List<Cue>?>(null) }
+  refineFor?.let { cues -> RefineDialog(s, cues, onDismiss={refineFor=null}) { model -> refineFor=null; start(context,permission,ranges=refineRanges(cues),model=model) } }
   fun save(format: ExportFormat, share: Boolean) {
    exporting=true; val cues=s.cues.toList()
    scope.launch {
@@ -286,29 +297,46 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
    val doubtful = s.cues.count { it.doubt.isNotEmpty() }
    if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing},label={Text("مراجعة · $doubtful")})
-   if(s.cues.isNotEmpty()) TextButton(onClick={ searching=!searching; if(!searching) query="" }) { Text(if(searching) "إغلاق البحث" else "بحث") }
+   if(!s.running && (s.canUndo || s.canRedo)) {
+    TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶") }
+    TextButton(enabled=s.canRedo,onClick={Sessions.redo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↷") }
+   }
+   if(s.cues.isNotEmpty()) TextButton(onClick={ searching=!searching; if(!searching) query="" }) { Text(if(searching) "إغلاق" else "بحث") }
    if(!s.running && s.cues.isNotEmpty()) Box {
     TextButton(enabled=!exporting,onClick={exportMenu=true}) { Text("حفظ ومشاركة ▾") }
     DropdownMenu(expanded=exportMenu,onDismissRequest={exportMenu=false}) {
      ExportFormat.entries.forEach { f -> DropdownMenuItem(text={Text("حفظ ${f.label}")},onClick={ exportMenu=false; save(f,false) }) }
      HorizontalDivider()
      DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
+     DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
      DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
       (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",Srt.renderText(s.cues)))
       Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
     }
    }
   }
-  if(searching) OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
-   placeholder={Text("ابحث في النص…")},supportingText={ if(query.isNotBlank()) Text("${s.cues.count { it.text.contains(query.trim(),ignoreCase=true) }} نتيجة") })
+  if(searching) {
+   var replacement by rememberSaveable { mutableStateOf("") }
+   OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
+    placeholder={Text("ابحث في النص…")},supportingText={ if(query.isNotBlank()) Text("${s.cues.count { it.text.contains(query.trim(),ignoreCase=true) }} نتيجة") })
+   if(!s.running) Row(verticalAlignment=Alignment.CenterVertically) {
+    OutlinedTextField(value=replacement,onValueChange={replacement=it},singleLine=true,modifier=Modifier.weight(1f),placeholder={Text("استبدال بـ…")})
+    TextButton(enabled=query.isNotBlank(),onClick={ val n=Sessions.replaceAll(query.trim(),replacement); Toast.makeText(context,"استُبدل في $n مقطع · ↶ للتراجع",Toast.LENGTH_SHORT).show() }) { Text("استبدال الكل") }
+   }
+  }
+  if(reviewing && !s.running) {
+   val doubtfulCues = s.cues.filter { it.doubt.isNotEmpty() }
+   if(doubtfulCues.isNotEmpty()) OutlinedButton(onClick={ refineFor=doubtfulCues },modifier=Modifier.fillMaxWidth()) { Text("تحسين المشكوك فيها بنموذج أكبر (${doubtfulCues.size})") }
+  }
   if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit,lines); Toast.makeText(context,"أُعيد ترتيب الأسطر · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
    Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,onSelect=onPlayCue)
+  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
- confirmMedia?.let { uri -> AlertDialog(onDismissRequest={confirmMedia=null},title={Text("فتح ملف جديد؟")},text={Text("سيُمسح تفريغ الملف الحالي. احفظ SRT أولاً للاحتفاظ بالتعديلات.")},confirmButton={TextButton(onClick={confirmMedia=null; scope.launch { selectMedia(context,uri) }}){Text("فتح الملف")}},dismissButton={TextButton(onClick={confirmMedia=null}){Text("إبقاء الجلسة")}}) }
+ if(showProjects) ProjectsDialog(s,onDismiss={showProjects=false},onNew={ showProjects=false; picker.launch(arrayOf("video/*","audio/*")) })
+ if(shiftDialog) ShiftDialog(onDismiss={shiftDialog=false})
 }
 
 private fun startProblem(s: StudioState): String? = when {
@@ -326,17 +354,20 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
     ?.use { if (it.moveToFirst()) it.getString(0) else null }
   }.getOrNull() ?: "ملف مختار"
  }
- Sessions.update {
-  if (it.running) it else it.copy(uri = uri.toString(), name = name, cues = emptyList(), progress = 0, status = "جاهز للتفريغ", resumeMs = null)
- }
+ val current = Sessions.state.value
+ // Same file and nothing transcribed yet: just keep the project.
+ if (current.cues.isEmpty() && (current.uri == null || current.uri == uri.toString())) Sessions.update { if (it.running) it else it.copy(uri = uri.toString(), name = name, status = "جاهز للتفريغ") }
+ else Sessions.newProject(uri.toString(), name)
 }
-private fun start(context: Context, permission: ActivityResultLauncher<String>, resume: Boolean = false) {
- startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
- runCatching { ContextCompat.startForegroundService(context, Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume)) }
+private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null) {
+ if (ranges == null) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
+ val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume)
+ if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
+ runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    permission?.launch(Manifest.permission.POST_NOTIFICATIONS)
    }
   }
   .onFailure { error -> Sessions.update { it.copy(status = "تعذّر البدء: ${error.message.orEmpty()}") } }
@@ -344,8 +375,18 @@ private fun start(context: Context, permission: ActivityResultLauncher<String>, 
 private enum class ExportFormat(val label: String, val extension: String, val mime: String) {
  Srt("SRT", "srt", "application/x-subrip"),
  Vtt("VTT · للويب ويوتيوب", "vtt", "text/vtt"),
- Txt("TXT · نص فقط", "txt", "text/plain");
- fun render(cues: List<Cue>) = when(this) { Srt -> com.whisperstudio.Srt.render(cues); Vtt -> com.whisperstudio.Srt.renderVtt(cues); Txt -> com.whisperstudio.Srt.renderText(cues) }
+ Ass("ASS · بالشكل والمكان", "ass", "text/x-ssa"),
+ Txt("TXT · نص فقط", "txt", "text/plain"),
+ Pdf("PDF · مستند بالتوقيتات", "pdf", "application/pdf");
+ fun write(cues: List<Cue>, title: String, out: java.io.OutputStream) {
+  val o = Sessions.state.value.options
+  when(this) {
+   Pdf -> Exporters.pdf(cues, title, out)
+   else -> out.bufferedWriter(Charsets.UTF_8).let { w -> w.write(when(this) {
+    Srt -> com.whisperstudio.Srt.render(cues); Vtt -> com.whisperstudio.Srt.renderVtt(cues)
+    Ass -> Exporters.ass(cues, o); else -> com.whisperstudio.Srt.renderText(cues) }); w.flush() }
+  }
+ }
 }
 private fun export(context: Context,cues: List<Cue>,source: String,format: ExportFormat): Pair<String,Uri> {
  val base=source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(80).ifBlank { "subtitles" }
@@ -355,16 +396,94 @@ private fun export(context: Context,cues: List<Cue>,source: String,format: Expor
   put(MediaStore.Downloads.DISPLAY_NAME,name); put(MediaStore.Downloads.MIME_TYPE,format.mime); put(MediaStore.Downloads.RELATIVE_PATH,"Download/WhisperStudio"); put(MediaStore.Downloads.IS_PENDING,1)
  })?:error("Cannot create subtitle file")
  try {
-  resolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(format.render(cues)) }?:error("Cannot write subtitle file")
+  resolver.openOutputStream(uri)?.use { format.write(cues, source, it) }?:error("Cannot write subtitle file")
   resolver.update(uri,ContentValues().apply { put(MediaStore.Downloads.IS_PENDING,0) },null,null)
  } catch(e: Exception) { resolver.delete(uri,null,null); throw e }
  return name to uri
+}
+
+// ───────────────────────── Projects, refining, timing ─────────────────────────
+
+@Composable private fun ProjectsDialog(s: StudioState, onDismiss: ()->Unit, onNew: ()->Unit) {
+ val projects by Sessions.projects.collectAsStateWithLifecycle()
+ var delete by remember { mutableStateOf<ProjectInfo?>(null) }
+ val format = remember { java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.US) }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("المشاريع")},text={
+  LazyColumn(Modifier.heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+   if(projects.isEmpty()) item { Text("لا توجد مشاريع محفوظة بعد.",style=MaterialTheme.typography.bodySmall) }
+   items(projects,key={it.id}) { p ->
+    val current = p.id==s.project
+    Surface(shape=MaterialTheme.shapes.medium,color=if(current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+     modifier=Modifier.fillMaxWidth().clickable(enabled=!current && !s.running) { Sessions.openProject(p.id); onDismiss() }) {
+     Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+       Text(p.name.ifBlank { "بدون اسم" },maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+       Text("${p.cues} مقطع · ${format.format(java.util.Date(p.updated))}"+(if(current) " · المفتوح الآن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if(!current) TextButton(onClick={delete=p}) { Text("حذف",color=MaterialTheme.colorScheme.error) }
+     }
+    }
+   }
+  }
+ },confirmButton={TextButton(enabled=!s.running,onClick=onNew){Text("مشروع جديد من ملف")}},dismissButton={TextButton(onClick=onDismiss){Text("إغلاق")}})
+ delete?.let { p -> AlertDialog(onDismissRequest={delete=null},title={Text("حذف المشروع؟")},text={Text(p.name)},
+  confirmButton={TextButton(onClick={ Sessions.deleteProject(p.id); delete=null }){Text("حذف")}},dismissButton={TextButton(onClick={delete=null}){Text("إلغاء")}}) }
+}
+
+/** Ranges to re-transcribe for these cues, with a little context on each side. */
+private fun refineRanges(cues: List<Cue>): LongArray {
+ val out = ArrayList<Long>()
+ cues.sortedBy { it.startMs }.forEach { c -> out += (c.startMs - 400).coerceAtLeast(0); out += c.endMs + 400 }
+ return out.toLongArray()
+}
+
+/** Pick a model to re-transcribe some cues with; results replace them in the same transcript. */
+@Composable private fun RefineDialog(s: StudioState, cues: List<Cue>, onDismiss: ()->Unit, onStart: (String)->Unit) {
+ val files by Models.files.collectAsStateWithLifecycle()
+ val sized = remember(files) { files.map { it to java.io.File(Models.directory, it).length() }.sortedByDescending { it.second } }
+ var choice by remember { mutableStateOf(sized.firstOrNull { it.first != s.selectedModel }?.first ?: sized.firstOrNull()?.first) }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("تحسين ${cues.size} مقطع")},text={
+  Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+   Hint("يعيد تفريغ هذه الأجزاء فقط بالنموذج المختار، وتُستبدل داخل نفس الترجمة. «↶» يرجعها كما كانت.")
+   sized.forEach { (f, bytes) ->
+    Row(Modifier.fillMaxWidth().clickable { choice=f }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+     RadioButton(selected=choice==f,onClick=null)
+     Column(Modifier.padding(start=8.dp)) {
+      Text(Models.label(f),style=MaterialTheme.typography.bodyMedium)
+      Text("${bytes/1048576} MB"+(if(f==s.selectedModel) " · المستخدم في التفريغ" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+     }
+    }
+   }
+   if(sized.size<2) Hint("نزّل نموذجاً أكبر (مثل Large v3 Turbo) من تبويب النماذج لنتيجة أفضل.")
+  }
+ },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let(onStart) }){Text("ابدأ التحسين")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
+}
+
+/** Move every cue earlier or later, e.g. when an imported translation is out of sync. */
+@Composable private fun ShiftDialog(onDismiss: ()->Unit) {
+ var total by remember { mutableLongStateOf(0L) }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("ضبط توقيت الترجمة كلها")},text={
+  Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+   Text((if(total>=0) "+" else "−")+String.format(java.util.Locale.US,"%.1f ث",kotlin.math.abs(total)/1000.0),style=MaterialTheme.typography.headlineSmall)
+   Hint("موجب: الترجمة تتأخر. سالب: تتقدم. يمكن التراجع بـ «↶».")
+   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+     listOf(-1000L to "−1s",-100L to "−0.1",100L to "+0.1",1000L to "+1s").forEach { (d,label) ->
+      OutlinedButton(onClick={ total+=d },contentPadding=PaddingValues(horizontal=8.dp)) { Text(label) }
+     }
+    }
+   }
+  }
+ },confirmButton={TextButton(enabled=total!=0L,onClick={ Sessions.shift(total); onDismiss() }){Text("تطبيق")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
 
 // ───────────────────────── Watch ─────────────────────────
 
 private object Playback {
  val position = kotlinx.coroutines.flow.MutableStateFlow(0L)
+ val speed = kotlinx.coroutines.flow.MutableStateFlow(1f)
+ /** Repeat the cue under the playhead. */
+ val loop = kotlinx.coroutines.flow.MutableStateFlow(false)
  var seek: ((Long) -> Unit)? = null
  /** Requested from another tab before the player exists. */
  var pendingSeek: Long? = null
@@ -418,8 +537,21 @@ private class CueTimeline(private val cues: List<Cue>) {
    Text(current.ifBlank { if(s.cues.isEmpty()) "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول" else "…" },
     modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.titleMedium.copy(textDirection=TextDirection.Content),textAlign=TextAlign.Center)
   }
+  PlaybackTools(s)
   BurnPanel(s)
   CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
+ }
+}
+
+/** Slower playback and looping the current cue, for checking hard passages. */
+@Composable private fun PlaybackTools(s: StudioState) {
+ val speed by Playback.speed.collectAsStateWithLifecycle()
+ val loop by Playback.loop.collectAsStateWithLifecycle()
+ CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+  Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+   listOf(0.5f,0.75f,1f,1.25f,1.5f).forEach { v -> FilterChip(selected=speed==v,onClick={ Playback.speed.value=v },label={Text("${v}x")}) }
+   FilterChip(selected=loop,enabled=s.cues.isNotEmpty(),onClick={ Playback.loop.value=!loop },label={Text("🔁 تكرار المقطع")})
+  }
  }
 }
 
@@ -540,10 +672,21 @@ private class CueTimeline(private val cues: List<Cue>) {
    player.release()
   }
  }
+ val speed by Playback.speed.collectAsStateWithLifecycle()
+ LaunchedEffect(player, speed) { player.setPlaybackSpeed(speed) }
+ var loopCue by remember { mutableStateOf<Cue?>(null) }
+ val cuesNow by rememberUpdatedState(s.cues)
  LaunchedEffect(player, owner) {
   owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
    while (isActive) {
     if (player.isPlaying) Playback.position.value = player.currentPosition
+    // Loop: jump back to the start of the cue that was playing when it ends.
+    if (Playback.loop.value && player.isPlaying) {
+     val now = player.currentPosition
+     val cue = loopCue?.takeIf { now in it.startMs - 200..it.endMs + 150 } ?: cuesNow.lastOrNull { it.startMs <= now && now < it.endMs }
+     loopCue = cue
+     if (cue != null && now >= cue.endMs) { player.seekTo(cue.startMs); Playback.position.value = cue.startMs }
+    } else loopCue = null
     delay(if (player.isPlaying) 50 else 250)
    }
   }
@@ -609,7 +752,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 // ───────────────────────── Cue list & editor ─────────────────────────
 
-@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, onSelect: (Long)->Unit) {
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
@@ -639,7 +782,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
    Surface(color=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().clickable {onSelect(c.startMs)}) {
     Row(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
      Column(Modifier.weight(1f)) {
-      Text("${i+1}  ·  ${range(c.startMs,c.endMs)}"+(if(severalLanguages && c.lang.isNotEmpty()) "  ·  ${c.lang.uppercase()}" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+      Text("${i+1}  ·  ${range(c.startMs,c.endMs)}"+(if(severalLanguages && c.lang.isNotEmpty()) "  ·  ${c.lang.uppercase()}" else "")+(if(c.refined) "  ·  مُحسّن" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
       // Each line follows its own script: English left-to-right, Arabic right-to-left.
       // Words the model was unsure about are underlined in amber for review.
       Text(if(c.doubt.isEmpty()) androidx.compose.ui.text.AnnotatedString(c.text) else highlightDoubt(c, doubtColor),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content),modifier=Modifier.fillMaxWidth())
@@ -649,7 +792,8 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
    }
   }
  }
- editing?.let { c -> CueEditor(c,onDismiss={editing=null},onSave={Sessions.edit(it);editing=null},onDelete={Sessions.delete(c.id);editing=null},onMerge={Sessions.merge(c.id);editing=null},canMerge=s.cues.lastOrNull()?.id!=c.id) }
+ editing?.let { c -> CueEditor(c,onDismiss={editing=null},onSave={Sessions.edit(it);editing=null},onDelete={Sessions.delete(c.id);editing=null},onMerge={Sessions.merge(c.id);editing=null},canMerge=s.cues.lastOrNull()?.id!=c.id,
+  onRefine=onRefine?.let { f -> { editing=null; f(c) } }) }
 }
 private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val doubt = c.doubt.toHashSet()
@@ -661,7 +805,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  }
  append(c.text.substring(last))
 }
-@Composable private fun CueEditor(c: Cue,onDismiss:()->Unit,onSave:(Cue)->Unit,onDelete:()->Unit,onMerge:()->Unit,canMerge: Boolean) {
+@Composable private fun CueEditor(c: Cue,onDismiss:()->Unit,onSave:(Cue)->Unit,onDelete:()->Unit,onMerge:()->Unit,canMerge: Boolean,onRefine: (()->Unit)? = null) {
  var text by remember(c.id) { mutableStateOf(c.text) }; var start by remember(c.id) { mutableStateOf(Srt.time(c.startMs)) }; var end by remember(c.id) { mutableStateOf(Srt.time(c.endMs)) }
  val a=Srt.parse(start);val b=Srt.parse(end);val valid=a!=null&&b!=null&&b>a&&text.isNotBlank()
  AlertDialog(onDismissRequest=onDismiss,title={Text("تعديل المقطع")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -669,6 +813,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   TimeField("البداية",start,{start=it}); TimeField("النهاية",end,{end=it})
   if(!valid) Text("الصيغة HH:MM:SS,mmm والنهاية بعد البداية.",color=MaterialTheme.colorScheme.error)
   Row { TextButton(onClick=onDelete) { Text("حذف",color=MaterialTheme.colorScheme.error) }; TextButton(onClick=onMerge,enabled=canMerge) {Text("دمج مع التالي")} }
+  if(onRefine!=null) OutlinedButton(onClick=onRefine,modifier=Modifier.fillMaxWidth()) { Text("إعادة تفريغه بنموذج أكبر") }
  }},confirmButton={TextButton(enabled=valid,onClick={onSave(c.copy(startMs=a!!,endMs=b!!,text=text.trim()))}){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
 @Composable private fun TimeField(label: String,value: String,onChange:(String)->Unit) {
@@ -813,6 +958,29 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Hint("سطران: الجملة المتصلة تبقى في مقطع واحد حتى سطرين، ولا تُقسم إلا عند نهاية جملة أو فاصلة أو توقف.")
    Toggle("مرور ثانٍ للأصوات الفائتة","بعد التفريغ يعود للأماكن التي فيها صوت يشبه الكلام ولم يُكتب لها شيء، ويعيد تفريغها بعد رفع الصوت. يضيف وقتاً قليلاً.",o.secondPass,enabled && o.vad) { v -> set { it.copy(secondPass=v) } }
   }
+  Section("التصحيح التلقائي") {
+   Toggle("حذف أصوات التردد","يحذف «آآ»، «اممم»، «uh»، «um» وما شابه من الترجمة الجديدة.",o.fillers,enabled) { v -> set { it.copy(fillers=v) } }
+   Text("شكل الأرقام",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    listOf(0 to "كما هي",1 to "123",2 to "١٢٣").forEach { (d,label) -> FilterChip(selected=o.digits==d,enabled=enabled,onClick={ set { it.copy(digits=d) } },label={Text(label)}) }
+   }
+   Text("قواعد الاستبدال",style=MaterialTheme.typography.bodyMedium)
+   o.rules.forEachIndexed { i, (from,to) ->
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("$from ← $to",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+     TextButton(enabled=enabled,onClick={ set { it.copy(rules=it.rules.filterIndexed { k,_ -> k!=i }) } }) { Text("حذف") }
+    }
+   }
+   var from by rememberSaveable { mutableStateOf("") }; var to by rememberSaveable { mutableStateOf("") }
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+    OutlinedTextField(value=from,onValueChange={from=it},singleLine=true,modifier=Modifier.weight(1f),placeholder={Text("واتس اب")})
+    Text("←")
+    OutlinedTextField(value=to,onValueChange={to=it},singleLine=true,modifier=Modifier.weight(1f),placeholder={Text("واتساب")})
+    TextButton(enabled=enabled && from.isNotBlank(),onClick={ set { it.copy(rules=it.rules+(from.trim() to to.trim())) }; from=""; to="" }) { Text("إضافة") }
+   }
+   Hint("تُطبَّق على كل تفريغ جديد. لتطبيقها على الترجمة الحالية:")
+   OutlinedButton(enabled=enabled && Cleanup.active(o) && s.cues.isNotEmpty(),onClick={ val n=Sessions.cleanup(); android.widget.Toast.makeText(context,"عُدّل $n مقطع · ↶ للتراجع",android.widget.Toast.LENGTH_SHORT).show() }) { Text("تطبيق على المقاطع الحالية") }
+  }
   Section("العمل في الخلفية") {
    val exempt = rememberBatteryExempt()
    SettingRow("استثناء من تحسين البطارية", if(exempt) "مفعّل · التفريغ والتنزيل يكملان والشاشة مطفأة" else "غير مفعّل · قد يوقف أندرويد التطبيق في الخلفية") {
@@ -877,7 +1045,10 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• أضف الأسماء والمصطلحات المتكررة في الإعدادات ليكتبها النموذج صح.")
   Hint("• الكلمات المسطّرة بالبرتقالي شكّ فيها النموذج؛ زر «مراجعة» يعرض مقاطعها فقط.")
   Hint("• للفيديو بأكثر من لغة: اللغة «متعدد اللغات» وحدّد اللغات الموجودة.")
-  Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً، أو يشارك الملف مباشرة.")
+  Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو ASS أو نصاً أو PDF، أو يشارك الملف مباشرة.")
+  Hint("• مقطع غير مضبوط؟ «تعديل» ← «إعادة تفريغه بنموذج أكبر»؛ يُستبدل داخل نفس الترجمة.")
+  Hint("• كل ملف مشروع مستقل: زر «المشاريع» يفتح أي تفريغ سابق.")
+  Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
   Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")

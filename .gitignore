@@ -10,3 +10,6 @@ local.properties
 
 .kotlin/
 .DS_Store
+
+# Fixed debug signing key (see app/build.gradle.kts)
+!app/debug.keystore
