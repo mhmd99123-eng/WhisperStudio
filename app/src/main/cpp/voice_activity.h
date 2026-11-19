@@ -1,6 +1,7 @@
 #pragma once
 
 #include "speech_window.h"
+#include "dsp.h"
 #include <whisper.h>
 #include <atomic>
 #include <cmath>
@@ -23,6 +24,7 @@ inline VadModel load_vad(const char *path, int threads) {
 struct SpeechMap {
     std::vector<SpeechWindow> tight;  // close to the spoken words: used to trim cue times
     std::vector<SpeechWindow> padded; // generous: used to choose transcription windows
+    std::vector<SpeechWindow> loose;  // "maybe speech", low threshold: rescues quiet and short sounds
 };
 
 namespace detail {
@@ -48,7 +50,7 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
     constexpr float thresholds[] = {0.6f, 0.45f, 0.3f};
     auto tight = whisper_vad_default_params();
     tight.threshold = thresholds[std::clamp(sensitivity, 0, 2)];
-    tight.min_speech_duration_ms = 120;
+    tight.min_speech_duration_ms = 60;
     tight.min_silence_duration_ms = 120;
     tight.max_speech_duration_s = 25.0f;
     tight.speech_pad_ms = 80;
@@ -56,6 +58,11 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
     auto padded = tight;
     padded.min_silence_duration_ms = 400;
     padded.speech_pad_ms = 250;
+    auto loose = tight;
+    loose.threshold = 0.15f;
+    loose.min_speech_duration_ms = 40;
+    loose.speech_pad_ms = 60;
+    std::vector<float> copy;
 
     // Blocks end on a 512-sample Silero frame boundary. Speech that crosses a
     // block edge is re-joined by merge_ranges below.
@@ -65,17 +72,25 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
         if (cancelled) return std::nullopt;
         const std::size_t count = std::min(block, total - origin);
         if (count < 512) break;
-        if (!whisper_vad_detect_speech(model, pcm + origin, static_cast<int>(count))) return std::nullopt;
+        // Silero sees a cleaned, level-raised copy so whispers and quiet speech
+        // register; recognition later uses its own (gentler) processing.
+        copy.assign(pcm + origin, pcm + origin + count);
+        highpass(copy.data(), copy.size());
+        compress(copy.data(), copy.size(), 0.08f, 6.f);
+        if (!whisper_vad_detect_speech(model, copy.data(), static_cast<int>(count))) return std::nullopt;
         using Segments = std::unique_ptr<whisper_vad_segments, decltype(&whisper_vad_free_segments)>;
         Segments a(whisper_vad_segments_from_probs(model, tight), whisper_vad_free_segments);
         Segments b(whisper_vad_segments_from_probs(model, padded), whisper_vad_free_segments);
-        if (!a || !b) return std::nullopt;
+        Segments c(whisper_vad_segments_from_probs(model, loose), whisper_vad_free_segments);
+        if (!a || !b || !c) return std::nullopt;
         detail::append_segments(a.get(), origin, total, map.tight);
         detail::append_segments(b.get(), origin, total, map.padded);
+        detail::append_segments(c.get(), origin, total, map.loose);
         progress(static_cast<int>(std::min<std::size_t>(100, (origin + count) * 100 / total)));
     }
     map.tight = merge_ranges(std::move(map.tight), 0);
     map.padded = merge_ranges(std::move(map.padded), WHISPER_SAMPLE_RATE / 5);
+    map.loose = merge_ranges(std::move(map.loose), 0);
     return map;
 }
 }

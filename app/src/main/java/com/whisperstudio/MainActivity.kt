@@ -84,6 +84,13 @@ private val languages = listOf(
  "so" to "Soomaali", "tl" to "Tagalog", "vi" to "Tiếng Việt", "th" to "ไทย", "az" to "Azərbaycan", "kk" to "Қазақ", "uz" to "Oʻzbek"
 )
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
+/** Audio preparation presets: label and what it does. */
+private val enhancements = listOf(
+ "بدون" to "الصوت كما هو.",
+ "خفيف" to "يزيل الطنين ويضبط مستوى الصوت. مناسب لأغلب الملفات.",
+ "همس" to "يرفع الأصوات الواطية بقوة ويرفع حساسية كشف الكلام. للهمس والكلام البعيد.",
+ "ضوضاء" to "يزيل الضوضاء الثابتة (مكيف، مروحة، زحمة) بعد أخذ بصمتها من فترات الصمت."
+)
 private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "متوازن"; else -> "دقيق" }
 
 /** Bidi-isolated so "start → end" never flips inside Arabic text. */
@@ -147,7 +154,8 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
  }
  val problem = startProblem(s)
  val limit = if(s.options.maxChars>0) s.options.maxChars else 42
- val hasLong = !s.running && s.cues.any { it.text.codePointCount(0,it.text.length) > limit }
+ val lines = s.options.lines
+ val hasLong = !s.running && s.cues.any { c -> c.text.lines().size > lines || c.text.lines().any { it.codePointCount(0,it.length) > limit } }
  Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Spacer(Modifier.height(2.dp))
   BatteryBanner()
@@ -166,6 +174,16 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
    AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.shortLabel(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis,style=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))},modifier=Modifier.weight(1.5f))
    AssistChip(onClick=onSettings,label={Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else ""),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1f))
    AssistChip(onClick=onSettings,label={Text(qualityName(s.options.quality),maxLines=1)},modifier=Modifier.weight(.8f))
+  }
+  // Audio preparation before recognition
+  Column {
+   Text("تحسين الصوت قبل التفريغ",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    enhancements.forEachIndexed { index, (label, _) ->
+     FilterChip(selected=s.options.enhance==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(enhance=index)) } },label={Text(label)})
+    }
+   }
+   Text(enhancements[s.options.enhance.coerceIn(0,3)].second,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
   }
   // Action
   if(s.running) {
@@ -217,8 +235,8 @@ private fun range(a: Long, b: Long) = "$isolateLtr${Srt.time(a)} → ${Srt.time(
   }
   if(searching) OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,modifier=Modifier.fillMaxWidth(),
    placeholder={Text("ابحث في النص…")},supportingText={ if(query.isNotBlank()) Text("${s.cues.count { it.text.contains(query.trim(),ignoreCase=true) }} نتيجة") })
-  if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit); Toast.makeText(context,"قُسّمت الجمل الطويلة · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
-   Text("تقسيم الجمل الطويلة (أقصى $limit حرف للسطر)")
+  if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit,lines); Toast.makeText(context,"أُعيد ترتيب الأسطر · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
+   Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
   else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",onSelect=onPlayCue)
@@ -560,7 +578,13 @@ private class CueTimeline(private val cues: List<Cue>) {
     listOf(0 to "بلا حد",32 to "32",42 to "42",60 to "60").forEach { (n,label) -> FilterChip(selected=o.maxChars==n,onClick={set { it.copy(maxChars=n) }},enabled=enabled,label={Text(label)}) }
    }
    Hint("أسطر أقصر = توقيت أدق لكل جملة. 42 حرفاً معيار الترجمة الشائع.")
-   Toggle("تعزيز الصوت المنخفض","يرفع الأصوات الخافتة قبل التفريغ.",o.boost,enabled) { v -> set { it.copy(boost=v) } }
+   Text("أسطر كل مقطع",style=MaterialTheme.typography.bodyMedium)
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FilterChip(selected=o.lines==2,onClick={set { it.copy(lines=2) }},enabled=enabled,label={Text("سطران · الجمل متصلة")})
+    FilterChip(selected=o.lines==1,onClick={set { it.copy(lines=1) }},enabled=enabled,label={Text("سطر واحد")})
+   }
+   Hint("سطران: الجملة المتصلة تبقى في مقطع واحد حتى سطرين، ولا تُقسم إلا عند نهاية جملة أو فاصلة أو توقف.")
+   Toggle("مرور ثانٍ للأصوات الفائتة","بعد التفريغ يعود للأماكن التي فيها صوت يشبه الكلام ولم يُكتب لها شيء، ويعيد تفريغها بعد رفع الصوت. يضيف وقتاً قليلاً.",o.secondPass,enabled && o.vad) { v -> set { it.copy(secondPass=v) } }
   }
   Section("العمل في الخلفية") {
    val exempt = rememberBatteryExempt()
@@ -622,7 +646,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• الأسرع: Small Q8 + وضع سريع. الأدق: Large v3 Turbo + وضع دقيق. Medium أبطأ من Turbo وأقل دقة.")
   Hint("• أضف الأسماء والمصطلحات المتكررة في الإعدادات ليكتبها النموذج صح.")
   Hint("• «حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً، أو يشارك الملف مباشرة.")
-  Hint("• إذا ضاع كلام هادئ أو همس: ارفع الحساسية أو فعّل «تعزيز الصوت المنخفض».")
+  Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
+  Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• إذا انقطع التنزيل أو التفريغ، يظهر زر «متابعة» ويكمل من حيث توقف.")
  }

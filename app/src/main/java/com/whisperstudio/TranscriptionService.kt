@@ -63,7 +63,18 @@ class TranscriptionService : Service() {
             if (worker == null) stopSelf() else requestCancellation()
             return START_NOT_STICKY
         }
-        if (worker != null) return START_NOT_STICKY
+        if (worker != null) return START_STICKY
+
+        // A null intent means Android killed the process mid-run and restarted this
+        // sticky service: continue automatically from the last saved cue (limited,
+        // so a file that crashes the engine cannot loop forever).
+        val prefs = getSharedPreferences("service", MODE_PRIVATE)
+        val autoResume = intent == null
+        if (autoResume) {
+            val attempts = prefs.getInt("auto_resume", 0)
+            if (Sessions.state.value.resumeMs == null || attempts >= 3) { stopSelf(); return START_NOT_STICKY }
+            prefs.edit().putInt("auto_resume", attempts + 1).apply()
+        } else prefs.edit().putInt("auto_resume", 0).apply()
 
         val session = Sessions.state.value
         val source = session.uri
@@ -91,10 +102,10 @@ class TranscriptionService : Service() {
         }
 
         runStarted = SystemClock.elapsedRealtime()
-        val resumeFrom = if (intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
+        val resumeFrom = if (autoResume || intent?.getBooleanExtra(EXTRA_RESUME, false) == true) session.resumeMs ?: 0L else 0L
         resumeMs = resumeFrom
         Sessions.update {
-            if (resumeFrom > 0) it.copy(running = true, progress = 0, status = "متابعة من ${Srt.time(resumeFrom)}", resumeMs = null)
+            if (resumeFrom > 0) it.copy(running = true, progress = 0, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
             else it.copy(running = true, cues = emptyList(), progress = 0, status = "تجهيز الصوت", resumeMs = null)
         }
         worker = scope.launch {
@@ -126,11 +137,15 @@ class TranscriptionService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private suspend fun transcribe(session: StudioState, uri: Uri, model: File) {
         val pcm = File.createTempFile("studio-audio-", ".pcm", cacheDir)
+        // Decoding, speech detection and inference (whose threads inherit this
+        // priority) should not be starved when the app is in the background.
+        val previousPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND) }
         try {
             Sessions.save()
             val started = SystemClock.elapsedRealtime()
@@ -155,6 +170,7 @@ class TranscriptionService : Service() {
             }
         } finally {
             pcm.delete()
+            runCatching { android.os.Process.setThreadPriority(previousPriority) }
         }
     }
 
@@ -169,16 +185,12 @@ class TranscriptionService : Service() {
             Sessions.addBatch(batch)
             batch.clear()
         }
-        // Inference threads inherit this priority; keep it high so the work is not
-        // starved when the app is in the background.
-        val previousPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
-        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND) }
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.boost, settings.quality,
+                settings.sensitivity, settings.enhance, settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else settings.language,
-                settings.threads, settings.maxChars, settings.snap, resumeMs,
+                settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
                 object : NativeEngine.Callback {
                     override fun onSegment(start: Long, end: Long, utf8: ByteArray) {
@@ -196,7 +208,6 @@ class TranscriptionService : Service() {
             )
         } finally {
             flush()
-            runCatching { android.os.Process.setThreadPriority(previousPriority) }
         }
     }
 

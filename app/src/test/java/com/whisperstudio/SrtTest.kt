@@ -43,4 +43,19 @@ class SrtTest {
   val c=Cue(startMs=0,endMs=900,text="مرحبا بكم")
   org.junit.Assert.assertEquals(listOf(c),Srt.split(c,42))
  }
+ @org.junit.Test fun twoLineLayoutKeepsSentenceTogether() {
+  val text="No, I'm not okay, honestly. It's a long story, but basically I lost my job and my car broke down on the same day."
+  val parts=Srt.split(Cue(startMs=0,endMs=12_000,text=text),42,2)
+  parts.forEach { c ->
+   val lines=c.text.lines()
+   org.junit.Assert.assertTrue(lines.size<=2)
+   lines.forEach { org.junit.Assert.assertTrue(it.length<=42) }
+  }
+  org.junit.Assert.assertEquals(text,parts.joinToString(" ") { it.text.replace('\n',' ') })
+  org.junit.Assert.assertTrue(parts.size<=3)
+ }
+ @org.junit.Test fun textExportFlattensLines() {
+  val t=Srt.renderText(listOf(Cue(startMs=0,endMs=1000,text="a b\nc d")))
+  org.junit.Assert.assertEquals("a b c d\n",t)
+ }
 }

@@ -1,0 +1,172 @@
+#pragma once
+// Speech enhancement applied before recognition. Everything runs on 16 kHz
+// mono float and keeps sample positions unchanged, so timestamps stay exact.
+#include "speech_window.h"
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <vector>
+
+namespace studio {
+
+// 2nd-order Butterworth high-pass: removes hum, wind and handling rumble that
+// carry no speech information below ~80 Hz.
+inline void highpass(float *x, std::size_t n, float cutoff = 80.f, float rate = 16000.f) {
+    const double w = 2 * M_PI * cutoff / rate, c = std::cos(w), s = std::sin(w), alpha = s / std::sqrt(2.0);
+    const double a0 = 1 + alpha;
+    const double b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, b2 = (1 + c) / 2 / a0, a1 = -2 * c / a0, a2 = (1 - alpha) / a0;
+    double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double y = b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x[i]; y2 = y1; y1 = y;
+        x[i] = static_cast<float>(y);
+    }
+}
+
+// Upward compressor (AGC): 20 ms RMS, fast attack, slow release, bounded gain,
+// hard limiter. Raises quiet and whispered passages towards normal speech.
+inline void compress(float *x, std::size_t n, float target = 0.09f, float max_gain = 12.f) {
+    std::vector<double> sum(n + 1, 0);
+    for (std::size_t i = 0; i < n; ++i) sum[i + 1] = sum[i] + double(x[i]) * x[i];
+    float gain = 1;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t a = i > 160 ? i - 160 : 0, z = std::min(n, i + 161);
+        const float rms = static_cast<float>(std::sqrt((sum[z] - sum[a]) / double(z - a)));
+        const float desired = rms < 0.00005f ? 1.f : std::clamp(target / rms, 1.f, max_gain);
+        gain += (desired - gain) * (desired < gain ? 0.02f : 0.001f);
+        x[i] = std::clamp(x[i] * gain, -0.98f, 0.98f);
+    }
+}
+
+// One gain for the whole window so the loudest speech sits near -20 dBFS RMS.
+inline void normalize(float *x, std::size_t n, float target = 0.1f, float max_gain = 8.f) {
+    constexpr std::size_t frame = 320;
+    std::vector<float> levels;
+    for (std::size_t o = 0; o + frame <= n; o += frame) {
+        double e = 0; for (std::size_t k = 0; k < frame; ++k) e += double(x[o + k]) * x[o + k];
+        levels.push_back(static_cast<float>(std::sqrt(e / frame)));
+    }
+    if (levels.empty()) return;
+    std::sort(levels.begin(), levels.end());
+    const float loud = levels[levels.size() * 9 / 10];
+    if (loud < 1e-5f) return;
+    const float g = std::clamp(target / loud, 0.5f, max_gain);
+    for (std::size_t i = 0; i < n; ++i) x[i] = std::clamp(x[i] * g, -0.98f, 0.98f);
+}
+
+// RMS of [from, to).
+inline float rms(const float *x, std::size_t from, std::size_t to) {
+    if (to <= from) return 0;
+    double e = 0; for (std::size_t i = from; i < to; ++i) e += double(x[i]) * x[i];
+    return static_cast<float>(std::sqrt(e / double(to - from)));
+}
+
+// Background level: a low percentile of 20 ms frame RMS outside detected speech.
+inline float noise_floor(const float *x, std::size_t total, const std::vector<SpeechWindow> &speech) {
+    constexpr std::size_t frame = 320;
+    std::vector<float> levels;
+    std::size_t next = 0;
+    // Sample at most ~20k frames spread over the file.
+    const std::size_t step = std::max<std::size_t>(frame, (total / 20000) / frame * frame);
+    for (std::size_t o = 0; o + frame <= total; o += step) {
+        while (next < speech.size() && speech[next].end <= o) ++next;
+        if (next < speech.size() && speech[next].start < o + frame) continue;
+        levels.push_back(rms(x, o, o + frame));
+    }
+    if (levels.size() < 10) return 0.0005f;
+    std::sort(levels.begin(), levels.end());
+    return std::max(0.00005f, levels[levels.size() * 3 / 10]);
+}
+
+// --- STFT noise reduction (Wiener-style spectral gating) ---------------------
+constexpr int kFft = 512, kHop = 256, kBins = kFft / 2 + 1;
+
+inline void fft(std::vector<std::complex<float>> &a, bool inverse) {
+    const int n = static_cast<int>(a.size());
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const float angle = 2 * static_cast<float>(M_PI) / len * (inverse ? 1 : -1);
+        const std::complex<float> wl(std::cos(angle), std::sin(angle));
+        for (int i = 0; i < n; i += len) {
+            std::complex<float> w(1);
+            for (int j = 0; j < len / 2; ++j) {
+                const auto u = a[i + j], v = a[i + j + len / 2] * w;
+                a[i + j] = u + v; a[i + j + len / 2] = u - v; w *= wl;
+            }
+        }
+    }
+    if (inverse) for (auto &v : a) v /= static_cast<float>(n);
+}
+
+inline const std::vector<float> &sqrt_hann() {
+    static const std::vector<float> w = [] {
+        std::vector<float> v(kFft);
+        for (int i = 0; i < kFft; ++i) v[i] = static_cast<float>(std::sqrt(0.5 - 0.5 * std::cos(2 * M_PI * i / kFft)));
+        return v;
+    }();
+    return w;
+}
+
+// Average noise power spectrum from non-speech parts of the file.
+inline std::vector<float> noise_profile(const float *x, std::size_t total, const std::vector<SpeechWindow> &speech) {
+    std::vector<float> psd(kBins, 0.f);
+    const auto &win = sqrt_hann();
+    std::vector<std::complex<float>> buf(kFft);
+    int frames = 0;
+    std::size_t next = 0;
+    const std::size_t step = std::max<std::size_t>(kFft, (total / 3000) / kHop * kHop);
+    for (std::size_t o = 0; o + kFft <= total; o += step) {
+        while (next < speech.size() && speech[next].end <= o) ++next;
+        if (next < speech.size() && speech[next].start < o + kFft) continue;
+        for (int i = 0; i < kFft; ++i) buf[i] = x[o + i] * win[i];
+        fft(buf, false);
+        for (int k = 0; k < kBins; ++k) psd[k] += std::norm(buf[k]);
+        ++frames;
+    }
+    if (frames < 8) return {};
+    for (auto &p : psd) p /= static_cast<float>(frames);
+    return psd;
+}
+
+// Suppresses stationary background noise. Gains are smoothed over time and
+// floored so speech is never gated hard, which keeps artefacts (that can hurt
+// recognition more than the noise itself) low.
+inline void denoise(float *x, std::size_t n, const std::vector<float> &noise, float strength = 1.5f, float floor = 0.15f) {
+    if (noise.size() != static_cast<std::size_t>(kBins) || n < static_cast<std::size_t>(kFft)) return;
+    const auto &win = sqrt_hann();
+    std::vector<float> out(n + kFft, 0.f), gain(kBins, 1.f);
+    std::vector<std::complex<float>> buf(kFft);
+    for (std::size_t o = 0; o < n; o += kHop) {
+        for (int i = 0; i < kFft; ++i) buf[i] = (o + i < n ? x[o + i] : 0.f) * win[i];
+        fft(buf, false);
+        for (int k = 0; k < kBins; ++k) {
+            const float power = std::norm(buf[k]) + 1e-12f;
+            const float g = std::max(floor, 1.f - strength * noise[k] / power);
+            gain[k] = 0.6f * gain[k] + 0.4f * g;
+            buf[k] *= gain[k];
+            if (k > 0 && k < kFft / 2) buf[kFft - k] = std::conj(buf[k]);
+        }
+        fft(buf, true);
+        for (int i = 0; i < kFft; ++i) out[o + i] += buf[i].real() * win[i];
+    }
+    for (std::size_t i = 0; i < n; ++i) x[i] = std::clamp(out[i], -0.98f, 0.98f);
+}
+
+enum Enhance { EnhanceNone = 0, EnhanceLight = 1, EnhanceWhisper = 2, EnhanceNoisy = 3 };
+
+// The preset chain applied to one transcription window (in place).
+inline void enhance(std::vector<float> &x, int preset, const std::vector<float> &noise) {
+    if (preset <= EnhanceNone || x.empty()) return;
+    highpass(x.data(), x.size());
+    if (preset == EnhanceNoisy && !noise.empty()) denoise(x.data(), x.size(), noise);
+    if (preset == EnhanceWhisper) compress(x.data(), x.size(), 0.09f, 12.f);
+    else if (preset == EnhanceNoisy) compress(x.data(), x.size(), 0.08f, 4.f);
+    else normalize(x.data(), x.size());
+}
+}

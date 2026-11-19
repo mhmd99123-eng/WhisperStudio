@@ -42,6 +42,21 @@ account, or audio upload. Internet is used only when downloading a model.
 - **Downloads**: four parallel HTTP Range segments with per-segment resume state, retries and
   a foreground service; whole-file SHA-256 check.
 - **Export**: SRT, VTT, TXT, share sheet; search in cues; cue text follows its own script direction.
+- **v2.2 quiet speech**: Silero runs on a high-passed, level-raised copy (min speech 60 ms) and
+  also yields a low-threshold "maybe speech" map; the hallucination filter drops text only over
+  background-level audio or for known credit phrases; repeated short replies are kept; a second
+  pass re-transcribes speech-like regions that produced no text, with strong gain and a relaxed
+  no-speech threshold.
+- **v2.2 layout**: words from all segments of a window are re-cut by dynamic programming into
+  cues of one or two balanced lines (≤ N letters each, ≤ 7 s, breaks preferred at sentence ends,
+  pauses and clauses; continuing sentences stay together), then trimmed to speech and extended
+  for readability (≥ 1 s, ~17 letters/s, ≤ 0.7 s after speech, 80 ms gap).
+- **v2.2 audio preparation**: presets none / light (high-pass + level) / whisper (high-pass +
+  upward compression, high sensitivity) / noisy (STFT Wiener-style reduction from a noise profile
+  taken in silent parts + gentle compression). Sample positions never move.
+- **v2.2 background**: the transcription service is sticky; if Android kills the process mid-run
+  it restarts and resumes from the last saved cue (at most three automatic attempts). Decoding and
+  detection also run at foreground thread priority.
 - **Help**: a short how-to on the empty Transcribe tab and behind «التعليمات» in the top bar.
 
 ## Use

@@ -14,7 +14,8 @@ data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long,
 /** quality: 0 fast, 1 balanced (default), 2 accurate (beam 5).
  * threads = 0 means automatic (fast cores currently available). maxChars = 0 keeps Whisper's sentence-length cues.
  * prompt: names and terms that bias recognition. translate: output English. */
-data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val boost: Boolean = false, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "") {
+/** enhance: 0 none, 1 light, 2 whisper, 3 noisy. lines: 1 or 2 per cue. secondPass: re-check quiet sounds that produced no text. */
+data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhance: Int = 1, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
@@ -38,9 +39,69 @@ object Srt {
   var lastEnd = -1L
   cues.sortedBy { it.startMs }.forEach { c ->
    if (lastEnd >= 0) append(if (c.startMs - lastEnd > 2000) "\n\n" else " ")
-   append(c.text.trim()); lastEnd = c.endMs
+   append(c.text.trim().replace('\n', ' ')); lastEnd = c.endMs
   }
   append('\n')
+ }
+ fun render(cues: List<Cue>): String = cues.sortedBy { it.startMs }.mapIndexed { i,c -> "${i+1}\n${time(c.startMs)} --> ${time(c.endMs)}\n${c.text.trim()}\n" }.joinToString("\n")
+ fun validate(cue: Cue): Boolean = cue.startMs >= 0 && cue.endMs > cue.startMs && cue.text.isNotBlank()
+
+ private fun letters(s: String) = s.codePointCount(0, s.length)
+ private val clauseEnd = Regex("[.,!?:;،؛؟…]$")
+
+ /** Re-lays out an already transcribed cue: at most [lines] lines of [maxChars]
+  * letters per cue, balanced lines, breaks preferred at punctuation, no lone last
+  * word. Time is shared by letter count. Cues that already fit are returned as is. */
+ fun split(cue: Cue, maxChars: Int, lines: Int = 1): List<Cue> {
+  val words = cue.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+  val total = letters(words.joinToString(" "))
+  val capacity = maxChars * lines.coerceIn(1, 2)
+  if (maxChars <= 0 || words.size < 2 || (total <= capacity && cue.text.lines().all { letters(it) <= maxChars } && cue.text.lines().size <= lines)) return listOf(cue)
+  val n = words.size
+  val target = total.toDouble() / ((total + capacity - 1) / capacity)
+  val best = DoubleArray(n + 1) { 1e18 }; val from = IntArray(n + 1); best[0] = 0.0
+  for (i in 1..n) {
+   var length = -1
+   for (j in i - 1 downTo 0) {
+    length += letters(words[j]) + 1
+    if (length > capacity && j < i - 1) break
+    var cost = (length - target) * (length - target) + 60.0
+    if (i - j == 1) cost += 500.0
+    if (i < n && clauseEnd.containsMatchIn(words[i - 1])) cost -= 250.0
+    if (best[j] + cost < best[i]) { best[i] = best[j] + cost; from[i] = j }
+   }
+  }
+  val groups = mutableListOf<List<String>>()
+  var i = n
+  while (i > 0) { groups.add(0, words.subList(from[i], i)); i = from[i] }
+  val span = cue.endMs - cue.startMs
+  var before = 0
+  var start = cue.startMs
+  return groups.mapIndexed { index, group ->
+   val flat = group.joinToString(" ")
+   before += letters(flat) + 1
+   val end = if (index == groups.lastIndex) cue.endMs else cue.startMs + span * before / (total + 1)
+   Cue(startMs = start, endMs = maxOf(end, start + 1), text = if (lines >= 2) twoLines(group, maxChars) else flat).also { start = it.endMs }
+  }
+ }
+
+ /** Balanced break into two lines when one line is too long. */
+ fun twoLines(words: List<String>, maxChars: Int): String {
+  val flat = words.joinToString(" ")
+  if (letters(flat) <= maxChars || words.size < 2) return flat
+  val total = letters(flat)
+  var bestCut = 1; var bestCost = Double.MAX_VALUE; var left = -1
+  for (k in 0 until words.size - 1) {
+   left += letters(words[k]) + 1
+   val right = total - left - 1
+   var cost = kotlin.math.abs(left - right).toDouble()
+   if (left > maxChars) cost += 1000.0 * (left - maxChars)
+   if (right > maxChars) cost += 1000.0 * (right - maxChars)
+   if (clauseEnd.containsMatchIn(words[k])) cost -= 12.0
+   if (k == 0 || k == words.size - 2) cost += 25.0
+   if (cost < bestCost) { bestCost = cost; bestCut = k + 1 }
+  }
+  return words.subList(0, bestCut).joinToString(" ") + "\n" + words.subList(bestCut, words.size).joinToString(" ")
  }
  fun render(cues: List<Cue>): String = cues.sortedBy { it.startMs }.mapIndexed { i,c -> "${i+1}\n${time(c.startMs)} --> ${time(c.endMs)}\n${c.text.trim()}\n" }.joinToString("\n")
  fun validate(cue: Cue): Boolean = cue.startMs >= 0 && cue.endMs > cue.startMs && cue.text.isNotBlank()
@@ -99,7 +160,7 @@ object Sessions {
    val a=j.optJSONArray("cues")?:JSONArray()
    val cues=(0 until a.length()).map { val v=a.getJSONObject(it); Cue(v.getString("id"),v.getLong("start"),v.getLong("end"),v.getString("text")) }
    val o=j.optJSONObject("options")?:JSONObject()
-   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),o.optBoolean("boost"),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt","")),
+   mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true)),
     resumeMs=(if(j.optBoolean("running")) cues.lastOrNull()?.endMs else j.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
     status=if(j.optBoolean("running")) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
@@ -120,9 +181,9 @@ object Sessions {
  }
  fun edit(cue: Cue) { if(Srt.validate(cue)) update { it.copy(cues=it.cues.map { old -> if(old.id==cue.id) cue else old }.sortedBy(Cue::startMs)) } }
  /** Splits every over-long cue; returns how many cues were added. */
- fun splitLong(maxChars: Int): Int {
+ fun splitLong(maxChars: Int, lines: Int): Int {
   var added = 0
-  update { s -> s.copy(cues = s.cues.flatMap { c -> Srt.split(c, maxChars).also { added += it.size - 1 } }) }
+  update { s -> s.copy(cues = s.cues.flatMap { c -> Srt.split(c, maxChars, lines).also { added += it.size - 1 } }) }
   return added
  }
  fun delete(id: String) = update { it.copy(cues=it.cues.filterNot { c -> c.id==id }) }
@@ -135,7 +196,7 @@ object Sessions {
   val s = state.value
   val o=s.options
   val j=JSONObject().put("uri",s.uri?:"").put("name",s.name).put("model",s.selectedModel).put("running",s.running).put("resume",s.resumeMs?:-1L)
-   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("boost",o.boost).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
+   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
    .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
  }
@@ -158,7 +219,7 @@ object NativeEngine {
  init { System.loadLibrary("whisperstudio") }
  external fun reset()
  external fun cancel()
- external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, boost: Boolean, quality: Int, language: String, threads: Int, maxChars: Int, snap: Boolean, resumeMs: Long, translate: Boolean, prompt: String, callback: Callback)
+ external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, callback: Callback)
  interface Callback {
   fun onSegment(start: Long, end: Long, utf8: ByteArray)
   fun onProgress(percent: Int, message: String)
