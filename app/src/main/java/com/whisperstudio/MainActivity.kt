@@ -19,6 +19,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -126,11 +130,29 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  val performance by Performance.on.collectAsStateWithLifecycle()
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
  var help by rememberSaveable { mutableStateOf(false) }
- if (performance && (s.running || burn.running)) { PerformanceScreen(s, burn) { Performance.on.value = false }; return }
+ val busy = s.running || burn.running
+ // Left alone during a job: keep the screen from timing out and, after 30 s
+ // without a touch, switch to the black performance screen (all cores stay on).
+ val activity = androidx.activity.compose.LocalActivity.current
+ val lifecycle = LocalLifecycleOwner.current.lifecycle
+ var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
+ val auto = busy && s.options.autoPerformance && !performance
+ DisposableEffect(auto, activity) {
+  if (auto) activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+  onDispose { if (auto) activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+ }
+ LaunchedEffect(auto, lastTouch) {
+  if (!auto) return@LaunchedEffect
+  delay(30_000)
+  if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) Performance.on.value = true
+ }
+ if (performance && busy) { PerformanceScreen(s, burn) { Performance.on.value = false; lastTouch = System.currentTimeMillis() }; return }
  // The job ended while the performance screen was off: reset the switch.
  LaunchedEffect(performance, s.running, burn.running) { if (performance && !s.running && !burn.running) Performance.on.value = false }
  Scaffold(
-  modifier=Modifier.fillMaxSize(),
+  modifier=Modifier.fillMaxSize().pointerInput(Unit) {
+   awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); lastTouch = System.currentTimeMillis() } }
+  },
   topBar={
    Surface { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {
@@ -407,6 +429,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  val scope = rememberCoroutineScope()
  val burn by Burns.state.collectAsStateWithLifecycle()
  var open by rememberSaveable { mutableStateOf(false) }
+ DisposableEffect(open) { BurnUi.editing.value = open; onDispose { BurnUi.editing.value = false } }
  var pending by remember { mutableStateOf<Pair<String,List<Cue>>?>(null) }
  val o = s.options
  fun set(f: (Options)->Options) = Sessions.update { it.copy(options=f(it.options)) }
@@ -437,7 +460,23 @@ private class CueTimeline(private val cues: List<Cue>) {
      listOf("صغير","متوسط","كبير").forEachIndexed { i, label -> FilterChip(selected=o.burnSize==i,enabled=!burn.running,onClick={ set { it.copy(burnSize=i) } },label={Text(label)}) }
      FilterChip(selected=!o.burnBox,enabled=!burn.running,onClick={ set { it.copy(burnBox=false) } },label={Text("حدود")})
      FilterChip(selected=o.burnBox,enabled=!burn.running,onClick={ set { it.copy(burnBox=true) } },label={Text("صندوق")})
-     FilterChip(selected=o.burnRaised,enabled=!burn.running,onClick={ set { it.copy(burnRaised=!it.burnRaised) } },label={Text("أعلى قليلاً")})
+    }
+    Text("المكان: اسحب الترجمة على الفيديو، أو اختر:",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     listOf("أسفل" to 0.88f,"فوق الأسفل" to 0.72f,"الوسط" to 0.5f,"أعلى" to 0.12f).forEach { (label,y) ->
+      FilterChip(selected=kotlin.math.abs(o.burnY-y)<0.01f && o.burnX==0f,enabled=!burn.running,onClick={ set { it.copy(burnX=0f,burnY=y) } },label={Text(label)})
+     }
+    }
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("↕",modifier=Modifier.width(24.dp))
+     Slider(value=o.burnY,onValueChange={ v -> set { it.copy(burnY=v) } },valueRange=0f..1f,enabled=!burn.running,modifier=Modifier.weight(1f))
+    }
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("↔",modifier=Modifier.width(24.dp))
+     // Sliders run left-to-right like the picture.
+     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+      Slider(value=o.burnX,onValueChange={ v -> set { it.copy(burnX=v) } },valueRange=-1f..1f,enabled=!burn.running,modifier=Modifier.weight(1f))
+     }
     }
     if(burn.running) {
      LinearProgressIndicator(progress={burn.progress/100f},modifier=Modifier.fillMaxWidth())
@@ -448,7 +487,7 @@ private class CueTimeline(private val cues: List<Cue>) {
      }
     } else {
      Button(enabled=s.cues.isNotEmpty() && !s.running,onClick={
-      BurnService.start(context, BurnStyle(o.burnSize,o.burnBox,o.burnRaised))
+      BurnService.start(context, BurnStyle(o.burnSize,o.burnBox,o.burnX,o.burnY))
      },modifier=Modifier.fillMaxWidth()) { Text("حرق الترجمة في الفيديو") }
      if(burn.message.isNotBlank()) Text(burn.message,style=MaterialTheme.typography.bodySmall)
      burn.output?.let { uri -> Row {
@@ -472,6 +511,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  val owner=LocalLifecycleOwner.current
  val player=remember(s.uri) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(s.uri!!));prepare() } }
  var error by remember(s.uri) { mutableStateOf<String?>(null) }
+ var videoSize by remember(s.uri) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
  DisposableEffect(player, owner) {
   Playback.pendingSeek?.let { player.seekTo(it); player.play(); Playback.pendingSeek = null }
   Playback.position.value = player.currentPosition
@@ -482,6 +522,10 @@ private class CueTimeline(private val cues: List<Cue>) {
   val listener = object : Player.Listener {
    override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
     error = e.localizedMessage
+   }
+   // Display size (rotation already applied), to place the preview exactly on the picture.
+   override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+    if (size.width > 0 && size.height > 0) videoSize = androidx.compose.ui.unit.IntSize((size.width * size.pixelWidthHeightRatio).toInt(), size.height)
    }
    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
     Playback.position.value = newPosition.positionMs
@@ -508,20 +552,58 @@ private class CueTimeline(private val cues: List<Cue>) {
  val timeline = remember(s.cues) { CueTimeline(s.cues) }
  val text by remember(timeline) { derivedStateOf { timeline.textAt(position.value) } }
  // Video surfaces and transport controls stay left-to-right.
+ val positioning by BurnUi.editing.collectAsStateWithLifecycle()
  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-  Box(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
+  BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black)) {
    AndroidView(factory={PlayerView(it).apply { this.player=player; useController=true }},update={it.player=player},modifier=Modifier.fillMaxSize())
-   // Preview mirrors the burn style (size, outline or box, position).
-   val o = s.options
-   val base = MaterialTheme.typography.bodyLarge
-   if(text.isNotBlank()) Text(text,maxLines=3,overflow=TextOverflow.Ellipsis,
-    modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=if(o.burnRaised) 90.dp else 42.dp,start=12.dp,end=12.dp)
-     .then(if(o.burnBox) Modifier.background(Color.Black.copy(alpha=.66f),RoundedCornerShape(6.dp)) else Modifier).padding(horizontal=8.dp,vertical=4.dp),
-    color=Color.White,textAlign=TextAlign.Center,
-    style=base.copy(textDirection=TextDirection.Content,fontWeight=FontWeight.Bold,fontSize=base.fontSize*burnTextScale(o.burnSize),
-     shadow=if(o.burnBox) null else androidx.compose.ui.graphics.Shadow(Color.Black,androidx.compose.ui.geometry.Offset(0f,0f),8f)))
+   SubtitlePreview(if(text.isBlank() && positioning) "اسحب الترجمة إلى المكان المناسب" else text, s.options, videoSize, constraints.maxWidth, constraints.maxHeight, positioning)
    error?.let {Text(it,Modifier.align(Alignment.Center).background(Color.Black).padding(8.dp),color=MaterialTheme.colorScheme.error)}
   }
+ }
+}
+
+/** True while the burn panel is open: the preview text can then be dragged. */
+private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(false) }
+
+/** The subtitle exactly as it will be burned: same size relative to the video,
+ * same outline or box, same place. Drag it to move it. */
+@Composable private fun SubtitlePreview(text: String, o: Options, video: androidx.compose.ui.unit.IntSize, boxWidth: Int, boxHeight: Int, draggable: Boolean) {
+ if (text.isBlank() || boxWidth == 0 || boxHeight == 0) return
+ val vw = if (video.width > 0) video.width.toFloat() else 16f
+ val vh = if (video.height > 0) video.height.toFloat() else 9f
+ val scale = minOf(boxWidth / vw, boxHeight / vh)
+ val rectW = vw * scale; val rectH = vh * scale
+ val left = (boxWidth - rectW) / 2f; val top = (boxHeight - rectH) / 2f
+ val density = androidx.compose.ui.platform.LocalDensity.current
+ // The burn sizes text from the smaller video side; do the same on screen.
+ val px = minOf(rectW, rectH) * SubtitleLook.sizes[o.burnSize.coerceIn(0, 2)]
+ val size = with(density) { px.toSp() }
+ val base = MaterialTheme.typography.bodyLarge.copy(fontSize = size, lineHeight = size * 1.2f, fontWeight = FontWeight.Bold, textDirection = TextDirection.Content, textAlign = TextAlign.Center)
+ val latest by rememberUpdatedState(o)
+ Box(Modifier
+  .layout { measurable, constraints ->
+   val placeable = measurable.measure(androidx.compose.ui.unit.Constraints(maxWidth = (rectW * SubtitleLook.maxWidth).toInt().coerceAtLeast(1)))
+   val cx = left + (o.burnX + 1f) / 2f * rectW
+   val cy = top + o.burnY * rectH
+   val x = (cx - placeable.width / 2f).coerceIn(left, (left + rectW - placeable.width).coerceAtLeast(left))
+   val y = (cy - placeable.height / 2f).coerceIn(top, (top + rectH - placeable.height).coerceAtLeast(top))
+   layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x.toInt(), y.toInt()) }
+  }
+  .then(if (draggable) Modifier.pointerInput(rectW, rectH) {
+   detectDragGestures { change, drag ->
+    change.consume()
+    val current = latest
+    Sessions.update { it.copy(options = it.options.copy(
+     burnX = (current.burnX + drag.x / (rectW / 2f)).coerceIn(-1f, 1f),
+     burnY = (current.burnY + drag.y / rectH).coerceIn(0f, 1f))) }
+   }
+  } else Modifier)
+  .then(if (o.burnBox) Modifier.background(Color.Black.copy(alpha = .66f), RoundedCornerShape(6.dp)) else Modifier)
+  .then(if (draggable) Modifier.border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(6.dp)) else Modifier)
+  .padding(horizontal = with(density) { (px * 0.35f).toDp() }, vertical = with(density) { (px * 0.15f).toDp() })
+ ) {
+  if (!o.burnBox) Text(text, color = Color.Black, style = base.copy(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
+  Text(text, color = Color.White, style = base)
  }
 }
 
@@ -737,6 +819,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     if(!exempt) TextButton(onClick={ Power.request(context) }) { Text("السماح") }
    }
    Hint("في سامسونج أيضاً: الإعدادات ← العناية بالجهاز ← البطارية ← حدود استخدام الخلفية، وتأكد أن WhisperStudio ليس ضمن التطبيقات النائمة.")
+   Toggle("وضع الأداء تلقائياً","أثناء التفريغ أو الحرق، إذا تُرك الجوال 30 ثانية تتحول الشاشة إلى سوداء خافتة بدل أن تنطفئ، فيبقى التطبيق على كل الأنوية. المس الشاشة للخروج.",o.autoPerformance,true) { v -> set { it.copy(autoPerformance=v) } }
+   Hint("للأفضل: العناية بالجهاز ← الأداء ← «قياسي» لا «خفيف»، وضع الجوال على سطح بارد بلا غطاء أثناء الملفات الطويلة.")
   }
   Section("الخصوصية") {
    Hint("كل التفريغ يتم على جهازك. الإنترنت يُستخدم فقط لتنزيل النماذج.")

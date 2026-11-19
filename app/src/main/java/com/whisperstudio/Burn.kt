@@ -55,8 +55,18 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.min
 
-/** Look of burned-in subtitles. size: 0 small, 1 medium, 2 large. */
-data class BurnStyle(val size: Int = 1, val box: Boolean = false, val raised: Boolean = false)
+/** Look of burned-in subtitles. size: 0 small, 1 medium, 2 large.
+ * x: -1 left … 1 right, y: 0 top … 1 bottom — the centre of the text block. */
+data class BurnStyle(val size: Int = 1, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f)
+
+/** Shared by the burn and the preview so both produce the same picture. */
+internal object SubtitleLook {
+ val sizes = floatArrayOf(0.042f, 0.052f, 0.064f)
+ /** Text size in video pixels for a frame of [width]×[height]. */
+ fun textPx(size: Int, width: Int, height: Int) = min(width, height) * sizes[size.coerceIn(0, 2)]
+ const val maxWidth = 0.9f
+ const val stroke = 0.14f
+}
 
 data class BurnState(val running: Boolean = false, val progress: Int = 0, val message: String = "", val output: Uri? = null, val outputName: String = "")
 
@@ -70,26 +80,32 @@ object Burns {
  * GPU composites it onto every frame. Android's text layout handles Arabic
  * shaping and right-to-left order. */
 @OptIn(UnstableApi::class)
-internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, height: Int, private val style: BurnStyle) : BitmapOverlay() {
+internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, private val height: Int, private val style: BurnStyle) : BitmapOverlay() {
  private val cues = cues.sortedBy { it.startMs }
  private val starts = LongArray(this.cues.size) { this.cues[it].startMs * 1000 }
  private val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
  private var key = ""
  private var current = empty
- private val base = min(width, height).toFloat()
- private val textSize = base * floatArrayOf(0.042f, 0.052f, 0.064f)[style.size.coerceIn(0, 2)]
+ private val textSize = SubtitleLook.textPx(style.size, width, height)
  private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
   color = Color.WHITE; this.textSize = this@SubtitleOverlay.textSize
   typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
  }
  private val stroke = TextPaint(fill).apply {
-  color = Color.BLACK; this.style = Paint.Style.STROKE; strokeWidth = textSize * 0.14f; strokeJoin = Paint.Join.ROUND
+  color = Color.BLACK; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
  }
  private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 0, 0) }
- private val settings: OverlaySettings = StaticOverlaySettings.Builder()
-  .setBackgroundFrameAnchor(0f, if (style.raised) -0.62f else -0.88f)
-  .setOverlayFrameAnchor(0f, -1f)
-  .build()
+ private var settings: OverlaySettings = place(1, 1)
+
+ /** Centre of the text at the chosen point, kept fully inside the frame. */
+ private fun place(bitmapWidth: Int, bitmapHeight: Int): OverlaySettings {
+  val limitX = (1f - bitmapWidth.toFloat() / width).coerceAtLeast(0f)
+  val limitY = (1f - bitmapHeight.toFloat() / height).coerceAtLeast(0f)
+  return StaticOverlaySettings.Builder()
+   .setOverlayFrameAnchor(0f, 0f)
+   .setBackgroundFrameAnchor(style.x.coerceIn(-limitX, limitX), (1f - 2f * style.y).coerceIn(-limitY, limitY))
+   .build()
+ }
 
  private fun activeText(timeUs: Long): String {
   var low = 0; var high = starts.size
@@ -108,21 +124,25 @@ internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, height: 
 
  override fun getBitmap(presentationTimeUs: Long): Bitmap {
   val text = activeText(presentationTimeUs)
-  if (text != key) { key = text; current = if (text.isEmpty()) empty else render(text) }
+  if (text != key) { key = text; current = if (text.isEmpty()) empty else render(text); settings = place(current.width, current.height) }
   return current
  }
 
  override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
  private fun render(text: String): Bitmap {
-  val maxWidth = (width * 0.9f).toInt()
+  val maxWidth = (width * SubtitleLook.maxWidth).toInt()
   fun layout(paint: TextPaint) = StaticLayout.Builder.obtain(text, 0, text.length, paint, maxWidth)
    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f, 1.05f).build()
   val main = layout(fill)
   val pad = (textSize * 0.35f).toInt()
-  val bitmap = Bitmap.createBitmap(width, main.height + pad * 2, Bitmap.Config.ARGB_8888)
+  // Bitmap as wide as the text itself, so it can be placed anywhere.
+  var contentWidth = 0f
+  for (line in 0 until main.lineCount) contentWidth = maxOf(contentWidth, main.getLineWidth(line))
+  val bitmapWidth = (contentWidth + pad * 2).toInt().coerceIn(1, width)
+  val bitmap = Bitmap.createBitmap(bitmapWidth, main.height + pad * 2, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(bitmap)
-  canvas.translate(((width - maxWidth) / 2).toFloat(), pad.toFloat())
+  canvas.translate((bitmapWidth - maxWidth) / 2f, pad.toFloat())
   if (style.box) {
    for (line in 0 until main.lineCount) {
     val r = RectF(main.getLineLeft(line) - pad, main.getLineTop(line).toFloat() - pad * 0.4f, main.getLineRight(line) + pad, main.getLineBottom(line) + pad * 0.4f)
@@ -140,13 +160,13 @@ internal class SubtitleOverlay(cues: List<Cue>, private val width: Int, height: 
 @OptIn(UnstableApi::class)
 class BurnService : Service() {
  companion object {
-  const val EXTRA_SIZE = "size"; const val EXTRA_BOX = "box"; const val EXTRA_RAISED = "raised"
+  const val EXTRA_SIZE = "size"; const val EXTRA_BOX = "box"; const val EXTRA_X = "x"; const val EXTRA_Y = "y"
   private const val ACTION_CANCEL = "com.whisperstudio.CANCEL_BURN"
   private const val CHANNEL = "burn"
   private const val NOTIFICATION_ID = 3
   fun start(context: Context, style: BurnStyle) = runCatching {
    ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java)
-    .putExtra(EXTRA_SIZE, style.size).putExtra(EXTRA_BOX, style.box).putExtra(EXTRA_RAISED, style.raised))
+    .putExtra(EXTRA_SIZE, style.size).putExtra(EXTRA_BOX, style.box).putExtra(EXTRA_X, style.x).putExtra(EXTRA_Y, style.y))
   }
   fun cancel(context: Context) { context.startService(Intent(context, BurnService::class.java).setAction(ACTION_CANCEL)) }
  }
@@ -180,7 +200,8 @@ class BurnService : Service() {
   } catch (e: RuntimeException) {
    Burns.update { BurnState(message = "تعذّر بدء الحرق: ${e.message.orEmpty()}") }; finish(); return START_NOT_STICKY
   }
-  val style = BurnStyle(intent?.getIntExtra(EXTRA_SIZE, 1) ?: 1, intent?.getBooleanExtra(EXTRA_BOX, false) ?: false, intent?.getBooleanExtra(EXTRA_RAISED, false) ?: false)
+  val style = BurnStyle(intent?.getIntExtra(EXTRA_SIZE, 1) ?: 1, intent?.getBooleanExtra(EXTRA_BOX, false) ?: false,
+   intent?.getFloatExtra(EXTRA_X, 0f) ?: 0f, intent?.getFloatExtra(EXTRA_Y, 0.88f) ?: 0.88f)
   runCatching { begin(source, session.name, session.cues.toList(), style) }.onFailure { e ->
    Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish()
   }
@@ -303,5 +324,3 @@ class BurnService : Service() {
  }
 }
 
-/** Preview text scale matching the burn sizes. */
-internal fun burnTextScale(size: Int) = floatArrayOf(0.85f, 1f, 1.25f)[size.coerceIn(0, 2)]

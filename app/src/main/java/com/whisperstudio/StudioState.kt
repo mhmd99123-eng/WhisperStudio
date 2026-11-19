@@ -19,7 +19,10 @@ data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long,
 data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val enhance: Int = 1, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true,
  /** Languages the video may contain; detection is limited to these when set. */
  val languages: List<String> = emptyList(),
- val burnSize: Int = 1, val burnBox: Boolean = false, val burnRaised: Boolean = false) {
+ /** Burned subtitle placement on the video: x -1 (left) … 1 (right), y 0 (top) … 1 (bottom), centre of the text. */
+ val burnSize: Int = 1, val burnBox: Boolean = false, val burnX: Float = 0f, val burnY: Float = 0.88f,
+ /** Switch to the black performance screen when the phone is left alone during a job. */
+ val autoPerformance: Boolean = true) {
  val accurate get() = quality == 2
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
@@ -159,7 +162,8 @@ object Sessions {
    val o=j.optJSONObject("options")?:JSONObject()
    mutable.value=StudioState(uri=j.optString("uri").ifBlank { null },name=j.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1).coerceIn(0,3),o.optBoolean("gpu", false) && !j.optBoolean("running"),(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
     o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
-    o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optBoolean("burnRaised")),
+    o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
+    o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true)),
     resumeMs=(if(j.optBoolean("running")) cues.lastOrNull()?.endMs else j.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
     status=if(j.optBoolean("running")) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
@@ -197,7 +201,7 @@ object Sessions {
   val s = state.value
   val o=s.options
   val j=JSONObject().put("uri",s.uri?:"").put("name",s.name).put("model",s.selectedModel).put("running",s.running).put("resume",s.resumeMs?:-1L)
-   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnRaised",o.burnRaised).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
+   .put("options",JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("enhance",o.enhance).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap))
    .put("cues",JSONArray().apply { s.cues.forEach { put(JSONObject().put("id",it.id).put("start",it.startMs).put("end",it.endMs).put("text",it.text).apply { if(it.doubt.isNotEmpty()) put("doubt",JSONArray(it.doubt)); if(it.lang.isNotEmpty()) put("lang",it.lang) }) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
  }
