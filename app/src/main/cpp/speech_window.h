@@ -141,6 +141,30 @@ inline bool snap_to_speech(const std::vector<SpeechWindow> &speech, long long &s
     return true;
 }
 
+// Speech with no words near it (gap fill): the parts of [speech] farther than [margin] from
+// every word in [words], merged when closer than [join], kept from [minimum] long.
+inline std::vector<SpeechWindow> wordless_speech(const std::vector<SpeechWindow> &speech, std::vector<SpeechWindow> words,
+                                                 std::size_t margin, std::size_t join, std::size_t minimum, std::size_t from = 0) {
+    for (auto &w : words) { w.start = w.start > margin ? w.start - margin : 0; w.end += margin; }
+    words = merge_ranges(std::move(words), 0);
+    std::vector<SpeechWindow> out;
+    std::size_t k = 0;
+    for (auto r : speech) {
+        if (r.end <= from) continue;
+        r.start = std::max(r.start, from);
+        while (k < words.size() && words[k].end <= r.start) ++k;
+        std::size_t cursor = r.start;
+        for (std::size_t j = k; j < words.size() && words[j].start < r.end; ++j) {
+            if (words[j].start > cursor) out.push_back({cursor, words[j].start, true});
+            cursor = std::max(cursor, words[j].end);
+        }
+        if (cursor < r.end) out.push_back({cursor, r.end, true});
+    }
+    out = merge_ranges(std::move(out), join);
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const SpeechWindow &w) { return w.end - w.start < minimum; }), out.end());
+    return out;
+}
+
 // Fraction of [start, end) covered by detected speech.
 inline double speech_coverage(const std::vector<SpeechWindow> &speech, long long start, long long end) {
     if (end <= start) return 0;

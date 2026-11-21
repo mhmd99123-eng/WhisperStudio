@@ -68,6 +68,90 @@ object Refine {
  }
 }
 
+/** Words heard when a stretch of speech that produced no words was read again on its own
+ * (gap fill, Parakeet). Times are absolute ms, a start and an end per word (may be empty). */
+data class Gap(val start: Long, val end: Long, val words: List<String>, val times: List<Long> = emptyList(), val confidence: List<Int> = emptyList())
+
+/** Gap fill: the words found in a gap are offered as a suggestion that puts them, in time
+ * order, into the cue around them (or a new cue where there was none). Nothing changes
+ * until the user accepts it. */
+object Gaps {
+ const val LABEL = "سد الثغرات"
+ private class W(val text: String, val start: Long, val end: Long, val doubt: Boolean)
+ private val edge = Regex("""^[\p{P}\p{S}]+|[\p{P}\p{S}]+$""")
+ private fun bare(word: String) = edge.replace(word, "").lowercase()
+
+ /** A cue's words on the source timeline: its own word timing when it lines up, otherwise
+  * spread over the cue by letters. */
+ private fun wordsOf(c: Cue): List<W> {
+  val ws = c.wordList()
+  if (c.timed()) return ws.mapIndexed { i, w -> W(w, c.startMs + c.words[2 * i], c.startMs + c.words[2 * i + 1], i in c.doubt) }
+  val total = ws.sumOf { it.length + 1 }.coerceAtLeast(1)
+  val span = c.endMs - c.startMs
+  var before = 0
+  return ws.mapIndexed { i, w ->
+   val a = c.startMs + span * before / total
+   before += w.length + 1
+   W(w, a, c.startMs + span * before / total, i in c.doubt)
+  }
+ }
+
+ private fun wordsOf(g: Gap, doubtPercent: Int): List<W> {
+  val n = g.words.size
+  val timed = g.times.size == n * 2
+  val sure = g.confidence.size == n
+  val span = (g.end - g.start).coerceAtLeast(1)
+  return g.words.mapIndexed { i, w ->
+   val a = if (timed) g.times[2 * i] else g.start + span * i / n
+   val z = if (timed) g.times[2 * i + 1] else g.start + span * (i + 1) / n
+   W(w, a, maxOf(a, z), sure && g.confidence[i] < doubtPercent)
+  }
+ }
+
+ fun suggestions(cues: List<Cue>, gaps: List<Gap>, maxChars: Int, lines: Int, doubtPercent: Int = 40): List<Suggestion> {
+  val sorted = cues.sortedBy { it.startMs }
+  // Each gap widened to the cues it touches; gaps that share cues become one suggestion.
+  class Group(var start: Long, var end: Long, val gaps: MutableList<Gap>)
+  val groups = ArrayList<Group>()
+  for (g in gaps.filter { it.words.isNotEmpty() && it.end > it.start }.sortedBy { it.start }) {
+   var a = g.start; var b = g.end
+   for (c in sorted) if (c.endMs > g.start && c.startMs < g.end) { a = minOf(a, c.startMs); b = maxOf(b, c.endMs) }
+   val last = groups.lastOrNull()
+   if (last != null && a < last.end) { last.start = minOf(last.start, a); last.end = maxOf(last.end, b); last.gaps += g }
+   else groups += Group(a, b, mutableListOf(g))
+  }
+  val out = ArrayList<Suggestion>()
+  for (group in groups) {
+   // Exactly the cues that accepting replaces (same rule as acceptSuggestions).
+   val old = Refine.inside(cues, group.start, group.end).sortedBy { it.startMs }
+   val existing = old.flatMap(::wordsOf)
+   // A word the main pass already wrote at that moment is not added twice.
+   val fresh = group.gaps.flatMap { wordsOf(it, doubtPercent) }
+    .filterNot { f -> existing.any { e -> bare(e.text) == bare(f.text) && kotlin.math.abs(e.start - f.start) < 500 } }
+   if (fresh.none { bare(it.text).isNotEmpty() }) continue
+   val all = (existing + fresh).sortedBy { it.start }
+   val previousEnd = sorted.lastOrNull { it.endMs <= group.start && it !in old }?.endMs ?: 0L
+   val nextStart = sorted.firstOrNull { it.startMs >= group.end && it !in old }?.startMs ?: Long.MAX_VALUE
+   val start = maxOf(previousEnd, minOf(old.firstOrNull()?.startMs ?: Long.MAX_VALUE, all.first().start))
+   // A cue of only new words stays on screen long enough to read (not past the next cue).
+   val end = minOf(nextStart, maxOf(old.lastOrNull()?.endMs ?: 0L, all.last().end, start + if (old.isEmpty()) 900 else 1))
+   if (end <= start) continue
+   val span = (end - start).toInt()
+   val base = old.firstOrNull() ?: Cue(startMs = start, endMs = end, text = "")
+   val merged = base.copy(id = java.util.UUID.randomUUID().toString(), startMs = start, endMs = end,
+    text = all.joinToString(" ") { it.text },
+    words = all.flatMap { listOf((it.start - start).toInt().coerceIn(0, span), (it.end - start).toInt().coerceIn(0, span)) },
+    doubt = all.indices.filter { all[it].doubt }, refined = false, speaker2 = -1, turn = 0, overlap = false, ai = false, before = "")
+   val laid = Srt.split(merged, maxChars, lines)
+   val before = old.joinToString(" ") { Proofread.flat(it.text) }
+   val after = laid.joinToString(" ") { Proofread.flat(it.text) }
+   if (Speakers.words(before) == Speakers.words(after)) continue
+   out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, LABEL)
+  }
+  return out
+ }
+}
+
 /** Turning the assistant's reply into safe corrections (no Android needed, unit-tested). */
 object Proofread {
  private val numbered = Regex("""^\s*(\d+)\s*[|｜:]\s?(.*)$""")

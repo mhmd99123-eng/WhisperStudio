@@ -55,9 +55,11 @@ struct Bridge {
  bool rescue = false;
  std::string language;                                    // language of the current window
  std::string rescueLabel;                                 // "3/12" during the second pass
+ std::vector<studio::SpeechWindow> *words = nullptr;      // gap fill only: where each written word is
 };
 
-void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf, const std::vector<int64_t> &times) {
+// [method]: the callback to call (default: onSegment, a finished cue).
+void emit(Bridge &b, long long start, long long end, const std::string &text, const std::vector<float> &conf, const std::vector<int64_t> &times, jmethodID method = nullptr) {
  if (end <= start || text.empty()) return;
  jbyteArray bytes=b.env->NewByteArray(static_cast<jsize>(text.size()));
  b.env->SetByteArrayRegion(bytes,0,static_cast<jsize>(text.size()),reinterpret_cast<const jbyte *>(text.data()));
@@ -72,7 +74,7 @@ void emit(Bridge &b, long long start, long long end, const std::string &text, co
  jintArray wordTimes=b.env->NewIntArray(static_cast<jsize>(ms.size()));
  if (!ms.empty()) b.env->SetIntArrayRegion(wordTimes,0,static_cast<jsize>(ms.size()),ms.data());
  jstring language=b.env->NewStringUTF(b.language.c_str());
- b.env->CallVoidMethod(b.callback,b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes,confidence,wordTimes,language);
+ b.env->CallVoidMethod(b.callback,method ? method : b.segment,static_cast<jlong>(start*1000/16000),static_cast<jlong>(end*1000/16000),bytes,confidence,wordTimes,language);
  b.env->DeleteLocalRef(bytes); b.env->DeleteLocalRef(confidence); b.env->DeleteLocalRef(wordTimes); b.env->DeleteLocalRef(language);
  if (b.env->ExceptionCheck()) cancelled=true;
 }
@@ -111,6 +113,7 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
   b.covered.push_back({static_cast<size_t>(start), static_cast<size_t>(end), true});
   auto segment = studio::words_of_segment(s.pieces, start, end);
   if (segment.empty()) segment = studio::words_of_segment({{" " + s.text, start, end}}, start, end);
+  if (b.words) for (const auto &w : segment) b.words->push_back({static_cast<size_t>(std::max<int64_t>(0, w.start)), static_cast<size_t>(std::max<int64_t>(w.end, w.start + 1)), true});
   if (b.max_chars <= 0) {
    // The model's own segments, unchanged (one cue each).
    studio::LaidCue cue{s.text, start, end};
@@ -260,6 +263,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // KeepAll: nothing is skipped. The speech map still places window edges on pauses and the
   // cues are timed by it and by loudness, but the stretches between speech are transcribed too.
   constexpr int KeepAll = 16;
+  // GapFill (Parakeet): after the passes, speech with no words near it is read again on its
+  // own and what is heard there goes to onGap (suggestions), never straight into the cues.
+  constexpr int GapFill = 32;
   const int flags = enhance & studio::EnhanceMask;
   const bool forced = (enhance & ForceSpeech) != 0;
   const bool keepAll = (enhance & KeepAll) != 0;
@@ -398,6 +404,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    const double expected = static_cast<double>(speechSamples) / std::max<double>(1.0, static_cast<double>(speechSamples + uncovered / 2 + speechSamples / 10));
    mainShare = std::clamp(static_cast<int>(90 * expected), 60, 88);
   }
+  // Gap fill runs last (95-99%); the app asks for it only with a Parakeet model.
+  const bool gapFill = (enhance & GapFill) != 0 && !partial && std::string(m).find("parakeet") != std::string::npos;
+  if (gapFill && !rescue) mainShare = 88;
 
   std::string detectedLanguage;
   std::map<std::string, size_t> languageSamples; // speech per language, for the summary
@@ -430,6 +439,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
    if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
   }
+  // Gap fill: where each written word is, from the main and second passes.
+  std::vector<studio::SpeechWindow> wordSpans;
+  const jmethodID gapMethod = gapFill && pk ? env->GetMethodID(cls, "onGap", "(JJ[B[B[ILjava/lang/String;)V") : nullptr;
+  if (gapFill && pk && !gapMethod && env->ExceptionCheck()) env->ExceptionClear();
+  if (gapMethod) b.words = &wordSpans;
   const bool auto_language = std::string(lang) == "auto" || multi;
   // Parakeet picks the language itself: a fixed choice is only a label for the cues.
   const char *selected_language = pk ? (auto_language ? nullptr : lang) : whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
@@ -594,6 +608,53 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     b.rescueLabel = std::to_string(++rescueIndex) + "/" + std::to_string(rescueCount);
     run(w.start, w.end, 5 + mainShare + static_cast<int>(rescued * (95 - mainShare) / std::max<size_t>(1, rescueSamples)), true);
     rescued += w.end - w.start;
+   }
+  }
+
+  // 6) Gap fill (Parakeet). In a window with two languages the model tends to carry on in
+  // one and drop the words of the other. Speech with no word near it is read again on its
+  // own (half a second of context each side), where the model hears it fresh. Only the
+  // words inside the gap are reported, to onGap; the cues above are not touched.
+  if (gapMethod && !cancelled) {
+   const auto &speech = haveSpeechMap ? tight : loud;
+   auto holes = studio::wordless_speech(speech, wordSpans, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
+   holes.erase(std::remove_if(holes.begin(), holes.end(), [&](const studio::SpeechWindow &h) {
+    return studio::rms(audio.data, h.start, h.end) < b.floor * 2.0f; }), holes.end());
+   // Bounded like the second pass: at most a quarter of the speech (at least 60 s).
+   const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
+   size_t planned = 0, count = 0;
+   for (const auto &h : holes) { if (planned >= cap) break; planned += h.end - h.start; ++count; }
+   holes.resize(count);
+   size_t index = 0;
+   for (const auto &h : holes) {
+    if (cancelled) break;
+    const int n_threads = threadCount();
+    const int percent = 95 + static_cast<int>(4 * index / std::max<size_t>(1, holes.size()));
+    ++index;
+    status(percent, "سد الثغرات " + std::to_string(index) + "/" + std::to_string(holes.size()) + " · Parakeet");
+    const size_t a = h.start > 8000 ? h.start - 8000 : 0, z = std::min(total, h.end + 8000);
+    std::vector<float> buffer(audio.data + a, audio.data + z);
+    studio::enhance(buffer, flags, noise);
+    if (buffer.size() < 16000 * 12 / 10) buffer.resize(16000 * 12 / 10, 0.f);
+    auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+    pp.n_threads = n_threads; pp.no_context = true;
+    pp.abort_callback = abortRun; pp.abort_callback_user_data = nullptr;
+    if (parakeet_full(pk, pp, buffer.data(), static_cast<int>(buffer.size())) != 0 || cancelled) continue;
+    std::string text; std::vector<float> conf; std::vector<int64_t> times;
+    long long first = -1, last = -1;
+    for (const auto &s : parakeetSegments(pk, static_cast<int64_t>(a), static_cast<int64_t>(z))) {
+     for (const auto &w : studio::words_of_segment(s.pieces, s.start, s.end)) {
+      const long long middle = (w.start + w.end) / 2;
+      if (middle < static_cast<long long>(h.start) - 1600 || middle > static_cast<long long>(h.end) + 1600) continue;
+      const std::string word = studio::trim(w.text);
+      if (word.empty()) continue;
+      if (!text.empty()) text += ' ';
+      text += word; conf.push_back(w.p); times.push_back(w.start); times.push_back(w.end);
+      if (first < 0) first = w.start;
+      last = std::max<long long>(last, w.end);
+     }
+    }
+    if (!text.empty()) emit(b, first, std::max(last, first + 1), text, conf, times, gapMethod);
    }
   }
   } while (false);

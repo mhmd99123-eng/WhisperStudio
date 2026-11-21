@@ -112,6 +112,15 @@ account, or audio upload. Internet is used only when downloading a model.
   paths as Whisper's. Vulkan is no longer built. The context assistant is retired from the menus.
   `tools/english_check.py` (CI) compares Parakeet, Turbo and CrisperWhisper Turbo on the same
   English clips: plain, swear words, fillers, names, a quiet copy, and word timing.
+- **v2.13 gap fill (Parakeet, off by default)**: Parakeet v3 is not tuned for code-switching
+  and can drop the words of the second language in a mixed window. With *gap fill* on, after
+  the passes the speech map minus the written words (0.15 s margin, at least 0.35 s, at most a
+  quarter of the speech) is read again on its own with half a second of context; only the words
+  inside each gap are reported (`onGap`) and become suggestions that put them, in time order,
+  into the cue around them or a new cue. The main pass is unchanged and nothing is written
+  until accepted. `tools/parakeet_check.py` (CI) found no clip-length text loss in whisper.cpp's
+  Parakeet (every remainder of floor(samples/160) mod 8, unlike another port) and compares
+  re-reading Spanish stretches of a mixed clip with Parakeet and Turbo.
 
 ## Use
 

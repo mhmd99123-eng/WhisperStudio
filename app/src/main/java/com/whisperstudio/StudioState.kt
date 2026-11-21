@@ -59,13 +59,17 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  val sleepAfter: Boolean = true,
  /** Skip nothing: the stretches between detected speech are transcribed too (cues still timed
   * by the speech map and by loudness). Slower; for voices the speech detector misses. */
- val keepAll: Boolean = false) {
+ val keepAll: Boolean = false,
+ /** Gap fill (Parakeet): after the run, speech that got no words is read again on its own and
+  * the words found there come back as suggestions. For videos that mix two languages. */
+ val gapFill: Boolean = false) {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
   * (the AI filter cleans the audio beforehand). */
  fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
- /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing. */
- fun engineFlags(forced: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0)
+ /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing; 32: gap
+  * fill ([gaps]: the run is a full Parakeet transcription). */
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0)
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
@@ -292,11 +296,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
@@ -576,6 +580,8 @@ object NativeEngine {
   /** confidence: one value 0-100 per whitespace-separated word of the text. */
   /** wordTimes: absolute start/end ms of each word (may be empty). */
   fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
+  /** Gap fill: words heard in speech that got no words (same layout as [onSegment]); a suggestion, not a cue. */
+  fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
   fun onProgress(percent: Int, message: String)
   /** 1 = the GPU backend failed on this device; it was switched off. */
   fun onNotice(kind: Int)

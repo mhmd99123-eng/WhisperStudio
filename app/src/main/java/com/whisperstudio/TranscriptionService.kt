@@ -71,6 +71,10 @@ class TranscriptionService : Service() {
     private var runStarted = 0L
     private var speakersOnly = false
     @Volatile private var speakerNote: String? = null
+    /** Gap fill: words the engine heard in speech that got none (main run), and what was offered. */
+    private val gapsFound = ArrayList<Gap>()
+    @Volatile private var gapNote: String? = null
+    @Volatile private var gapAdded = 0
     /** The run was started for [ranges] (refinement or a picked stretch), not a whole file. */
     private var refineRun = false
     private var region = false
@@ -125,6 +129,7 @@ class TranscriptionService : Service() {
         speakersOnly = intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true && !autoResume
         bench = intent?.getBooleanExtra(EXTRA_BENCH, false) == true && !autoResume && !refineRun
         speakerNote = null; smartNote = null; smartPhase = false; mainDone = false; offsetMs = 0L
+        gapsFound.clear(); gapNote = null; gapAdded = 0
         refined.clear()
         emitted = BooleanArray((ranges?.size ?: 0) / 2)
         suggested = 0
@@ -221,8 +226,8 @@ class TranscriptionService : Service() {
                                 status = (if (suggested > 0) "$suggested اقتراح تحسين بانتظار مراجعتك" else "لم يغيّر النموذج الأكبر شيئاً") + " · ${elapsed()}")
                             cancelled.get() -> it.copy(running = false, status = if (mainDone) "أُلغي التفريغ الذكي · التفريغ نفسه مكتمل" else "أُلغي · احتُفظ بالمقاطع المكتملة", resumeMs = resume)
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
-                            else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus), voices, speakerNote, smartNote).joinToString("\n"))
+                            else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus), voices, speakerNote, gapNote, smartNote).joinToString("\n"))
                         }
                     }
                     // Queue: start the next file in this same service, keeping it in the foreground.
@@ -351,6 +356,7 @@ class TranscriptionService : Service() {
             }
             withEngine { infer(run, model, speech) }
             mainDone = !cancelled.get() && !refineRun
+            if (mainDone && o.gapFill && Models.isParakeet(session.selectedModel)) offerGaps(o)
             smartModel?.takeIf { mainDone }?.let { smart(session, it, speech) }
             // Speakers right after a full run (never fails the transcription itself).
             if (!refineRun && o.speakersAuto && !cancelled.get() && Sessions.state.value.cues.isNotEmpty()) {
@@ -402,6 +408,14 @@ class TranscriptionService : Service() {
             emitted.fill(true) // a half-done stretch is not offered
             smartNote = "تعذّر التفريغ الذكي: ${e.message.orEmpty()}"
         }
+    }
+
+    /** Gap fill: the words heard in speech that got none become suggestions (Watch tab). */
+    private fun offerGaps(o: Options) {
+        val found = Gaps.suggestions(Sessions.state.value.cues, gapsFound, o.maxChars, o.lines, DOUBT_PERCENT)
+        gapAdded = found.size
+        Sessions.addSuggestions(found)
+        gapNote = if (found.isEmpty()) "سد الثغرات: ما لقى كلام ناقص." else "سد الثغرات: ${found.size} اقتراح بانتظار مراجعتك في «مشاهدة»."
     }
 
     private fun cleanedFile(pcm: File) = File(pcm.parentFile, pcm.name.substringBefore('.') + ".dpdf2.pcm")
@@ -462,6 +476,7 @@ class TranscriptionService : Service() {
                                     if (text.isNotEmpty()) text.append(' ')
                                     text.append(utf8.toString(Charsets.UTF_8).trim())
                                 }
+                                override fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {}
                                 override fun onProgress(percent: Int, message: String) {
                                     if (running < 0 && message.startsWith("التفريغ")) running = SystemClock.elapsedRealtime()
                                     report(percent, "$label · $message")
@@ -496,7 +511,7 @@ class TranscriptionService : Service() {
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel)), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
@@ -517,6 +532,16 @@ class TranscriptionService : Service() {
                         val timing = if (aligned && wordTimes.size == words * 2) wordTimes.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language, words = timing)
                         if (ranges != null) refined += cue else batch += cue
+                    }
+                    override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
+                        val raw = utf8.toString(Charsets.UTF_8).trim()
+                        val words = Speakers.words(Cleanup.apply(raw, settings))
+                        if (words.isEmpty()) return
+                        // Timing and confidence only while the words still line up after clean-up.
+                        val aligned = Speakers.words(raw).size == words.size
+                        gapsFound += Gap(clipStart + offsetMs, clipEnd + offsetMs, words,
+                            if (aligned && wordTimes.size == words.size * 2) wordTimes.map { it + offsetMs } else emptyList(),
+                            if (aligned && confidence.size == words.size) confidence.map { it.toInt() } else emptyList())
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()

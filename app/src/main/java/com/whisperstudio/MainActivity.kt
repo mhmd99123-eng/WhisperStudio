@@ -173,6 +173,9 @@ private fun audioHint(o: Options) = listOfNotNull(
  if (o.boost && o.noise == 2) "الذكاء الاصطناعي قد يُضعف الهمس الخفيف جداً؛ إذا ضاع كلام جرّب «عادي»." else null
 ).joinToString(" ")
 /** Why smart transcription will or will not run with the current choices. */
+/** Gap fill, in the Transcribe tab and in Settings (Parakeet only). */
+private const val GAP_HINT = "للفيديو المخلوط بلغتين: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، والكلمات اللي يلقاها تطلع اقتراحات تقبلها أو ترفضها. التفريغ نفسه ما يتغير."
+
 private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
  return when {
@@ -361,6 +364,10 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
     Text(if(s.options.smart) smartHint(s) else "Small للكل، ثم Turbo للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+   }
+   if(Models.isParakeet(s.selectedModel)) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
+    FilterChip(selected=s.options.gapFill,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(gapFill=!it.options.gapFill)) } },label={Text(Gaps.LABEL)})
+    Text(GAP_HINT,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
    }
   }
   // Action
@@ -1861,7 +1868,10 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      }
     }
    }
-   if(Models.isParakeet(s.selectedModel)) Hint("Parakeet يحدد اللغة بنفسه (الإنجليزي والروسي و23 لغة أوروبية). الترجمة وقائمة الأسماء خاصة بـ Whisper وما تنطبق عليه.")
+   if(Models.isParakeet(s.selectedModel)) {
+    Hint("Parakeet يحدد اللغة بنفسه (الإنجليزي والروسي و23 لغة أوروبية). الترجمة وقائمة الأسماء خاصة بـ Whisper وما تنطبق عليه.")
+    Toggle(Gaps.LABEL,GAP_HINT,o.gapFill,enabled) { v -> set { it.copy(gapFill=v) } }
+   }
    SettingRow("لغة الكلام", languageName(o.language)) { TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("تغيير") } }
    Hint(when(o.language) {
     "auto" -> "«تلقائي» يكتشف اللغة من أول مقطع ثم يثبّتها. للفيديوهات بأكثر من لغة اختر «متعدد اللغات»."
@@ -2063,6 +2073,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")
+  Hint("• فيديو يخلط لغتين وParakeet فوّت كلمات؟ فعّل «سد الثغرات»: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، وتطلع الكلمات اقتراحات في «مشاهدة». التفريغ نفسه ما يتغير.")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• لأقصى سرعة أثناء التفريغ أو الحرق: «وضع الأداء» ثم اقلب الجوال على وجهه.")

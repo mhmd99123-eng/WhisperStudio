@@ -52,6 +52,48 @@ class ProofreadTest {
   val nothing = Refine.suggestion(emptyList(), listOf(Cue(startMs = 1000, endMs = 2000, text = "همس")), 0, 3000, "Turbo", strict = false)!!
   assertEquals("", nothing.before)
  }
+ /** "I told her | because of work", the Spanish in between missed by the main pass. */
+ private val mixedCue = Cue(startMs = 1000, endMs = 6000, text = "I told her because of work.",
+  words = listOf(0, 200, 200, 500, 500, 800, 3400, 3800, 3800, 4000, 4000, 4500))
+
+ @Test fun gapWordsGoIntoTheCueInTimeOrder() {
+  val gap = Gap(2000, 3300, listOf("que", "no", "podía", "venir"), listOf(2000, 2200, 2200, 2500, 2500, 3000, 3000, 3300), listOf(90, 90, 30, 90))
+  val s = Gaps.suggestions(listOf(mixedCue), listOf(gap), 42, 2).single()
+  assertEquals("I told her because of work.", s.before)
+  assertEquals("I told her que no podía venir because of work.", s.after)
+  assertEquals(listOf(mixedCue), Refine.inside(listOf(mixedCue), s.start, s.end)) // exactly what accepting replaces
+  assertTrue(s.cues.all { Srt.validate(it) && it.timed() })
+  assertEquals(1000L, s.cues.first().startMs); assertEquals(6000L, s.cues.last().endMs)
+  assertEquals(listOf("podía"), s.cues.flatMap { c -> c.doubt.map { c.wordList()[it] } }) // its low-confidence word stays marked
+ }
+
+ @Test fun gapBetweenCuesBecomesItsOwnCue() {
+  val cues = listOf(Cue(startMs = 0, endMs = 2000, text = "Hello there"), Cue(startMs = 6000, endMs = 8000, text = "See you"))
+  val s = Gaps.suggestions(cues, listOf(Gap(3000, 3500, listOf("hola", "amigo"), listOf(3000, 3200, 3200, 3500))), 42, 2).single()
+  assertEquals("", s.before); assertEquals("hola amigo", s.after)
+  assertTrue(Refine.inside(cues, s.start, s.end).isEmpty())
+  val c = s.cues.single()
+  assertEquals(3000L, c.startMs); assertEquals(3900L, c.endMs) // readable, and before the next cue
+ }
+
+ @Test fun gapWordsAlreadyWrittenAreNotAddedAgain() {
+  val same = Gap(1200, 1900, listOf("told", "her"), listOf(1200, 1500, 1500, 1800))
+  assertTrue(Gaps.suggestions(listOf(mixedCue), listOf(same), 42, 2).isEmpty())
+  assertTrue(Gaps.suggestions(listOf(mixedCue), listOf(Gap(2000, 2400, emptyList())), 42, 2).isEmpty())
+ }
+
+ @Test fun gapsTouchingTheSameCueMakeOneSuggestion() {
+  val a = Gap(2000, 2400, listOf("que", "no"), listOf(2000, 2200, 2200, 2400))
+  val b = Gap(2600, 3000, listOf("podía"), listOf(2600, 3000))
+  val s = Gaps.suggestions(listOf(mixedCue), listOf(b, a), 42, 2).single()
+  assertEquals("I told her que no podía because of work.", s.after)
+  // A long result is laid out like any cue: at most two lines of 42.
+  val long = Gap(2000, 4300, "y compramos muchas frutas frescas en el mercado del pueblo con mi primo".split(" "))
+  val laid = Gaps.suggestions(listOf(mixedCue), listOf(long), 42, 2).single().cues
+  assertTrue(laid.all { c -> c.text.lines().size <= 2 && c.text.lines().all { it.length <= 42 } })
+  assertTrue(laid.zipWithNext().all { (x, y) -> x.endMs <= y.startMs })
+ }
+
  @Test fun refineDropsRepeatedSentences() {
   val twice = listOf(Cue(startMs = 0, endMs = 3000, text = "we need two chairs we need two chairs"), Cue(startMs = 3000, endMs = 4000, text = "we need two chairs"))
   assertEquals(listOf("we need two chairs"), Refine.clean(twice).map { it.text })
