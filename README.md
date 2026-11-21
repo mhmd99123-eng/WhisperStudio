@@ -105,6 +105,13 @@ account, or audio upload. Internet is used only when downloading a model.
   trimmed to the speech map, or to loudness where it found nothing (also with speech detection
   off and for a picked stretch), so the cues no longer run into each other. In Watch a stretch
   is marked while playing: a tap at its start (set a second earlier), a tap at its end.
+- **v2.12 engine**: whisper.cpp v1.9.5 and Silero VAD v6.2.0. Parakeet TDT v3 (NVIDIA, 25
+  European languages including English and Russian) runs on whisper.cpp's Parakeet engine:
+  greedy TDT decoding whose token frames and durations give the word timing directly; its cues
+  go through the same layout, speech-map trimming, second pass, refinement and picked-stretch
+  paths as Whisper's. Vulkan is no longer built. The context assistant is retired from the menus.
+  `tools/english_check.py` (CI) compares Parakeet, Turbo and CrisperWhisper Turbo on the same
+  English clips: plain, swear words, fillers, names, a quiet copy, and word timing.
 
 ## Use
 
