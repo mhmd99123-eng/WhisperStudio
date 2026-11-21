@@ -38,6 +38,20 @@ class ProofreadTest {
   val s = Refine.suggestion(old, listOf(Cue(startMs = 1000, endMs = 2900, text = "عن طريق بصمة الوجه")), 600, 3400, "Turbo")!!
   assertTrue(s.isRange); assertEquals("عن طريق بصمة الوجه", s.after); assertEquals("عن طريق بسمة الوجه", s.before)
  }
+ @Test fun pickedStretchNeverCutsACue() {
+  val cues = listOf(Cue(startMs = 1000, endMs = 3000, text = "a"), Cue(startMs = 5000, endMs = 9000, text = "b"), Cue(startMs = 20000, endMs = 22000, text = "c"))
+  assertEquals(1000L to 9000L, Refine.cover(cues, 2000, 6000))
+  assertEquals(10000L to 15000L, Refine.cover(cues, 15000, 10000))
+  assertEquals(0L to 500L, Refine.cover(emptyList(), -300, 500))
+ }
+ @Test fun pickedStretchKeepsMuchLongerText() {
+  val old = listOf(Cue(startMs = 1000, endMs = 3000, text = "نعم"))
+  val fresh = listOf(Cue(startMs = 1000, endMs = 9000, text = "نعم قلت لك إننا بنروح بكرة الصبح بدري قبل الزحمة"))
+  assertNull(Refine.suggestion(old, fresh, 600, 9400, "Turbo"))
+  assertEquals("نعم قلت لك إننا بنروح بكرة الصبح بدري قبل الزحمة", Refine.suggestion(old, fresh, 600, 9400, "Turbo", strict = false)!!.after)
+  val nothing = Refine.suggestion(emptyList(), listOf(Cue(startMs = 1000, endMs = 2000, text = "همس")), 0, 3000, "Turbo", strict = false)!!
+  assertEquals("", nothing.before)
+ }
  @Test fun refineDropsRepeatedSentences() {
   val twice = listOf(Cue(startMs = 0, endMs = 3000, text = "we need two chairs we need two chairs"), Cue(startMs = 3000, endMs = 4000, text = "we need two chairs"))
   assertEquals(listOf("we need two chairs"), Refine.clean(twice).map { it.text })

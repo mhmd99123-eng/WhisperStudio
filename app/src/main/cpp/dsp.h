@@ -6,6 +6,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace studio {
@@ -160,15 +161,41 @@ inline void denoise(float *x, std::size_t n, const std::vector<float> &noise, fl
     for (std::size_t i = 0; i < n; ++i) x[i] = std::clamp(out[i], -0.98f, 0.98f);
 }
 
-enum Enhance { EnhanceNone = 0, EnhanceLight = 1, EnhanceWhisper = 2, EnhanceNoisy = 3 };
+// Noise print without a speech map: the quietest fifth of frames sampled over the
+// file (digital silence skipped), e.g. when only a chosen stretch is transcribed.
+inline std::vector<float> quiet_noise_profile(const float *x, std::size_t total) {
+    std::vector<std::pair<float, std::size_t>> frames;
+    const std::size_t step = std::max<std::size_t>(kFft, (total / 4000) / kHop * kHop);
+    for (std::size_t o = 0; o + kFft <= total; o += step) {
+        const float level = rms(x, o, o + kFft);
+        if (level > 1e-6f) frames.push_back({level, o});
+    }
+    if (frames.size() < 20) return {};
+    std::sort(frames.begin(), frames.end());
+    const std::size_t take = std::max<std::size_t>(8, frames.size() / 5);
+    const auto &win = sqrt_hann();
+    std::vector<float> psd(kBins, 0.f);
+    std::vector<std::complex<float>> buf(kFft);
+    for (std::size_t f = 0; f < take; ++f) {
+        for (int i = 0; i < kFft; ++i) buf[i] = x[frames[f].second + i] * win[i];
+        fft(buf, false);
+        for (int k = 0; k < kBins; ++k) psd[k] += std::norm(buf[k]) / static_cast<float>(take);
+    }
+    return psd;
+}
 
-// The preset chain applied to one transcription window (in place).
-inline void enhance(std::vector<float> &x, int preset, const std::vector<float> &noise) {
-    if (preset <= EnhanceNone || x.empty()) return;
+// Audio preparation, combinable: any non-zero value removes hum and evens out the
+// level; Boost raises whispers and distant speech hard; Denoise removes steady
+// background noise (fan, AC, traffic) using the noise print.
+enum Enhance { EnhanceNone = 0, EnhanceOn = 1, EnhanceBoost = 2, EnhanceDenoise = 4, EnhanceMask = 7 };
+
+// The chain applied to one transcription window (in place).
+inline void enhance(std::vector<float> &x, int flags, const std::vector<float> &noise) {
+    if ((flags & EnhanceMask) == EnhanceNone || x.empty()) return;
     highpass(x.data(), x.size());
-    if (preset == EnhanceNoisy && !noise.empty()) denoise(x.data(), x.size(), noise);
-    if (preset == EnhanceWhisper) compress(x.data(), x.size(), 0.09f, 12.f);
-    else if (preset == EnhanceNoisy) compress(x.data(), x.size(), 0.08f, 4.f);
+    if ((flags & EnhanceDenoise) && !noise.empty()) denoise(x.data(), x.size(), noise);
+    if (flags & EnhanceBoost) compress(x.data(), x.size(), 0.09f, 12.f);
+    else if (flags & EnhanceDenoise) compress(x.data(), x.size(), 0.08f, 4.f);
     else normalize(x.data(), x.size());
 }
 }

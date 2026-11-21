@@ -139,29 +139,47 @@ private val languages = listOf(
 )
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
 /** One-tap setups: model preference, mode and audio preparation together. */
-private class Preset(val name: String, val note: String, val models: List<String>, val quality: Int, val enhance: Int, val sensitivity: Int)
+/** [smart] null leaves smart transcription as it is. */
+private class Preset(val name: String, val note: String, val models: List<String>, val quality: Int, val noise: Int, val boost: Boolean, val sensitivity: Int, val smart: Boolean? = null)
+private val smallModels = listOf("ggml-small-q8_0.bin","ggml-small-q5_1.bin","ggml-small.bin","ggml-base-q8_0.bin","ggml-base-q5_1.bin")
 private val presets = listOf(
- Preset("سريع","أسرع نتيجة بجودة جيدة",listOf("ggml-small-q8_0.bin","ggml-small-q5_1.bin","ggml-small.bin","ggml-base-q8_0.bin","ggml-base-q5_1.bin"),0,1,1),
- Preset("جودة عالية","أدق نموذج متاح · متوازن",listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin","ggml-large-v3-q5_0.bin","ggml-medium-q8_0.bin","ggml-small.bin","ggml-small-q8_0.bin"),1,1,1),
- Preset("همس وأصوات واطية","رفع قوي للصوت + حساسية عالية + مرور ثانٍ",listOf(),1,2,2),
- Preset("ضوضاء","إزالة الضوضاء الثابتة + مرور ثانٍ",listOf(),1,3,1),
- Preset("موسيقى وضوضاء قوية","تنقية بالذكاء الاصطناعي + مرور ثانٍ",listOf(),1,4,1),
+ Preset("سريع","أسرع نتيجة بجودة جيدة",smallModels,0,0,false,1),
+ Preset("جودة عالية","أدق نموذج متاح · متوازن",listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin","ggml-large-v3-q5_0.bin","ggml-medium-q8_0.bin","ggml-small.bin","ggml-small-q8_0.bin"),1,0,false,1),
+ Preset("تفريغ ذكي","Small للملف كله، وTurbo يعيد المشكوك فيه كاقتراحات",smallModels,1,0,false,1,smart=true),
+ Preset("همس وأصوات واطية","تقوية الهمس + حساسية عالية + مرور ثانٍ",listOf(),1,0,true,2),
+ Preset("ضوضاء","إزالة الضوضاء الثابتة + مرور ثانٍ",listOf(),1,1,false,1),
+ Preset("همس مع ضوضاء","إزالة الضوضاء ثم تقوية الهمس + مرور ثانٍ",listOf(),1,1,true,2),
+ Preset("موسيقى وضوضاء قوية","تنقية بالذكاء الاصطناعي + مرور ثانٍ",listOf(),1,2,false,1),
+ Preset("الحالات الصعبة","همس + ضوضاء + تفريغ ذكي (Small ثم Turbo)",smallModels,1,1,true,2,smart=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
 private fun applyPreset(p: Preset): String? {
  val installed = Models.files.value
  val model = p.models.firstOrNull { it in installed }
- Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = p.quality, enhance = p.enhance, sensitivity = p.sensitivity, secondPass = true, vad = true)) }
+ Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = p.quality, noise = p.noise, boost = p.boost, sensitivity = p.sensitivity, secondPass = true, vad = true, smart = p.smart ?: s.options.smart)) }
+ if (p.smart == true && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
  return p.models.firstOrNull()?.takeIf { it !in installed && p.models.indexOf(model ?: "") != 0 }?.let { Models.label(it) }
 }
-/** Audio preparation presets: label and what it does. */
-private val enhancements = listOf(
- "بدون" to "الصوت كما هو.",
- "خفيف" to "يزيل الطنين ويضبط مستوى الصوت. مناسب لأغلب الملفات.",
- "همس" to "يرفع الأصوات الواطية بقوة ويرفع حساسية كشف الكلام. للهمس والكلام البعيد.",
- "ضوضاء" to "يزيل الضوضاء الثابتة (مكيف، مروحة، زحمة) بعد أخذ بصمتها من فترات الصمت.",
- "ذكاء اصطناعي" to "شبكة عصبية (DPDFNet) تعزل الكلام عن الموسيقى والريح والزحمة والضوضاء المتغيرة. أبطأ قليلاً في المرة الأولى، ويُحفظ الصوت المنقّى لإعادة التفريغ."
-)
+/** Noise handling choices; the whisper boost combines with any of them. */
+private val noiseChoices = listOf("بدون", "عادي", "ذكاء اصطناعي")
+private fun audioHint(o: Options) = listOfNotNull(
+ when (o.noise) {
+  1 -> "يزيل الضوضاء الثابتة (مكيف، مروحة، زحمة) بعد أخذ بصمتها من فترات الصمت."
+  2 -> "شبكة عصبية (DPDFNet) تعزل الكلام عن الموسيقى والريح والضوضاء المتغيرة. أبطأ في المرة الأولى، ويُحفظ الصوت المنقّى لإعادة التفريغ."
+  else -> "يزيل الطنين ويضبط مستوى الصوت."
+ },
+ if (o.boost) (if (o.noise > 0) "بعدها " else "") + "يرفع الهمس والكلام البعيد بقوة ويرفع حساسية كشف الكلام." else null,
+ if (o.boost && o.noise == 2) "الذكاء الاصطناعي قد يُضعف الهمس الخفيف جداً؛ إذا ضاع كلام جرّب «عادي»." else null
+).joinToString(" ")
+/** Why smart transcription will or will not run with the current choices. */
+private fun smartHint(s: StudioState): String {
+ val model = Models.smartModel(s.options, s.selectedModel)
+ return when {
+  model != null -> "بعد التفريغ يعيد المقاطع المشكوك فيها بـ ${Models.label(model)}، وتطلع لك اقتراحات تقبلها أو ترفضها."
+  Models.turbo.none { it in Models.files.value } && s.options.smartModel.isBlank() -> "يحتاج Large v3 Turbo · نزّله من تبويب النماذج."
+  else -> "النموذج المختار هو نفسه نموذج التفريغ الذكي · اختر Small أو Base للتفريغ الأساسي."
+ }
+}
 private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "متوازن"; else -> "دقيق" }
 
 /** Bidi-isolated so "start → end" never flips inside Arabic text. */
@@ -194,9 +212,12 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   delay(30_000)
   if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) Performance.on.value = true
  }
- if (performance && busy) { PerformanceScreen(s, burn) { Performance.on.value = false; lastTouch = System.currentTimeMillis() }; return }
- // The job ended while the performance screen was off: reset the switch.
- LaunchedEffect(performance, s.running, burn.running) { if (performance && !s.running && !burn.running) Performance.on.value = false }
+ // The job ended on the performance screen: back to the app (after a moment, so the short
+ // gap between two queued files does not count), unless the screen should go to sleep.
+ LaunchedEffect(performance, busy, s.options.sleepAfter) {
+  if (performance && !busy && !s.options.sleepAfter) { delay(2500); Performance.on.value = false }
+ }
+ if (performance) { PerformanceScreen(s, burn, done = !busy, sleep = s.options.sleepAfter) { Performance.on.value = false; lastTouch = System.currentTimeMillis() }; return }
  Scaffold(
   modifier=Modifier.fillMaxSize().pointerInput(Unit) {
    awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); lastTouch = System.currentTimeMillis() } }
@@ -327,12 +348,19 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      }
     }
    }
-   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-    enhancements.forEachIndexed { index, (label, _) ->
-     FilterChip(selected=s.options.enhance==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(enhance=index)) } },label={Text(label)})
+   // Two independent choices: the whisper boost, and how noise is removed.
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+    FilterChip(selected=s.options.boost,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boost=!it.options.boost)) } },label={Text("تقوية الهمس")})
+    Text("· الضوضاء:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    noiseChoices.forEachIndexed { index, label ->
+     FilterChip(selected=s.options.noise==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(noise=index)) } },label={Text(label)})
     }
    }
-   Text(enhancements[s.options.enhance.coerceIn(0,enhancements.lastIndex)].second,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+   Hint(audioHint(s.options))
+   Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
+    FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
+    Text(if(s.options.smart) smartHint(s) else "Small للكل، ثم Turbo للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+   }
   }
   // Action
   if(!s.running) {
@@ -432,8 +460,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      DropdownMenuItem(text={Text("المساعد الذكي · فهم السياق…")},onClick={ exportMenu=false; assistantDialog=true })
      DropdownMenuItem(text={Text(if(s.speakers.isEmpty()) "تمييز المتحدثين" else "المتحدثون…")},onClick={ exportMenu=false
       if(s.speakers.isEmpty()) start(context,permission,speakers=true) else speakersDialog=true })
-     DropdownMenuItem(text={Text(if(s.options.enhance==4) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
-      BurnService.exportAudio(context, s.options.enhance.coerceAtLeast(1)); Toast.makeText(context,"بدأ التصدير · يُحفظ في Music/WhisperStudio",Toast.LENGTH_SHORT).show() })
+     DropdownMenuItem(text={Text(if(s.options.noise==2) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
+      BurnService.exportAudio(context, s.options.audioFlags(), s.options.noise==2); Toast.makeText(context,"بدأ التصدير · يُحفظ في Music/WhisperStudio",Toast.LENGTH_SHORT).show() })
      DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
       (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Transcript",plainText(s.cues,s.speakers,s.options)))
       Toast.makeText(context,"نُسخ النص",Toast.LENGTH_SHORT).show() })
@@ -496,10 +524,16 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
  if (current.cues.isEmpty() && (current.uri == null || current.uri == uri.toString())) Sessions.update { if (it.running) it else it.copy(uri = uri.toString(), name = name, status = "جاهز للتفريغ") }
  else Sessions.newProject(uri.toString(), name)
 }
-private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false) {
- if (ranges == null && !speakers) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
+/** [region]: [ranges] is one stretch picked on the timeline, with its own [boost] / [noise].
+ * [bench]: speed test of every installed model. */
+private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
+                  region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false) {
+ if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
+ if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
  val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
+  .putExtra(TranscriptionService.EXTRA_BENCH, bench)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
+  .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
  runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
@@ -685,7 +719,11 @@ private object Playback {
  var seek: ((Long) -> Unit)? = null
  /** Requested from another tab before the player exists. */
  var pendingSeek: Long? = null
+ /** Stretch picked on the timeline to transcribe on its own (start, end ms). */
+ val region = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, Long>?>(null)
 }
+/** Drag id of the picked stretch's edges (cue ids are UUIDs). */
+private const val REGION = "region"
 
 private class CueTimeline(private val cues: List<Cue>) {
  private val latestEnd = LongArray(cues.size)
@@ -729,6 +767,8 @@ private class CueTimeline(private val cues: List<Cue>) {
  // Tools between the player and the transcript fold away (drag the handle up, or tap it)
  // so the live transcript gets the screen; drag down to bring them back.
  var tools by rememberSaveable { mutableStateOf(true) }
+ var suggestionsDialog by remember { mutableStateOf(false) }
+ if (suggestionsDialog) SuggestionsDialog(s, onDismiss = { suggestionsDialog = false }, onPlay = { suggestionsDialog = false; Playback.seek?.invoke(it) })
  Column(modifier) {
   MediaPlayer(s)
   androidx.compose.animation.AnimatedVisibility(visible=tools) {
@@ -736,6 +776,13 @@ private class CueTimeline(private val cues: List<Cue>) {
     PlaybackTools(s, onBurn)
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
     if (showTimeline) WaveTimeline(s)
+    // A picked stretch (or a refinement) finished: review it right here.
+    if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+    else if (s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+     Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+     TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
+    }
    }
   }
   var pulled by remember { mutableFloatStateOf(0f) }
@@ -834,8 +881,12 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
  LaunchedEffect(s.uri, s.running, burn.running) { s.uri?.let { Waves.load(context, it, s.running || burn.running) } }
  val position by Playback.position.collectAsStateWithLifecycle()
  var span by rememberSaveable { mutableLongStateOf(10_000L) }
- // Edge being dragged: cue id, 0 start / 1 end, new time.
+ // Edge being dragged: cue id (or REGION), 0 start / 1 end, new time.
  var drag by remember { mutableStateOf<Triple<String, Int, Long>?>(null) }
+ val region by Playback.region.collectAsStateWithLifecycle()
+ val latestRegion by rememberUpdatedState(region)
+ var regionDialog by remember { mutableStateOf(false) }
+ val pick = MaterialTheme.colorScheme.tertiary
  val cues = s.cues
  val latestCues by rememberUpdatedState(cues)
  val latestSpan by rememberUpdatedState(span)
@@ -874,13 +925,16 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
        val start = latestPosition - latestSpan / 2
        val reach = 22.dp.toPx() * msPerPx
        val t = start + (o.x * msPerPx).toLong()
-       // The nearest cue edge within reach starts an edge drag; anything else scrubs.
-       drag = if (!latestEditable) null else latestCues.asSequence().filter { it.endMs > start && it.startMs < start + latestSpan }
+       // An edge of the picked stretch, else the nearest cue edge within reach, starts an
+       // edge drag; anything else scrubs.
+       val picked = latestRegion?.let { (a, b) -> listOf(Triple(REGION, 0, a), Triple(REGION, 1, b)) }
+        ?.minByOrNull { kotlin.math.abs(it.third - t) }?.takeIf { kotlin.math.abs(it.third - t) <= reach }
+       drag = picked ?: if (!latestEditable) null else latestCues.asSequence().filter { it.endMs > start && it.startMs < start + latestSpan }
         .flatMap { c -> sequenceOf(Triple(c.id, 0, c.startMs), Triple(c.id, 1, c.endMs)) }
         .minByOrNull { kotlin.math.abs(it.third - t) }?.takeIf { kotlin.math.abs(it.third - t) <= reach }
       },
       onDragEnd = {
-       drag?.let { (id, edge, t) ->
+       drag?.takeIf { it.first != REGION }?.let { (id, edge, t) ->
         latestCues.firstOrNull { it.id == id }?.let { c -> if (edge == 0) Sessions.retime(id, t, c.endMs) else Sessions.retime(id, c.startMs, t) }
        }
        drag = null
@@ -890,7 +944,13 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
        change.consume()
        val msPerPx = latestSpan / size.width.toFloat()
        val d = drag
-       if (d != null) {
+       val r = latestRegion
+       if (d != null && d.first == REGION && r != null) {
+        val t = d.third + (dx * msPerPx).toLong()
+        val moved = if (d.second == 0) t.coerceIn(0L, r.second - 500) else t.coerceAtLeast(r.first + 500)
+        drag = d.copy(third = moved)
+        Playback.region.value = if (d.second == 0) moved to r.second else r.first to moved
+       } else if (d != null) {
         val c = latestCues.firstOrNull { it.id == d.first }
         if (c != null) {
          val (before, after) = bounds(c.id)
@@ -923,6 +983,14 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       }
      }
      val top = h * 0.6f; val bottom = h - 4f
+     // The picked stretch: shaded, with a handle on each edge.
+     region?.let { (a, b) ->
+      val l = x(a).coerceIn(0f, w); val r = x(b).coerceIn(0f, w)
+      if (r > l) drawRect(pick.copy(alpha = 0.18f), androidx.compose.ui.geometry.Offset(l, 0f), androidx.compose.ui.geometry.Size(r - l, h))
+      for (edge in listOf(a, b)) { val ex = x(edge); if (ex in 0f..w) {
+       drawLine(pick, androidx.compose.ui.geometry.Offset(ex, 0f), androidx.compose.ui.geometry.Offset(ex, h), 3f)
+       drawCircle(pick, 9f, androidx.compose.ui.geometry.Offset(ex, 10f)) } }
+     }
      for (c in cues) {
       if (c.endMs <= start || c.startMs >= start + span) continue
       val d = drag?.takeIf { it.first == c.id }
@@ -948,8 +1016,16 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
     TextButton(onClick = { span = (span * 2).coerceAtMost(120_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("−") }
     Text("${span / 1000} ث", style = MaterialTheme.typography.labelSmall)
     TextButton(onClick = { span = (span / 2).coerceAtLeast(2_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+") }
+    FilterChip(selected = region != null, onClick = {
+     Playback.region.value = if (region != null) null else (position - 5_000).coerceAtLeast(0L) to position + 5_000
+    }, label = { Text(if (region != null) "✕ إلغاء التحديد" else "▭ تحديد جزء") })
     val c = current
-    if (c != null && editable) {
+    val r = region
+    if (r != null) {
+     OutlinedButton(enabled = position < r.second - 500, onClick = { Playback.region.value = position to r.second }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ من هنا") }
+     OutlinedButton(enabled = position > r.first + 500, onClick = { Playback.region.value = r.first to position }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("إلى هنا ⇥") }
+     Button(enabled = !s.running, onClick = { regionDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("فرّغ الجزء · ${Models.duration((r.second - r.first) / 1000)}") }
+    } else if (c != null && editable) {
      val (before, after) = remember(cues, c.id) { bounds(c.id) }
      OutlinedButton(enabled = position < c.endMs - 200 && position >= before, onClick = { Sessions.retime(c.id, position, c.endMs) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ البداية هنا") }
      OutlinedButton(enabled = position > c.startMs + 200 && position <= after, onClick = { Sessions.retime(c.id, c.startMs, position) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("النهاية هنا ⇥") }
@@ -957,8 +1033,54 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       if (Sessions.splitAt(c.id, position)) Toast.makeText(context, "قُسّم المقطع · ↶ للتراجع", Toast.LENGTH_SHORT).show() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("✂ تقسيم هنا") }
     }
    }
+   if (region != null) Hint("اسحب طرفي الجزء على الموجة، أو شغّل وحدد «من هنا» و«إلى هنا».")
   }
  }
+ if (regionDialog) region?.let { (a, b) -> RegionDialog(s, a, b, onDismiss = { regionDialog = false }) { range, model, boost, noise ->
+  regionDialog = false
+  start(context, null, ranges = range, model = model, region = true, boost = boost, noise = noise)
+ } }
+}
+
+/** Transcribe one picked stretch, where speech was missed: model and audio preparation for this
+ * stretch only; the result comes back as a suggestion to accept or reject. */
+@Composable private fun RegionDialog(s: StudioState, a: Long, b: Long, onDismiss: ()->Unit, onStart: (LongArray, String, Boolean, Int)->Unit) {
+ val files by Models.files.collectAsStateWithLifecycle()
+ val sized = remember(files) { files.map { it to java.io.File(Models.directory, it).length() }.sortedByDescending { it.second } }
+ var choice by remember { mutableStateOf(Models.turbo.firstOrNull { it in files } ?: sized.firstOrNull()?.first) }
+ var boost by remember { mutableStateOf(true) }
+ var noise by remember { mutableIntStateOf(s.options.noise) }
+ // Widened so no cue is cut in half: those cues are re-transcribed whole.
+ val (from, to) = remember(s.cues, a, b) { Refine.cover(s.cues, a, b) }
+ val existing = remember(s.cues, from, to) { Refine.inside(s.cues, from, to) }
+ AlertDialog(onDismissRequest=onDismiss,title={Text("تفريغ الجزء المحدد")},text={
+  Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+   Text("${range(from, to)} · ${Models.duration((to - from) / 1000)}",style=MaterialTheme.typography.bodyMedium)
+   Hint(when {
+    existing.isEmpty() -> "ما فيه ترجمة هنا حالياً."
+    from < minOf(a, b) || to > maxOf(a, b) -> "يُعاد تفريغ ${existing.size} مقطع هنا، وامتد التحديد ليشمل المقاطع اللي كان يقطعها."
+    else -> "يُعاد تفريغ ${existing.size} مقطع هنا."
+   })
+   Text("النموذج",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=4.dp))
+   sized.forEach { (f, bytes) ->
+    Row(Modifier.fillMaxWidth().clickable { choice=f }.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+     RadioButton(selected=choice==f,onClick=null)
+     Column(Modifier.padding(start=8.dp)) {
+      Text(Models.label(f),style=MaterialTheme.typography.bodyMedium)
+      Text("${bytes/1048576} MB"+(if(f==s.selectedModel) " · المستخدم في التفريغ" else ""),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+     }
+    }
+   }
+   Text("الصوت لهذا الجزء",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=4.dp))
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+    FilterChip(selected=boost,onClick={ boost=!boost },label={Text("تقوية الهمس")})
+    Text("· الضوضاء:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    noiseChoices.forEachIndexed { i, label -> FilterChip(selected=noise==i,onClick={ noise=i },label={Text(label)}) }
+   }
+   Hint(audioHint(s.options.copy(boost = boost, noise = noise)))
+   Hint("يفرّغ بأدق طريقة (بحث شعاعي) ولا يتجاهل الكلام الخافت. النتيجة تطلع اقتراحاً تسمعه وتقبله أو ترفضه.")
+  }
+ },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let { onStart(longArrayOf(from, to), it, boost, noise) } }){Text("ابدأ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
 }
 
 /** Import a (translated) subtitle file and burn subtitles into the video. */
@@ -1476,7 +1598,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
         sug.isRange -> range(sug.start, sug.end) + "  ·  " + sug.model + (first?.let { f -> "  ·  من المقطع ${s.cues.indexOf(f)+1}" } ?: "")
         at != null -> "${at.index+1}  ·  ${range(at.value.startMs,at.value.endMs)}"
         else -> "مقطع حُذف" },style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
-       Text(marked(a,removed,removedColor,true),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
+       if (a.isEmpty()) Text("لم يكن هنا كلام مكتوب",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+       else Text(marked(a,removed,removedColor,true),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
        Text(marked(b,added,addedColor,false),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content))
        Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
         Button(enabled=sug.isRange || at!=null,onClick={ Sessions.acceptSuggestions(setOf(sug.cueId)) },contentPadding=PaddingValues(horizontal=14.dp)) { Text("✓ قبول") }
@@ -1597,6 +1720,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Spacer(Modifier.height(6.dp))
    OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد نموذج .bin أو .gguf من الجهاز")}
   }
+  if(files.isNotEmpty()) item(key="bench") { SpeedTest(s) }
   ModelGroup.entries.forEach { group ->
    val inGroup = specs.filter { it.group == group }
    if (inGroup.isEmpty()) return@forEach
@@ -1636,6 +1760,48 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   }
  }
  delete?.let {name->AlertDialog(onDismissRequest={delete=null},title={Text("حذف النموذج؟")},text={Text(name)},confirmButton={TextButton(onClick={Models.delete(name);delete=null}){Text("حذف")}},dismissButton={TextButton(onClick={delete=null}){Text("إلغاء")}})}
+}
+
+/** Speed test on this phone: every installed model on the same 30 s of the open file, with the
+ * real speed and what each model wrote (to compare accuracy too). */
+@Composable private fun SpeedTest(s: StudioState) {
+ val context = LocalContext.current
+ LaunchedEffect(Unit) { Bench.load(context) }
+ val results by Bench.results.collectAsStateWithLifecycle()
+ val testing = s.running && s.status.startsWith("اختبار السرعة")
+ Card(Modifier.fillMaxWidth()) {
+  Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+   Text("اختبار السرعة على جوالك",style=MaterialTheme.typography.titleSmall)
+   Hint("يفرّغ نفس 30 ثانية من الملف المفتوح بكل نموذج مثبت وبإعداداتك الحالية، ويعطيك السرعة الحقيقية ونص كل نموذج لتقارن الدقة. ×4 يعني دقيقة الصوت تتفرغ في ربع دقيقة.")
+   if(results.isNotEmpty()) {
+    Hint("آخر اختبار: ${Bench.source}")
+    results.sortedByDescending { it.speed }.forEach { r ->
+     Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+       Row(verticalAlignment=Alignment.CenterVertically) {
+        Text(Models.label(r.model),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+        Text(if(r.error.isNotEmpty()) "تعذّر" else String.format(java.util.Locale.US,"×%.1f",r.speed),style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
+       }
+       if(r.error.isNotEmpty()) Text(r.error,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+       else {
+        Text("التجهيز ${Models.duration(r.loadMs/1000)} · 10 دقائق كلام ≈ ${Models.duration(r.estimateSeconds(10))}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(r.text.ifBlank { "(لم يكتب شيئاً)" },style=MaterialTheme.typography.bodySmall.copy(textDirection=TextDirection.Content),maxLines=3,overflow=TextOverflow.Ellipsis)
+       }
+      }
+     }
+    }
+   }
+   if(testing) {
+    Text(s.status,style=MaterialTheme.typography.bodySmall)
+    LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
+    OutlinedButton(onClick={ context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) },modifier=Modifier.fillMaxWidth()) { Text("إيقاف الاختبار") }
+   } else {
+    Button(enabled=!s.running && s.uri!=null,onClick={ start(context,null,bench=true) },modifier=Modifier.fillMaxWidth()) { Text(if(results.isEmpty()) "ابدأ الاختبار" else "أعد الاختبار") }
+    if(s.uri==null) Hint("افتح ملف فيديو أو صوت في تبويب التفريغ أولاً.")
+    else if(s.running) Hint("انتظر انتهاء العمل الجاري.")
+   }
+  }
+ }
 }
 
 // ───────────────────────── Settings ─────────────────────────
@@ -1698,6 +1864,19 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
    Hint("الأنوية الكبيرة فقط أسرع عادة؛ الأنوية الموفّرة للطاقة تبطئ الباقي.")
    Toggle("تسريع Vulkan · تجريبي",o.vulkanHint(),o.gpu,enabled) { v -> set { it.copy(gpu=v) } }
+   Toggle("تفريغ ذكي",smartHint(s),o.smart,enabled) { v -> set { it.copy(smart=v) } }
+   if(o.smart) {
+    var pickSmart by remember { mutableStateOf(false) }
+    SettingRow("نموذج التفريغ الذكي", if(o.smartModel.isBlank() || o.smartModel !in files) "تلقائي · أفضل Turbo مثبت" else Models.label(o.smartModel)) {
+     Box {
+      TextButton(enabled=enabled,onClick={ pickSmart=true }) { Text("تغيير") }
+      DropdownMenu(expanded=pickSmart,onDismissRequest={pickSmart=false}) {
+       DropdownMenuItem(text={Text("تلقائي · أفضل Turbo مثبت")},onClick={ set { it.copy(smartModel="") }; pickSmart=false })
+       files.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ set { it.copy(smartModel=f) }; pickSmart=false }) }
+      }
+     }
+    }
+   }
   }
   Section("الصمت والتوقيت") {
    Toggle("تخطّي الصمت · Silero","يكشف الكلام في الملف كله ثم يقطّع على السكتات الحقيقية، فيسرّع ويمنع قطع الكلمات.",o.vad,enabled) { v -> set { it.copy(vad=v) } }
@@ -1769,6 +1948,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
    Hint("في سامسونج أيضاً: الإعدادات ← العناية بالجهاز ← البطارية ← حدود استخدام الخلفية، وتأكد أن WhisperStudio ليس ضمن التطبيقات النائمة.")
    Toggle("وضع الأداء تلقائياً","أثناء التفريغ أو الحرق، إذا تُرك الجوال 30 ثانية تتحول الشاشة إلى سوداء خافتة بدل أن تنطفئ، فيبقى التطبيق على كل الأنوية. للخروج اسحب للأعلى أو اضغط 3 مرات.",o.autoPerformance,true) { v -> set { it.copy(autoPerformance=v) } }
+   Toggle("إطفاء الشاشة بعد الانتهاء","إذا خلص التفريغ (أو القائمة كلها) والجوال على وضع الأداء، تبقى الشاشة سوداء وتنطفئ حسب مهلة القفل في جوالك، بدل ما ترجع للتطبيق مضاءة. مناسب لقائمة تشتغل طول الليل.",o.sleepAfter,true) { v -> set { it.copy(sleepAfter=v) } }
    Hint("للأفضل: العناية بالجهاز ← الأداء ← «قياسي» لا «خفيف»، وضع الجوال على سطح بارد بلا غطاء أثناء الملفات الطويلة.")
   }
   Section("الخصوصية") {
@@ -1832,11 +2012,14 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• شارك فيديو من المعرض إلى WhisperStudio ليُفتح مباشرة، أو عدة فيديوهات لتدخل «قائمة الانتظار».")
   Hint("• «دمج فوري» يضيف الترجمة كمسار في ثوانٍ؛ «الحرق» يرسمها داخل الصورة.")
   Hint("• «حفظ ومشاركة» ← «تمييز المتحدثين» يعرف من تكلم ومتى: مقطع فيه صوتان يُعرض بشرطة حوار لكل صوت، أو بأسماء المتحدثين، أو بلون لكل متحدث في الحرق.")
-  Hint("• لموسيقى أو ريح أو زحمة: «ذكاء اصطناعي» في تحسين الصوت ينقّي الكلام قبل التفريغ.")
+  Hint("• لموسيقى أو ريح أو زحمة: الضوضاء «ذكاء اصطناعي» ينقّي الكلام قبل التفريغ.")
   Hint("• في «مشاهدة»: الخط الزمني يعرض موجة الصوت والمقاطع. اسحب طرف أي مقطع لضبط توقيته، أو أوقف الفيديو واضغط «البداية هنا» أو «النهاية هنا» أو «تقسيم هنا».")
   Hint("• «إبراز الكلمة المنطوقة» في الحرق يلوّن كل كلمة لحظة نطقها.")
   Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
-  Hint("• إذا ضاع كلام هادئ أو همس: اختر «همس» في تحسين الصوت. وللضوضاء الثابتة اختر «ضوضاء».")
+  Hint("• إذا ضاع كلام هادئ أو همس: فعّل «تقوية الهمس». وللضوضاء الثابتة اختر الضوضاء «عادي». الاثنين يشتغلون مع بعض.")
+  Hint("• كلام ضاع في مكان معيّن؟ في «مشاهدة» اضغط «تحديد جزء» على الخط الزمني، حدّده، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
+  Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
+  Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• لأقصى سرعة أثناء التفريغ أو الحرق: «وضع الأداء» ثم اقلب الجوال على وجهه.")
@@ -1891,8 +2074,15 @@ private object Power {
  * is on screen; with the screen off a foreground service is moved to a smaller
  * core set. This keeps the app on screen at minimum brightness with a black
  * OLED image (almost no battery) until the job ends or the screen is touched. */
-@Composable private fun PerformanceScreen(s: StudioState, burn: BurnState, onExit: () -> Unit) {
+@Composable private fun PerformanceScreen(s: StudioState, burn: BurnState, done: Boolean, sleep: Boolean, onExit: () -> Unit) {
  val activity = androidx.activity.compose.LocalActivity.current
+ // All done: stop holding the screen on, so it turns off after the phone's own timeout
+ // (after a moment: the next file of a queue starts within it).
+ LaunchedEffect(done, sleep, activity) {
+  val window = activity?.window ?: return@LaunchedEffect
+  if (done && sleep) { delay(2500); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+  else window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+ }
  DisposableEffect(activity) {
   val window = activity?.window
   val previous = window?.attributes?.screenBrightness
@@ -1910,8 +2100,8 @@ private object Power {
  // Slowly move the text so no pixel stays lit in one place.
  var shift by remember { mutableIntStateOf(0) }
  LaunchedEffect(Unit) { while (true) { delay(20_000); shift = (shift + 1) % 8 } }
- val progress = if (s.running) s.progress else burn.progress
- val status = if (s.running) s.status else burn.message
+ val progress = if (s.running || !burn.running) s.progress else burn.progress
+ val status = when { s.running -> s.status; burn.running -> burn.message; else -> listOf(s.status, burn.message).firstOrNull { it.isNotBlank() }.orEmpty() }
  // Locked like Galaxy's game mode: a long swipe up or three quick taps leave it,
  // so a touch in the pocket or a brushed hand does not.
  var pulled by remember { mutableFloatStateOf(0f) }
@@ -1933,10 +2123,11 @@ private object Power {
   }) {
   Column(Modifier.align(Alignment.Center).offset(x = ((shift % 4) * 14 - 21).dp, y = ((shift / 4) * 40 - 20).dp),
    horizontalAlignment = Alignment.CenterHorizontally) {
-   Text("$progress%", color = Color(0xFF3A3F4A), style = MaterialTheme.typography.displaySmall)
+   Text(if (done) "✓ اكتمل" else "$progress%", color = Color(0xFF3A3F4A), style = MaterialTheme.typography.displaySmall)
    Text(status, color = Color(0xFF30343C), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
    // The hint brightens as the swipe or the taps get closer to unlocking.
    val near = maxOf((-pulled / 600f).coerceIn(0f, 1f), taps.size / 3f)
+   if (done && sleep) Text("تنطفئ الشاشة حسب مهلة القفل في جوالك", color = Color(0xFF30343C), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
    Text("🔒 اسحب للأعلى أو اضغط 3 مرات للخروج", color = androidx.compose.ui.graphics.lerp(Color(0xFF24272E), Color(0xFF8A93A6), near),
     style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 12.dp))
   }

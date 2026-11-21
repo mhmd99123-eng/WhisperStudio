@@ -87,6 +87,17 @@ account, or audio upload. Internet is used only when downloading a model.
   (topic, speakers, names and terms, dialect phrases with meaning) is saved as a text file.
   Prompts live in `assets/assistant/prompts.json` and are exercised in CI by
   `tools/assistant_check.py` through llama-server built from the same llama.cpp tag.
+- **v2.11 hard audio**: audio preparation is two independent choices that combine: a whisper
+  boost (strong upward compression, high speech sensitivity) and noise removal (none / steady
+  noise from a noise print / DPDFNet). Without a speech map the noise print comes from the
+  quietest frames of the file. *Smart transcription* runs a small model over the whole file and
+  then re-transcribes only the doubtful cues with Large v3 Turbo, as suggestions. A stretch can be
+  picked on the waveform timeline (widened so no cue is cut) and transcribed on its own with any
+  model and its own audio preparation: beam 5, temperature fallback, full encoder window and a
+  relaxed no-speech threshold, so quiet speech is kept; with DPDFNet only that stretch is cleaned.
+  A speed test runs every installed model on the same 30 s of the open file (the most speech-dense
+  stretch) and shows real-time factor, load time, an estimate for 10 minutes and each model's text.
+  On the performance screen the app can stay black after the job and let the screen time out.
 
 ## Use
 

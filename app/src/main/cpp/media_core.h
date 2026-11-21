@@ -305,15 +305,16 @@ inline void wavHeader(FILE *f, int rate, int channels, uint32_t dataBytes) {
     std::fwrite("data", 1, 4, f); u32(dataBytes);
 }
 
-inline std::string export_audio(int fd, const std::string &out, int preset, const Progress &p) {
-    // Pass 1: noise spectrum from the quietest frames (only needed for "noisy").
+inline std::string export_audio(int fd, const std::string &out, int flags, const Progress &p) {
+    const bool denoise = (flags & studio::EnhanceDenoise) != 0;
+    // Pass 1: noise spectrum from the quietest frames (only needed for the noise filter).
     std::vector<float> noise;
     int rate = 0, channels = 0;
     {
         AudioIn a(fd);
         auto e = a.open(); if (!e.empty()) return e;
         rate = a.codec->sample_rate; channels = std::min(2, a.codec->ch_layout.nb_channels);
-        if (preset == studio::EnhanceNoisy) {
+        if (denoise) {
             std::vector<std::pair<float, std::vector<float>>> frames;
             std::vector<float> mono; int64_t seen = 0; const int64_t every = rate / 2;
             SwrContext *swr = nullptr; AVChannelLayout ml = AV_CHANNEL_LAYOUT_MONO;
@@ -365,11 +366,11 @@ inline std::string export_audio(int fd, const std::string &out, int preset, cons
             for (int c = 0; c < channels; ++c) {
                 std::vector<float> work(lead[c]);
                 work.insert(work.end(), pending[c].begin(), pending[c].begin() + static_cast<long>(n));
-                if (preset > studio::EnhanceNone) {
+                if (flags & studio::EnhanceMask) {
                     studio::highpass(work.data(), work.size(), 80.f, static_cast<float>(rate));
-                    if (preset == studio::EnhanceNoisy && !noise.empty()) studio::denoise(work.data(), work.size(), noise);
-                    if (preset == studio::EnhanceWhisper) studio::compress(work.data(), work.size(), 0.09f, 12.f, rate);
-                    else if (preset == studio::EnhanceNoisy) studio::compress(work.data(), work.size(), 0.08f, 4.f, rate);
+                    if (denoise && !noise.empty()) studio::denoise(work.data(), work.size(), noise);
+                    if (flags & studio::EnhanceBoost) studio::compress(work.data(), work.size(), 0.09f, 12.f, rate);
+                    else if (denoise) studio::compress(work.data(), work.size(), 0.08f, 4.f, rate);
                     else studio::compress(work.data(), work.size(), 0.1f, 3.f, rate);
                 }
                 outCh[c].assign(work.end() - static_cast<long>(n), work.end());
@@ -383,7 +384,7 @@ inline std::string export_audio(int fd, const std::string &out, int preset, cons
             dataBytes += pcm.size() * 2;
         }
     };
-    e = a.run({[&](int pc) { p.report(preset == studio::EnhanceNoisy ? 25 + pc * 3 / 4 : pc); }, p.cancelled}, [&](AVFrame *f, double) {
+    e = a.run({[&](int pc) { p.report(denoise ? 25 + pc * 3 / 4 : pc); }, p.cancelled}, [&](AVFrame *f, double) {
         if (!swr) { swr_alloc_set_opts2(&swr, &ol, AV_SAMPLE_FMT_FLTP, rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr); swr_init(swr); }
         const int cap = swr_get_out_samples(swr, f->nb_samples) + 64;
         std::vector<std::vector<float>> b(static_cast<size_t>(channels), std::vector<float>(static_cast<size_t>(cap)));

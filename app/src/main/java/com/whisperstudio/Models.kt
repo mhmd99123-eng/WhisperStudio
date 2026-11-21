@@ -63,6 +63,14 @@ object Models {
  fun label(file: String) = spec(file)?.label ?: file.removePrefix("ggml-").removeSuffix(".bin")
  /** Compact technical name for chips, e.g. "large-v3-turbo-q5_0". */
  fun shortLabel(file: String) = file.removePrefix("ggml-").removeSuffix(".bin")
+ /** Large v3 Turbo, best first: the default for refinement and smart transcription. */
+ val turbo = listOf("ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo.bin")
+ /** Model for smart transcription after a run with [selected]: the chosen one, else the best
+  * Turbo installed; null when it is missing or is the model of the run itself. */
+ fun smartModel(o: Options, selected: String): String? {
+  val installed = files.value
+  return (o.smartModel.takeIf { it.isNotBlank() && it in installed } ?: turbo.firstOrNull { it in installed })?.takeIf { it != selected }
+ }
  fun select(file: String) {
   val language = spec(file)?.language
   Sessions.update { it.copy(selectedModel = file, options = if (language != null) it.options.copy(language = language) else it.options) }

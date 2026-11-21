@@ -31,6 +31,14 @@ object Refine {
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
 
+ /** A stretch picked on the timeline, widened so it never cuts through a cue: every cue it
+  * touches is re-transcribed whole (and replaced whole when the suggestion is accepted). */
+ fun cover(cues: List<Cue>, start: Long, end: Long): Pair<Long, Long> {
+  var a = minOf(start, end); var b = maxOf(start, end)
+  for (c in cues) if (c.endMs > a && c.startMs < b) { a = minOf(a, c.startMs); b = maxOf(b, c.endMs) }
+  return a.coerceAtLeast(0L) to b
+ }
+
  /** New cues without the repetition a large model sometimes adds on a short clip: a cue
   * that says its sentence twice, or a cue that repeats the one before it. */
  fun clean(fresh: List<Cue>): List<Cue> {
@@ -46,15 +54,16 @@ object Refine {
  }
 
  /** A suggestion for one stretch, or null when the new text adds nothing (or is clearly
-  * longer than what was said, which is a repetition rather than a correction). */
- fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String): Suggestion? {
+  * longer than what was said, which is a repetition rather than a correction). A stretch the
+  * user picked because speech was missed is not [strict]: much more text is the point there. */
+ fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String, strict: Boolean = true): Suggestion? {
   val cues = clean(fresh)
   if (cues.isEmpty()) return null
   val before = old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
   val after = cues.joinToString(" ") { Proofread.flat(it.text) }
   val a = Speakers.words(before); val b = Speakers.words(after)
   if (a == b) return null
-  if (a.isNotEmpty() && b.size > a.size * 9 / 5 + 4) return null
+  if (strict && a.isNotEmpty() && b.size > a.size * 9 / 5 + 4) return null
   return Suggestion("range:$start", before, after, start, end, cues, model)
  }
 }

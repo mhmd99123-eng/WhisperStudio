@@ -205,7 +205,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // when Android moves the app between foreground and background).
   auto threadCount=[&]() { return threads > 0 ? std::clamp<int>(threads,1,8) : studio::fast_cores(); };
   const int level=std::clamp<int>(quality,0,2); // 0 fast, 1 balanced, 2 accurate
-  const int preset=std::clamp<int>(enhance,0,3);
+  // Audio preparation flags (studio::Enhance*); ForceSpeech marks a stretch the user chose
+  // by hand because speech there was missed: it is decoded as carefully as possible and
+  // low-confidence speech is kept.
+  constexpr int ForceSpeech = 8;
+  const int flags = enhance & studio::EnhanceMask;
+  const bool forced = (enhance & ForceSpeech) != 0;
   const size_t from = resume_ms > 0 ? static_cast<size_t>(resume_ms) * 16 : 0;
   // Refinement: only these source ranges (ms pairs) are transcribed, e.g. one
   // cue re-run with a larger model. No speech map or second pass is needed.
@@ -223,7 +228,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 
   // 1) Speech map of the whole file (Silero), before the model is loaded so
   //    only one large allocation is resident at a time.
-  const int sensitivity_index = std::clamp<int>(preset == studio::EnhanceWhisper ? std::max<int>(sensitivity, 2) : sensitivity, 0, 2);
+  const int sensitivity_index = std::clamp<int>((flags & studio::EnhanceBoost) ? std::max<int>(sensitivity, 2) : sensitivity, 0, 2);
   std::vector<studio::SpeechWindow> tight, padded, loose;
   bool haveSpeechMap=false;
   if (vad && !partial) {
@@ -241,8 +246,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if (haveSpeechMap) {
    b.floor = studio::noise_floor(audio.data, total, padded);
    b.tight = &tight; b.loose = &loose;
-   if (preset == studio::EnhanceNoisy) noise = studio::noise_profile(audio.data, total, tight);
   }
+  // Noise print: from the pauses of the speech map, or (no map, e.g. a chosen stretch)
+  // from the quietest frames of the whole file.
+  if (flags & studio::EnhanceDenoise) noise = haveSpeechMap ? studio::noise_profile(audio.data, total, tight) : studio::quiet_noise_profile(audio.data, total);
 
   // 2) Windows on the absolute source timeline.
   std::vector<studio::SpeechWindow> windows;
@@ -362,10 +369,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    std::vector<float> buffer;
    const float *input = audio.data + start;
    int sample_count = static_cast<int>(stop - start);
-   const int chain = second ? studio::EnhanceWhisper : preset;
-   if (chain != studio::EnhanceNone || stop - start < minimum || (second && !noise.empty())) {
+   // The second pass always raises quiet sound (and keeps the noise filter if chosen).
+   const int chain = second ? (flags | studio::EnhanceOn | studio::EnhanceBoost) : flags;
+   if (chain != studio::EnhanceNone || stop - start < minimum) {
     buffer.assign(input, input + (stop - start));
-    if (second && preset == studio::EnhanceNoisy) studio::denoise(buffer.data(), buffer.size(), noise);
     studio::enhance(buffer, chain, noise);
     if (buffer.size() < minimum) buffer.resize(minimum, 0.f);
     input = buffer.data();
@@ -378,7 +385,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     window_language = identify(input, sample_count, n_threads);
     if (window_language) b.language = window_language;
    }
-   auto params=whisper_full_default_params(level==2 && !second?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
+   // A hand-picked stretch is short: it gets the most careful decode (beam 5, fallback).
+   const bool careful = (level==2 || forced) && !second;
+   auto params=whisper_full_default_params(careful?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
    params.n_threads=n_threads; params.no_context=true;
    // Only the user's terms are used as a prompt: previous-window text is never
    // carried over (that is what makes Whisper repeat itself).
@@ -386,8 +395,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.initial_prompt = promptString.empty() ? nullptr : promptString.c_str();
    params.offset_ms=0; params.duration_ms=0; // the source sample offset is added in collect()
    // The second pass is a quick look at quiet sounds: one greedy decode, no beam.
-   params.beam_search.beam_size = level==2 && !second ? 5 : 1;
-   params.greedy.best_of = level==0 || second ? 1 : (level==1 ? 2 : 5);
+   params.beam_search.beam_size = careful ? 5 : 1;
+   params.greedy.best_of = forced ? 5 : (level==0 || second ? 1 : (level==1 ? 2 : 5));
    params.language = window_language;
    params.detect_language = false;
    params.translate = translate;
@@ -395,7 +404,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // Fast mode shortens the encoder for short windows once the language is known; so do
    // the second pass and refinement, whose windows are mostly a few seconds long (a 3 s
    // cue no longer costs a full 30 s encoder pass of a large model).
-   if ((level==0 || second || partial) && window_language) {
+   // A hand-picked stretch keeps the full window: no risk of a repeated sentence.
+   if (!forced && (level==0 || second || partial) && window_language) {
     // Refinement keeps more room after the speech (3 s, at least 8 s in all): with a very
     // tight window a large model sometimes repeats the sentence to fill it.
     params.audio_ctx = partial ? studio::fast_audio_context(static_cast<size_t>(sample_count), whisper_n_audio_ctx(ctx), 150, 400)
@@ -405,12 +415,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    params.suppress_nst=true;
    // Quiet speech has a high "no speech" probability; trust it less when the
    // user asked for whispers or on the rescue pass.
-   params.no_speech_thold = (second || preset == studio::EnhanceWhisper) ? 0.85f : 0.6f;
+   params.no_speech_thold = forced ? 0.95f : (second || (flags & studio::EnhanceBoost)) ? 0.85f : 0.6f;
    // Balanced and accurate re-decode a window only when it looks wrong
    // (repetitive or low confidence); fast decodes once.
    // Re-decoding at higher temperature on non-speech (music, noise) is what made the
    // end of a run crawl: the second pass decodes once and moves on.
-   params.temperature_inc = (level==0 || second || partial) ? 0.0f : 0.2f;
+   params.temperature_inc = forced ? 0.2f : (level==0 || second || partial) ? 0.0f : 0.2f;
    params.abort_callback=abortRun; params.abort_callback_user_data=nullptr;
    int result=-1;
    try { result=whisper_full(ctx,params,input,sample_count); }

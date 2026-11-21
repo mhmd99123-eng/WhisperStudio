@@ -263,7 +263,7 @@ class BurnService : Service() {
   private const val CHANNEL = "burn"
   private const val NOTIFICATION_ID = 3
   const val EXTRA_MODE = "mode"; const val MODE_MUX = "mux"; const val MODE_AUDIO = "audio"
-  const val EXTRA_FORMAT = "format"; const val EXTRA_PRESET = "preset"
+  const val EXTRA_FORMAT = "format"; const val EXTRA_PRESET = "preset"; const val EXTRA_AI = "ai"
   fun start(context: Context) = runCatching {
    ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java))
   }
@@ -271,9 +271,10 @@ class BurnService : Service() {
   fun mux(context: Context, format: String) = runCatching {
    ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java).putExtra(EXTRA_MODE, MODE_MUX).putExtra(EXTRA_FORMAT, format))
   }
-  /** Cleaned audio of the current file as WAV at full quality. */
-  fun exportAudio(context: Context, preset: Int) = runCatching {
-   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java).putExtra(EXTRA_MODE, MODE_AUDIO).putExtra(EXTRA_PRESET, preset))
+  /** Cleaned audio of the current file as WAV at full quality. [flags]: Options.audioFlags();
+   * [ai]: DPDFNet clean-up at 48 kHz instead. */
+  fun exportAudio(context: Context, flags: Int, ai: Boolean) = runCatching {
+   ContextCompat.startForegroundService(context, Intent(context, BurnService::class.java).putExtra(EXTRA_MODE, MODE_AUDIO).putExtra(EXTRA_PRESET, flags).putExtra(EXTRA_AI, ai))
   }
   fun cancel(context: Context) { context.startService(Intent(context, BurnService::class.java).setAction(ACTION_CANCEL)) }
  }
@@ -310,7 +311,7 @@ class BurnService : Service() {
   }
   when (intent?.getStringExtra(EXTRA_MODE)) {
    MODE_MUX -> { mux(source, session, intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"); return START_NOT_STICKY }
-   MODE_AUDIO -> { audio(source, session.name, intent.getIntExtra(EXTRA_PRESET, 1)); return START_NOT_STICKY }
+   MODE_AUDIO -> { audio(source, session.name, intent.getIntExtra(EXTRA_PRESET, 1), intent.getBooleanExtra(EXTRA_AI, false)); return START_NOT_STICKY }
   }
   val shown = Speakers.present(session.cues, session.options.speakerStyle, session.speakers)
   val voices = session.speakers
@@ -474,10 +475,10 @@ class BurnService : Service() {
   }
  }
 
- private fun audio(source: Uri, name: String, preset: Int) {
+ private fun audio(source: Uri, name: String, flags: Int, ai: Boolean) {
   val file = target(Environment.DIRECTORY_MUSIC, "${baseName(name)}-clean-${stamp()}.wav")
   // AI clean-up at 48 kHz (DPDFNet HR), mono.
-  if (preset == 4) {
+  if (ai) {
    native("تنقية الصوت بالذكاء الاصطناعي", file, "audio/wav") { progress ->
     val raw = File(cacheDir, "export-48k.pcm"); val clean = File(cacheDir, "export-48k.clean.pcm")
     try {
@@ -491,7 +492,7 @@ class BurnService : Service() {
    return
   }
   native("تصدير الصوت المحسّن", file, "audio/wav") { progress ->
-   NativeMedia.withFd(this, source) { fd -> NativeMedia.exportAudio(fd, file.absolutePath, preset, progress) }
+   NativeMedia.withFd(this, source) { fd -> NativeMedia.exportAudio(fd, file.absolutePath, flags, progress) }
   }
  }
 
