@@ -139,24 +139,25 @@ private val languages = listOf(
 )
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
 /** One-tap setups: model preference, mode and audio preparation together. */
-/** [smart] null leaves smart transcription as it is. */
-private class Preset(val name: String, val note: String, val models: List<String>, val quality: Int, val noise: Int, val boost: Boolean, val sensitivity: Int, val smart: Boolean? = null)
+/** [smart] / [keepAll] null leave that choice as it is. Sensitivity 3 is "very high". */
+private class Preset(val name: String, val note: String, val models: List<String>, val quality: Int, val noise: Int, val boost: Boolean, val sensitivity: Int, val smart: Boolean? = null, val keepAll: Boolean? = null)
 private val smallModels = listOf("ggml-small-q8_0.bin","ggml-small-q5_1.bin","ggml-small.bin","ggml-base-q8_0.bin","ggml-base-q5_1.bin")
 private val presets = listOf(
- Preset("سريع","أسرع نتيجة بجودة جيدة",smallModels,0,0,false,1),
+ Preset("سريع","أسرع نتيجة بجودة جيدة",smallModels,0,0,false,1,keepAll=false),
  Preset("جودة عالية","أدق نموذج متاح · متوازن",listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin","ggml-large-v3-q5_0.bin","ggml-medium-q8_0.bin","ggml-small.bin","ggml-small-q8_0.bin"),1,0,false,1),
  Preset("تفريغ ذكي","Small للملف كله، وTurbo يعيد المشكوك فيه كاقتراحات",smallModels,1,0,false,1,smart=true),
  Preset("همس وأصوات واطية","تقوية الهمس + حساسية عالية + مرور ثانٍ",listOf(),1,0,true,2),
  Preset("ضوضاء","إزالة الضوضاء الثابتة + مرور ثانٍ",listOf(),1,1,false,1),
  Preset("همس مع ضوضاء","إزالة الضوضاء ثم تقوية الهمس + مرور ثانٍ",listOf(),1,1,true,2),
  Preset("موسيقى وضوضاء قوية","تنقية بالذكاء الاصطناعي + مرور ثانٍ",listOf(),1,2,false,1),
- Preset("الحالات الصعبة","همس + ضوضاء + تفريغ ذكي (Small ثم Turbo)",smallModels,1,1,true,2,smart=true),
+ Preset("الحالات الصعبة","همس + ضوضاء + حساسية عالية جداً + تفريغ ذكي",smallModels,1,1,true,3,smart=true),
+ Preset("لا يفوّت شيئاً","يفرّغ حتى ما ظنه Silero صمتاً، والتوقيت مضبوط · أبطأ",listOf(),1,0,true,3,keepAll=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
 private fun applyPreset(p: Preset): String? {
  val installed = Models.files.value
  val model = p.models.firstOrNull { it in installed }
- Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = p.quality, noise = p.noise, boost = p.boost, sensitivity = p.sensitivity, secondPass = true, vad = true, smart = p.smart ?: s.options.smart)) }
+ Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = p.quality, noise = p.noise, boost = p.boost, sensitivity = p.sensitivity, secondPass = true, vad = true, smart = p.smart ?: s.options.smart, keepAll = p.keepAll ?: s.options.keepAll)) }
  if (p.smart == true && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
  return p.models.firstOrNull()?.takeIf { it !in installed && p.models.indexOf(model ?: "") != 0 }?.let { Models.label(it) }
 }
@@ -719,8 +720,10 @@ private object Playback {
  var seek: ((Long) -> Unit)? = null
  /** Requested from another tab before the player exists. */
  var pendingSeek: Long? = null
- /** Stretch picked on the timeline to transcribe on its own (start, end ms). */
+ /** Stretch picked to transcribe on its own (start, end ms). */
  val region = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, Long>?>(null)
+ /** Start of a stretch being marked while watching; its end comes with the next tap. */
+ val marking = kotlinx.coroutines.flow.MutableStateFlow<Long?>(null)
 }
 /** Drag id of the picked stretch's edges (cue ids are UUIDs). */
 private const val REGION = "region"
@@ -771,6 +774,7 @@ private class CueTimeline(private val cues: List<Cue>) {
  if (suggestionsDialog) SuggestionsDialog(s, onDismiss = { suggestionsDialog = false }, onPlay = { suggestionsDialog = false; Playback.seek?.invoke(it) })
  Column(modifier) {
   MediaPlayer(s)
+  RegionBar(s)
   androidx.compose.animation.AnimatedVisibility(visible=tools) {
    Column {
     PlaybackTools(s, onBurn)
@@ -885,7 +889,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
  var drag by remember { mutableStateOf<Triple<String, Int, Long>?>(null) }
  val region by Playback.region.collectAsStateWithLifecycle()
  val latestRegion by rememberUpdatedState(region)
- var regionDialog by remember { mutableStateOf(false) }
+ val marking by Playback.marking.collectAsStateWithLifecycle()
  val pick = MaterialTheme.colorScheme.tertiary
  val cues = s.cues
  val latestCues by rememberUpdatedState(cues)
@@ -983,8 +987,8 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       }
      }
      val top = h * 0.6f; val bottom = h - 4f
-     // The picked stretch: shaded, with a handle on each edge.
-     region?.let { (a, b) ->
+     // The picked stretch: shaded, with a handle on each edge (while marking: up to the playhead).
+     (region ?: marking?.let { it to maxOf(it, position) })?.let { (a, b) ->
       val l = x(a).coerceIn(0f, w); val r = x(b).coerceIn(0f, w)
       if (r > l) drawRect(pick.copy(alpha = 0.18f), androidx.compose.ui.geometry.Offset(l, 0f), androidx.compose.ui.geometry.Size(r - l, h))
       for (edge in listOf(a, b)) { val ex = x(edge); if (ex in 0f..w) {
@@ -1016,15 +1020,11 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
     TextButton(onClick = { span = (span * 2).coerceAtMost(120_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("−") }
     Text("${span / 1000} ث", style = MaterialTheme.typography.labelSmall)
     TextButton(onClick = { span = (span / 2).coerceAtLeast(2_000L) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("+") }
-    FilterChip(selected = region != null, onClick = {
-     Playback.region.value = if (region != null) null else (position - 5_000).coerceAtLeast(0L) to position + 5_000
-    }, label = { Text(if (region != null) "✕ إلغاء التحديد" else "▭ تحديد جزء") })
     val c = current
     val r = region
     if (r != null) {
-     OutlinedButton(enabled = position < r.second - 500, onClick = { Playback.region.value = position to r.second }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ من هنا") }
-     OutlinedButton(enabled = position > r.first + 500, onClick = { Playback.region.value = r.first to position }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("إلى هنا ⇥") }
-     Button(enabled = !s.running, onClick = { regionDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("فرّغ الجزء · ${Models.duration((r.second - r.first) / 1000)}") }
+     OutlinedButton(enabled = position < r.second - 500, onClick = { Playback.region.value = position to r.second }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ الجزء من هنا") }
+     OutlinedButton(enabled = position > r.first + 500, onClick = { Playback.region.value = r.first to position }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("الجزء إلى هنا ⇥") }
     } else if (c != null && editable) {
      val (before, after) = remember(cues, c.id) { bounds(c.id) }
      OutlinedButton(enabled = position < c.endMs - 200 && position >= before, onClick = { Sessions.retime(c.id, position, c.endMs) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("⇤ البداية هنا") }
@@ -1033,11 +1033,46 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       if (Sessions.splitAt(c.id, position)) Toast.makeText(context, "قُسّم المقطع · ↶ للتراجع", Toast.LENGTH_SHORT).show() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("✂ تقسيم هنا") }
     }
    }
-   if (region != null) Hint("اسحب طرفي الجزء على الموجة، أو شغّل وحدد «من هنا» و«إلى هنا».")
+   if (region != null) Hint("اسحب طرفي الجزء الملوّن على الموجة لتعديله.")
   }
  }
- if (regionDialog) region?.let { (a, b) -> RegionDialog(s, a, b, onDismiss = { regionDialog = false }) { range, model, boost, noise ->
-  regionDialog = false
+}
+
+/** Marking, while watching, a stretch whose speech was not written: a tap at its start, a tap at
+ * its end, then it is transcribed on its own. Sits under the player, outside the folding tools. */
+@Composable private fun RegionBar(s: StudioState) {
+ val context = LocalContext.current
+ val position by Playback.position.collectAsStateWithLifecycle()
+ val marking by Playback.marking.collectAsStateWithLifecycle()
+ val region by Playback.region.collectAsStateWithLifecycle()
+ var dialog by remember { mutableStateOf(false) }
+ Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
+  horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+  val from = marking
+  val picked = region
+  when {
+   from != null -> {
+    // The tap comes a little after the voice ends: nothing is cut.
+    Button(enabled = position > from + 500, onClick = { Playback.region.value = from to position + 500; Playback.marking.value = null },
+     contentPadding = PaddingValues(horizontal = 12.dp)) { Text("🏁 نهاية الجزء · ${Models.duration(((position - from) / 1000).coerceAtLeast(0))}") }
+    TextButton(onClick = { Playback.marking.value = null }) { Text("إلغاء") }
+    Text("خلّه يشتغل، ولما يخلص الكلام اضغط «نهاية»", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   }
+   picked != null -> {
+    Text(range(picked.first, picked.second), style = MaterialTheme.typography.labelMedium)
+    Button(enabled = !s.running, onClick = { dialog = true }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("فرّغ الجزء · ${Models.duration((picked.second - picked.first) / 1000)}") }
+    TextButton(onClick = { Playback.region.value = null }) { Text("✕") }
+   }
+   else -> {
+    // A tap comes a moment after the voice starts: the start is set a second earlier.
+    OutlinedButton(onClick = { Playback.region.value = null; Playback.marking.value = (position - 1000).coerceAtLeast(0L) },
+     contentPadding = PaddingValues(horizontal = 12.dp)) { Text("📍 بداية جزء") }
+    Text("سمعت كلام ما انكتب؟ اضغط عند بدايته ثم عند نهايته", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   }
+  }
+ }
+ if (dialog) region?.let { (a, b) -> RegionDialog(s, a, b, onDismiss = { dialog = false }) { range, model, boost, noise ->
+  dialog = false
   start(context, null, ranges = range, model = model, region = true, boost = boost, noise = noise)
  } }
 }
@@ -1879,12 +1914,18 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
   }
   Section("الصمت والتوقيت") {
-   Toggle("تخطّي الصمت · Silero","يكشف الكلام في الملف كله ثم يقطّع على السكتات الحقيقية، فيسرّع ويمنع قطع الكلمات.",o.vad,enabled) { v -> set { it.copy(vad=v) } }
+   Toggle("تخطّي الصمت · Silero","يكشف الكلام في الملف كله ثم يقطّع على السكتات الحقيقية، فيسرّع ويمنع قطع الكلمات. إذا أطفأته يفرّغ كل شيء، والتوقيت يُضبط على ارتفاع الصوت.",o.vad,enabled) { v -> set { it.copy(vad=v) } }
    if(o.vad) {
-    Text("الحساسية: ${listOf("منخفضة","متوسطة","عالية · للهمس")[o.sensitivity]}",style=MaterialTheme.typography.bodyMedium)
-    Slider(value=o.sensitivity.toFloat(),onValueChange={v->set { it.copy(sensitivity=v.toInt()) }},steps=1,valueRange=0f..2f,enabled=enabled)
-    Toggle("ضبط التوقيت على الكلام","يقصّ بداية ونهاية كل مقطع على حدود الكلام المكتشف، فلا تظهر الترجمة قبل الكلام أو تبقى بعده.",o.snap,enabled) { v -> set { it.copy(snap=v) } }
+    Text("الحساسية: ${listOf("منخفضة","متوسطة","عالية · للهمس","عالية جداً · لا يفوّت الخافت")[o.sensitivity.coerceIn(0,3)]}",style=MaterialTheme.typography.bodyMedium)
+    Slider(value=o.sensitivity.toFloat(),onValueChange={v->set { it.copy(sensitivity=Math.round(v).coerceIn(0,3)) }},steps=2,valueRange=0f..3f,enabled=enabled)
+    Hint(when(o.sensitivity) {
+     3 -> "يقبل أي صوت قد يكون كلاماً، والمرور الثاني يرجع لكل مكان صوته أعلى من الخلفية ولم يُكتب له شيء. أبطأ قليلاً، وقد يكتب كلاماً من ضجيج قريب من الصوت."
+     2 -> "للهمس والصوت الواطي. المرور الثاني يرجع أيضاً لما صوته أعلى بوضوح من الخلفية."
+     else -> "إذا ضاع كلام خافت ارفعها إلى «عالية» أو «عالية جداً»."
+    })
+    Toggle("لا تتخطَّ أي جزء","يفرّغ الملف كله مثل لو أطفأت Silero، لكن يقطّع عند السكتات ويضبط التوقيت على الكلام وارتفاع الصوت، فلا يصير متصلاً. ما يضيع شيء، وأبطأ حسب كمية السكتات في الملف.",o.keepAll,enabled) { v -> set { it.copy(keepAll=v) } }
    }
+   Toggle("ضبط التوقيت على الكلام","يقصّ بداية ونهاية كل مقطع على حدود الكلام المكتشف، أو على ارتفاع الصوت حيث لم يُكتشف كلام، فلا تظهر الترجمة قبل الكلام أو تبقى بعده.",o.snap,enabled) { v -> set { it.copy(snap=v) } }
    Text("أقصى طول للسطر",style=MaterialTheme.typography.bodyMedium)
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
     listOf(0 to "بلا حد",32 to "32",42 to "42",60 to "60").forEach { (n,label) -> FilterChip(selected=o.maxChars==n,onClick={set { it.copy(maxChars=n) }},enabled=enabled,label={Text(label)}) }
@@ -2017,7 +2058,8 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• «إبراز الكلمة المنطوقة» في الحرق يلوّن كل كلمة لحظة نطقها.")
   Hint("• ↶ و↷ للتراجع والإعادة، و«ضبط توقيت الترجمة كلها» لتقديمها أو تأخيرها.")
   Hint("• إذا ضاع كلام هادئ أو همس: فعّل «تقوية الهمس». وللضوضاء الثابتة اختر الضوضاء «عادي». الاثنين يشتغلون مع بعض.")
-  Hint("• كلام ضاع في مكان معيّن؟ في «مشاهدة» اضغط «تحديد جزء» على الخط الزمني، حدّده، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
+  Hint("• سمعت كلام ما انكتب وأنت تشاهد؟ اضغط «📍 بداية جزء» تحت الفيديو، ولما يخلص الكلام «🏁 نهاية الجزء»، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
+  Hint("• Silero يفوّت كلام خافت؟ ارفع الحساسية إلى «عالية جداً»، أو فعّل «لا تتخطَّ أي جزء» في الإعدادات؛ الاثنين يحافظون على التوقيت.")
   Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")

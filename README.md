@@ -98,6 +98,13 @@ account, or audio upload. Internet is used only when downloading a model.
   A speed test runs every installed model on the same 30 s of the open file (the most speech-dense
   stretch) and shows real-time factor, load time, an estimate for 10 minutes and each model's text.
   On the performance screen the app can stay black after the job and let the screen time out.
+  Voices the speech detector misses: a fourth, very high sensitivity; at high sensitivity the
+  second pass also checks stretches clearly louder than the background (hum-filtered frame level
+  against the 10th percentile) that produced no text; *skip nothing* transcribes the stretches
+  between speech windows too (cut at quiet points, pure background left out). Cue edges are
+  trimmed to the speech map, or to loudness where it found nothing (also with speech detection
+  off and for a picked stretch), so the cues no longer run into each other. In Watch a stretch
+  is marked while playing: a tap at its start (set a second earlier), a tap at its end.
 
 ## Use
 

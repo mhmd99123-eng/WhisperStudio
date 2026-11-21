@@ -56,11 +56,16 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * ("" = the best Turbo installed) and come back as suggestions. */
  val smart: Boolean = false, val smartModel: String = "",
  /** When a job ends on the performance screen, stay black and let the screen turn off. */
- val sleepAfter: Boolean = true) {
+ val sleepAfter: Boolean = true,
+ /** Skip nothing: the stretches between detected speech are transcribed too (cues still timed
+  * by the speech map and by loudness). Slower; for voices the speech detector misses. */
+ val keepAll: Boolean = false) {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
-  * (the AI filter cleans the audio beforehand), 8 a hand-picked stretch decoded with care. */
- fun audioFlags(forced: Boolean = false) = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0) or (if (forced) 8 else 0)
+  * (the AI filter cleans the audio beforehand). */
+ fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
+ /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing. */
+ fun engineFlags(forced: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0)
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
@@ -272,7 +277,7 @@ object Sessions {
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
  private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
 
- private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 2),(if(o.has("noise")) o.optInt("noise",0) else when(legacyEnhance(o)) { 3 -> 1; 4 -> 2; else -> 0 }).coerceIn(0,2),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
+ private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 3),(if(o.has("noise")) o.optInt("noise",0) else when(legacyEnhance(o)) { 3 -> 1; 4 -> 2; else -> 0 }).coerceIn(0,2),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
   o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
   o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
   o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true),
@@ -287,11 +292,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)

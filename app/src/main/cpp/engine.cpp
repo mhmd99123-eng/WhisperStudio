@@ -45,6 +45,7 @@ struct Bridge {
  float floor = 0.0005f;                                    // background level (RMS)
  const std::vector<studio::SpeechWindow> *tight = nullptr; // speech close to the words
  const std::vector<studio::SpeechWindow> *loose = nullptr; // anything that may be speech
+ const std::vector<studio::SpeechWindow> *loud = nullptr;  // louder than the background (timing fallback)
  bool snap = false;
  int max_chars = 0, max_lines = 2;
  std::string last_text; int repeats = 0;
@@ -132,7 +133,12 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
   long long s = c.start, e = c.end;
   // Whisper opens a cue early and closes it late across pauses; trim it to
   // the speech it covers (never past detected speech).
-  if (b.snap && b.tight) studio::snap_to_speech(*b.tight, s, e, 16000 * 3 / 10);
+  if (b.snap) {
+   const long long minimum = 16000 * 3 / 10;
+   // Speech map first; where it found nothing (or there is none), loudness.
+   const bool done = b.tight && studio::snap_to_speech(*b.tight, s, e, minimum);
+   if (!done && b.loud) studio::snap_to_speech(*b.loud, s, e, minimum);
+  }
   c.start = s; c.end = e;
  }
  studio::ensure_readable(cues, window_end + 16000);
@@ -209,8 +215,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // by hand because speech there was missed: it is decoded as carefully as possible and
   // low-confidence speech is kept.
   constexpr int ForceSpeech = 8;
+  // KeepAll: nothing is skipped. The speech map still places window edges on pauses and the
+  // cues are timed by it and by loudness, but the stretches between speech are transcribed too.
+  constexpr int KeepAll = 16;
   const int flags = enhance & studio::EnhanceMask;
   const bool forced = (enhance & ForceSpeech) != 0;
+  const bool keepAll = (enhance & KeepAll) != 0;
   const size_t from = resume_ms > 0 ? static_cast<size_t>(resume_ms) * 16 : 0;
   // Refinement: only these source ranges (ms pairs) are transcribed, e.g. one
   // cue re-run with a larger model. No speech map or second pass is needed.
@@ -228,7 +238,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 
   // 1) Speech map of the whole file (Silero), before the model is loaded so
   //    only one large allocation is resident at a time.
-  const int sensitivity_index = std::clamp<int>((flags & studio::EnhanceBoost) ? std::max<int>(sensitivity, 2) : sensitivity, 0, 2);
+  const int sensitivity_index = std::clamp<int>((flags & studio::EnhanceBoost) ? std::max<int>(sensitivity, 2) : sensitivity, 0, 3);
   std::vector<studio::SpeechWindow> tight, padded, loose;
   bool haveSpeechMap=false;
   if (vad && !partial) {
@@ -243,10 +253,29 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   }
   if(cancelled) throw std::runtime_error("Cancelled");
   std::vector<float> noise;
+  // Loudness above the background: a timing fallback (cues where the speech map found nothing,
+  // fixed windows, a picked stretch), and in the second pass a voice the speech model rejected.
+  std::vector<studio::SpeechWindow> loud, maybe;
   if (haveSpeechMap) {
    b.floor = studio::noise_floor(audio.data, total, padded);
-   b.tight = &tight; b.loose = &loose;
+   b.tight = &tight;
+   // High sensitivity (or the whisper boost): anything clearly louder than the background is
+   // "maybe speech" too, so the second pass also checks what the speech model rejected
+   // (very high: closer to the background).
+   maybe = loose;
+   if (sensitivity_index >= 2) {
+    const auto l = studio::loud_regions(audio.data, total, sensitivity_index >= 3 ? 2.f : 2.5f);
+    maybe.insert(maybe.end(), l.begin(), l.end());
+    maybe = studio::merge_ranges(std::move(maybe), 0);
+   }
+   b.loose = &maybe;
+  } else {
+   b.floor = studio::noise_floor(audio.data, total, {}, 10);
   }
+  loud = studio::loud_regions(audio.data, total, 2.f);
+  b.loud = &loud;
+  // Nothing skipped: cues are timed by speech or loudness, whichever is there.
+  if (keepAll && haveSpeechMap) { auto both = tight; both.insert(both.end(), loud.begin(), loud.end()); tight = studio::merge_ranges(std::move(both), 0); }
   // Noise print: from the pauses of the speech map, or (no map, e.g. a chosen stretch)
   // from the quietest frames of the whole file.
   if (flags & studio::EnhanceDenoise) noise = haveSpeechMap ? studio::noise_profile(audio.data, total, tight) : studio::quiet_noise_profile(audio.data, total);
@@ -273,13 +302,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
                    : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, 28 * 16000);
   } else if (vad) {
    // No Silero: energy gate per fixed window.
-   const float thresholds[]={0.012f,0.004f,0.0005f};
+   const float thresholds[]={0.012f,0.004f,0.0005f,0.0003f};
    for (const auto &w : fixedWindows(audio.data, total)) {
     const auto e = studio::find_speech_window(audio.data + w.start, w.end - w.start, thresholds[sensitivity_index]);
     if (e.has_voice) windows.push_back({w.start + e.start, w.start + e.end, true});
    }
   } else {
    windows = fixedWindows(audio.data, total);
+  }
+  // Nothing skipped: the stretches between speech windows become windows too (cut at quiet
+  // points, at most 28 s); a stretch with nothing above the background is left out.
+  if (keepAll && haveSpeechMap && !partial) {
+   std::vector<studio::SpeechWindow> all;
+   size_t cursor = 0;
+   auto fill = [&](size_t a, size_t z) {
+    while (a + 8000 <= z) {
+     size_t end = std::min(z, a + size_t(28 * 16000));
+     if (end < z) { const size_t cut = studio::quietest_point(audio.data, end - 5 * 16000, end); if (cut > a + 16000) end = cut; }
+     if (studio::speech_coverage(loud, static_cast<long long>(a), static_cast<long long>(end)) > 0.0) all.push_back({a, end, true});
+     a = end;
+    }
+   };
+   for (const auto &w : windows) { if (w.start > cursor) fill(cursor, w.start); all.push_back(w); cursor = std::max(cursor, w.end); }
+   fill(cursor, total);
+   windows = std::move(all);
   }
   // Continue an interrupted run: skip what is already transcribed. The cut is the
   // last saved cue's end, which is a pause, so no word is split.
@@ -305,9 +351,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // "maybe speech" outside the main windows, so the bar does not sit at 95%.
   int mainShare = 95;
   if (rescue) {
-   size_t maybe = 0;
-   for (const auto &r : loose) maybe += (r.end - r.start) - std::min(r.end - r.start, static_cast<size_t>(studio::speech_coverage(windows, r.start, r.end) * (r.end - r.start)));
-   const double expected = static_cast<double>(speechSamples) / std::max<double>(1.0, static_cast<double>(speechSamples + maybe / 2 + speechSamples / 10));
+   size_t uncovered = 0;
+   for (const auto &r : *b.loose) uncovered += (r.end - r.start) - std::min(r.end - r.start, static_cast<size_t>(studio::speech_coverage(windows, r.start, r.end) * (r.end - r.start)));
+   const double expected = static_cast<double>(speechSamples) / std::max<double>(1.0, static_cast<double>(speechSamples + uncovered / 2 + speechSamples / 10));
    mainShare = std::clamp(static_cast<int>(90 * expected), 60, 88);
   }
 
@@ -459,7 +505,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 
   // 5) Second pass: sounds that look like speech but produced no text.
   if (rescue && !cancelled) {
-   const auto gaps = missed(loose, b.covered, audio.data, b.floor, from);
+   const auto gaps = missed(*b.loose, b.covered, audio.data, b.floor, from);
    auto rescueWindows = studio::pack_windows(audio.data, total, gaps, 16000 * 4 / 10, 16000, 20 * 16000);
    // Bounded: in a file full of music the "maybe speech" can be most of it. The
    // loudest candidates (relative to the background) are checked first.

@@ -65,8 +65,8 @@ inline float rms(const float *x, std::size_t from, std::size_t to) {
     return static_cast<float>(std::sqrt(e / double(to - from)));
 }
 
-// Background level: a low percentile of 20 ms frame RMS outside detected speech.
-inline float noise_floor(const float *x, std::size_t total, const std::vector<SpeechWindow> &speech) {
+// Background level: a low percentile (default 30th) of 20 ms frame RMS outside detected speech.
+inline float noise_floor(const float *x, std::size_t total, const std::vector<SpeechWindow> &speech, int percent = 30) {
     constexpr std::size_t frame = 320;
     std::vector<float> levels;
     std::size_t next = 0;
@@ -79,7 +79,44 @@ inline float noise_floor(const float *x, std::size_t total, const std::vector<Sp
     }
     if (levels.size() < 10) return 0.0005f;
     std::sort(levels.begin(), levels.end());
-    return std::max(0.00005f, levels[levels.size() * 3 / 10]);
+    return std::max(0.00005f, levels[levels.size() * static_cast<std::size_t>(std::clamp(percent, 0, 99)) / 100]);
+}
+
+// Stretches clearly louder than the background: 30 ms frames with hum filtered out, RMS at
+// least factor x the background (10th percentile of the frames, digital silence ignored), gaps
+// under 300 ms joined, pieces under 250 ms dropped. Catches a voice the speech model rejects
+// (whispers, speech under noise) and times cues where it found none.
+inline std::vector<SpeechWindow> loud_regions(const float *x, std::size_t total, float factor) {
+    constexpr std::size_t frame = 480, joinGap = 4800, minimum = 4000;
+    std::vector<float> level(total / frame);
+    // One-pole high-pass (~100 Hz) carried across frames.
+    float prevIn = 0.f, prevOut = 0.f;
+    constexpr float a = 0.96f;
+    for (std::size_t f = 0; f < level.size(); ++f) {
+        double e = 0;
+        for (std::size_t i = f * frame, z = i + frame; i < z; ++i) {
+            const float y = a * (prevOut + x[i] - prevIn);
+            prevIn = x[i]; prevOut = y; e += double(y) * y;
+        }
+        level[f] = static_cast<float>(std::sqrt(e / frame));
+    }
+    std::vector<float> sorted;
+    for (float v : level) if (v > 1e-6f) sorted.push_back(v);
+    std::vector<SpeechWindow> out;
+    if (sorted.size() < 20) return out;
+    std::nth_element(sorted.begin(), sorted.begin() + static_cast<long>(sorted.size() / 10), sorted.end());
+    const float limit = std::max(sorted[sorted.size() / 10], 1e-5f) * factor;
+    std::size_t runStart = total, lastLoud = 0;
+    for (std::size_t f = 0; f < level.size(); ++f) {
+        const std::size_t o = f * frame;
+        if (level[f] >= limit) { if (runStart == total) runStart = o; lastLoud = o + frame; }
+        else if (runStart != total && o >= lastLoud + joinGap) {
+            if (lastLoud - runStart >= minimum) out.push_back({runStart, lastLoud, true});
+            runStart = total;
+        }
+    }
+    if (runStart != total && lastLoud - runStart >= minimum) out.push_back({runStart, lastLoud, true});
+    return out;
 }
 
 // --- STFT noise reduction (Wiener-style spectral gating) ---------------------

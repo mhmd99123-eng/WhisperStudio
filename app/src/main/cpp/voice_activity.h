@@ -47,9 +47,10 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
                                            int sensitivity, const std::atomic<bool> &cancelled,
                                            const std::function<void(int)> &progress) {
     if (!model) return std::nullopt;
-    constexpr float thresholds[] = {0.6f, 0.45f, 0.3f};
+    // Low, medium, high (whispers), very high (anything that may be a voice).
+    constexpr float thresholds[] = {0.6f, 0.45f, 0.3f, 0.2f};
     auto tight = whisper_vad_default_params();
-    tight.threshold = thresholds[std::clamp(sensitivity, 0, 2)];
+    tight.threshold = thresholds[std::clamp(sensitivity, 0, 3)];
     tight.min_speech_duration_ms = 60;
     tight.min_silence_duration_ms = 120;
     tight.max_speech_duration_s = 25.0f;
@@ -59,7 +60,7 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
     padded.min_silence_duration_ms = 400;
     padded.speech_pad_ms = 250;
     auto loose = tight;
-    loose.threshold = 0.15f;
+    loose.threshold = sensitivity >= 3 ? 0.08f : 0.15f;
     loose.min_speech_duration_ms = 40;
     loose.speech_pad_ms = 60;
     std::vector<float> copy;

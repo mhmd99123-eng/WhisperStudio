@@ -454,7 +454,7 @@ class TranscriptionService : Service() {
                 var failure = ""
                 try {
                     withEngine {
-                        NativeEngine.transcribe(File(Models.directory, name).absolutePath, clip.absolutePath, detector, o.gpu, o.vad, o.sensitivity, o.audioFlags(), o.quality,
+                        NativeEngine.transcribe(File(Models.directory, name).absolutePath, clip.absolutePath, detector, o.gpu, o.vad, o.sensitivity, o.engineFlags(), o.quality,
                             if (Models.isEnglishOnly(name)) "en" else o.language, o.threads, o.maxChars, o.lines, o.snap, false, 0L, false, o.prompt,
                             if (Models.isEnglishOnly(name)) "" else o.languages.joinToString(","), null,
                             object : NativeEngine.Callback {
@@ -496,7 +496,7 @@ class TranscriptionService : Service() {
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.audioFlags(forced = region), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
