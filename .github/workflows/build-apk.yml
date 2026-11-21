@@ -3,10 +3,15 @@ on:
  push:
  pull_request:
  workflow_dispatch:
+  inputs:
+   ref:
+    description: 'Older commit to rebuild and add to the development pre-release (nothing is removed)'
+    required: false
+    default: ''
 permissions:
  contents: read
 concurrency:
- group: apk-${{ github.ref }}
+ group: apk-${{ github.ref }}-${{ github.event.inputs.ref }}
  cancel-in-progress: true
 jobs:
  build:
@@ -16,6 +21,8 @@ jobs:
   timeout-minutes: 60
   steps:
    - uses: actions/checkout@v4
+     with:
+      ref: ${{ github.event.inputs.ref }}
    - uses: actions/setup-java@v4
      with:
       distribution: temurin
@@ -45,12 +52,21 @@ jobs:
       apk="WhisperStudio-$version.apk"
       cp app/build/outputs/apk/debug/app-debug.apk "$apk"
       gh release view dev >/dev/null 2>&1 || gh release create dev --prerelease --target "$GITHUB_SHA" --title "Development build" --notes "Latest build of the v2 branch."
-      # Only the newest APK is kept.
+      # The newest APK and the previous version are kept, so going back stays one tap away.
+      keep=$(gh release view dev --json assets --jq '.assets[].name' | grep -vxF "$apk" | sort -V | tail -1 || true)
       for old in $(gh release view dev --json assets --jq '.assets[].name'); do
-       [ "$old" = "$apk" ] || gh release delete-asset dev "$old" --yes
+       [ "$old" = "$apk" ] || [ "$old" = "$keep" ] || gh release delete-asset dev "$old" --yes
       done
       gh release upload dev "$apk" --clobber
       gh release edit dev --title "WhisperStudio $version (development)" --notes "Build $GITHUB_RUN_NUMBER of the v2 branch, commit ${GITHUB_SHA::7}."
+   - name: Add a rebuilt older version to the development pre-release
+     if: github.event_name == 'workflow_dispatch' && github.event.inputs.ref != ''
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+      cp app/build/outputs/apk/debug/app-debug.apk "WhisperStudio-$version.apk"
+      gh release upload dev "WhisperStudio-$version.apk" --clobber
    - uses: actions/upload-artifact@v4
      if: always()
      continue-on-error: true
