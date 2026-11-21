@@ -410,7 +410,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   if(suggestionsDialog) SuggestionsDialog(s,onDismiss={suggestionsDialog=false},onPlay={ suggestionsDialog=false; onPlayCue(it) })
   if(assistantNow.running || assistantNow.message.isNotEmpty() || s.suggestions.isNotEmpty()) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
    Row(verticalAlignment=Alignment.CenterVertically) {
-    Text(if(assistantNow.running) assistantNow.message else assistantNow.message.ifEmpty { "المساعد الذكي" },style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+    Text(if(assistantNow.running) assistantNow.message else assistantNow.message.ifEmpty { "اقتراحات التصحيح" },style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
     if(assistantNow.running) TextButton(onClick={ Assistant.cancel(context) }) { Text("إيقاف") }
     else if(s.suggestions.isEmpty()) TextButton(onClick={ Assistant.update { it.copy(message="") } }) { Text("إخفاء") }
    }
@@ -458,7 +458,6 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      HorizontalDivider()
      DropdownMenuItem(text={Text("مشاركة SRT")},onClick={ exportMenu=false; save(ExportFormat.Srt,true) })
      DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
-     DropdownMenuItem(text={Text("المساعد الذكي · فهم السياق…")},onClick={ exportMenu=false; assistantDialog=true })
      DropdownMenuItem(text={Text(if(s.speakers.isEmpty()) "تمييز المتحدثين" else "المتحدثون…")},onClick={ exportMenu=false
       if(s.speakers.isEmpty()) start(context,permission,speakers=true) else speakersDialog=true })
      DropdownMenuItem(text={Text(if(s.options.noise==2) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
@@ -510,6 +509,7 @@ private fun startProblem(s: StudioState): String? = when {
  s.selectedModel.isBlank() -> "حمّل نموذجاً من تبويب النماذج"
  s.selectedModel !in Models.files.value -> "النموذج المختار غير مثبت"
  Models.isEnglishOnly(s.selectedModel) && s.options.language !in setOf("auto","en") -> "هذا النموذج إنجليزي فقط · اختر نموذجاً متعدد اللغات"
+ Models.isParakeet(s.selectedModel) && s.options.language !in Models.parakeetLanguages + setOf("auto","multi") -> "Parakeet ما يدعم ${languageName(s.options.language)} · اختر نموذج Whisper"
  else -> null
 }
 
@@ -1757,7 +1757,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   }
   if(files.isNotEmpty()) item(key="bench") { SpeedTest(s) }
   ModelGroup.entries.forEach { group ->
-   val inGroup = specs.filter { it.group == group }
+   // The context assistant is retired from the menus; an installed one stays listed so it can be deleted.
+   val inGroup = specs.filter { it.group == group && (group != ModelGroup.Assistant || it.file in assistants) }
    if (inGroup.isEmpty()) return@forEach
    item(key="h-${group.name}") {
     Column(Modifier.padding(top=8.dp)) {
@@ -1860,6 +1861,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      }
     }
    }
+   if(Models.isParakeet(s.selectedModel)) Hint("Parakeet يحدد اللغة بنفسه (الإنجليزي والروسي و23 لغة أوروبية). الترجمة وقائمة الأسماء خاصة بـ Whisper وما تنطبق عليه.")
    SettingRow("لغة الكلام", languageName(o.language)) { TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("تغيير") } }
    Hint(when(o.language) {
     "auto" -> "«تلقائي» يكتشف اللغة من أول مقطع ثم يثبّتها. للفيديوهات بأكثر من لغة اختر «متعدد اللغات»."
@@ -1898,7 +1900,6 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     listOf(0,3,4,5,6,8).forEach { n -> FilterChip(selected=o.threads==n,onClick={set { it.copy(threads=n) }},enabled=enabled,label={Text(if(n==0) "تلقائي" else "$n")}) }
    }
    Hint("الأنوية الكبيرة فقط أسرع عادة؛ الأنوية الموفّرة للطاقة تبطئ الباقي.")
-   Toggle("تسريع Vulkan · تجريبي",o.vulkanHint(),o.gpu,enabled) { v -> set { it.copy(gpu=v) } }
    Toggle("تفريغ ذكي",smartHint(s),o.smart,enabled) { v -> set { it.copy(smart=v) } }
    if(o.smart) {
     var pickSmart by remember { mutableStateOf(false) }
@@ -2008,7 +2009,6 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   }
  },confirmButton={TextButton(onClick={pickLanguage=false}){Text("إغلاق")}})
 }
-private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المعالج على بعض الأجهزة؛ يعود للمعالج تلقائياً عند الفشل." else "المعالج مع Flash Attention هو الأسرع والأكثر ثباتاً عادة."
 
 @Composable private fun Section(title: String, content: @Composable ColumnScope.()->Unit) {
  Card(Modifier.fillMaxWidth()) {
@@ -2062,6 +2062,7 @@ private fun Options.vulkanHint() = if(gpu) "قد يكون أبطأ من المع
   Hint("• Silero يفوّت كلام خافت؟ ارفع الحساسية إلى «عالية جداً»، أو فعّل «لا تتخطَّ أي جزء» في الإعدادات؛ الاثنين يحافظون على التوقيت.")
   Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
+  Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• لأقصى سرعة أثناء التفريغ أو الحرق: «وضع الأداء» ثم اقلب الجوال على وجهه.")

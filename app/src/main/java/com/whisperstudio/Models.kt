@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class ModelGroup(val title: String, val note: String) {
  Multilingual("متعددة اللغات", "عربي، روسي، إنجليزي و99 لغة. اختر اللغة من الإعدادات أو اتركها تلقائية."),
+ Parakeet("Parakeet · NVIDIA", "محرك مختلف عن Whisper: أسرع بكثير، ويعطي توقيت كل كلمة من النموذج نفسه، وما يكتب كلام من الصمت. للإنجليزي والروسي و23 لغة أوروبية، بدون العربي. ما يترجم وما يستخدم قائمة الأسماء."),
  Tuned("مُحسّنة للغة معيّنة", "نماذج مجتمعية مدرّبة على لغة واحدة. مصدرها مرآة مجتمعية، لذا لا توجد بصمة SHA-256 مثبّتة مسبقاً."),
  English("إنجليزي فقط", "أسرع قليلاً وأدق للإنجليزي، لكنها لا تفهم العربية أو الروسية."),
  Assistant("المساعد الذكي · فهم السياق", "نموذج لغوي يعمل على جهازك: يقرأ الترجمة كاملة فيصحح الكلمات التي سُمعت خطأ من سياق الكلام، ويكتب ملاحظات للمترجم. لا يُستخدم للتفريغ نفسه."),
@@ -28,6 +29,7 @@ object Models {
  private const val ASSISTANT_SHA = "8cdb57cbb880d313736a9bc4e3d3d2485f145b5e19cf33783746e753e82641fc"
  private const val OFFICIAL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/"
  private const val COMMUNITY = "https://huggingface.co/linkstar612/polyvox-whisper-ggml/resolve/main/"
+ private const val PARAKEET = "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/"
  private fun official(file: String, label: String, size: String, group: ModelGroup, sha: String, note: String = "", recommended: Boolean = false) =
   ModelSpec(file, label, size, group, note, OFFICIAL + file, sha, recommended = recommended)
  val catalog=listOf(
@@ -47,6 +49,9 @@ object Models {
    "Large v3 Turbo مدرّب على الروسية (coriollon). يضبط اللغة على الروسية تلقائياً.", COMMUNITY + "ggml-coriollon-ru-turbo-q8_0.bin", language = "ru"),
   ModelSpec("ggml-oddadmix-ar-turbo-q8_0.bin","العربية العامية · Turbo","~874 MB",ModelGroup.Tuned,
    "Large v3 Turbo مدرّب على اللهجات العربية (oddadmix). يضبط اللغة على العربية تلقائياً.", COMMUNITY + "ggml-oddadmix-ar-turbo-q8_0.bin", language = "ar"),
+  ModelSpec("ggml-parakeet-tdt-0.6b-v3-q8_0.bin","Parakeet TDT v3 · Q8","~669 MB",ModelGroup.Parakeet,
+   "الأفضل للإنجليزي: أدق من Whisper Large v3 فيه، وأسرع من Turbo بكثير، والتوقيت مضبوط على كل كلمة. (CC-BY-4.0)",
+   PARAKEET + "ggml-parakeet-tdt-0.6b-v3-q8_0.bin", "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e", recommended = true),
   official("ggml-tiny.en-q5_1.bin","Tiny.en","~32 MB",ModelGroup.English,"c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"),
   official("ggml-base.en-q5_1.bin","Base.en","~57 MB",ModelGroup.English,"4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"),
   official("ggml-small.en-q5_1.bin","Small.en","~190 MB",ModelGroup.English,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
@@ -59,6 +64,10 @@ object Models {
  fun isAssistant(file: String) = file.endsWith(".gguf")
  fun spec(file: String) = catalog.firstOrNull { it.file == file }
  fun isEnglishOnly(file: String) = Regex("""\.en[-.]""").containsMatchIn(file)
+ /** Parakeet (NVIDIA TDT) files run on their own engine. */
+ fun isParakeet(file: String) = file.contains("parakeet")
+ /** Languages Parakeet TDT v3 understands (it picks among them itself). */
+ val parakeetLanguages = setOf("bg","hr","cs","da","nl","en","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","es","sv","ru","uk")
  /** Display name for lists and notifications. */
  fun label(file: String) = spec(file)?.label ?: file.removePrefix("ggml-").removeSuffix(".bin")
  /** Compact technical name for chips, e.g. "large-v3-turbo-q5_0". */

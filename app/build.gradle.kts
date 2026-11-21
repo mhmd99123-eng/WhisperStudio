@@ -11,10 +11,10 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio"
   minSdk = 31
   targetSdk = 35
-  versionCode = 21
-  versionName = "2.11.0"
+  versionCode = 22
+  versionName = "2.12.0"
   ndk { abiFilters += "arm64-v8a" }
-  externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=ON", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
+  externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=OFF", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -68,19 +68,20 @@ dependencies {
 val speechDetectionAssets = layout.buildDirectory.dir("generated/studio-vad-assets")
 val prepareSpeechDetection by tasks.registering {
  val revision = "9ffd54a1e1ee413ddf265af9913beaf518d1639b"
- val expectedHash = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
- val model = speechDetectionAssets.map { it.file("silero-v5.1.2.bin") }
+ // Silero VAD v6.2.0: far fewer false detections in noise than v5 (same size and format).
+ val expectedHash = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+ val model = speechDetectionAssets.map { it.file("silero-v6.2.0.bin") }
  inputs.property("revision", revision)
  inputs.property("sha256", expectedHash)
  outputs.file(model)
  doLast {
   val destination = model.get().asFile
-  val connection = URI("https://huggingface.co/ggml-org/whisper-vad/resolve/$revision/ggml-silero-v5.1.2.bin").toURL().openConnection()
+  val connection = URI("https://huggingface.co/ggml-org/whisper-vad/resolve/$revision/ggml-silero-v6.2.0.bin").toURL().openConnection()
   connection.connectTimeout = 20_000
   connection.readTimeout = 30_000
   val bytes = connection.getInputStream().use { it.readNBytes(900_000) }
   val actualHash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-  check(actualHash == expectedHash) { "Silero VAD model checksum mismatch" }
+  check(actualHash == expectedHash) { "Silero VAD model checksum mismatch: $actualHash" }
   destination.parentFile.mkdirs()
   destination.writeBytes(bytes)
  }

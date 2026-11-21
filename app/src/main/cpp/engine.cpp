@@ -5,6 +5,7 @@
 #include "cue_layout.h"
 #include "dsp.h"
 #include <whisper.h>
+#include <parakeet.h>
 #include <ggml-backend.h>
 #include <algorithm>
 #include <atomic>
@@ -96,32 +97,23 @@ bool keepSegment(Bridge &b, long long start, long long end, const std::string &t
  return true;
 }
 
-// Turns one whisper_full result into laid-out, trimmed, readable cues.
-void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end) {
- const int n = whisper_full_n_segments(ctx);
- const whisper_token eot = whisper_token_eot(ctx);
+// One recognized segment on the source timeline, with its tokens (word timing, confidence).
+struct Segment { long long start = 0, end = 0; std::string text; std::vector<studio::Piece> pieces; };
+
+// Turns the segments of one window into laid-out, trimmed, readable cues.
+void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t window_end) {
  std::vector<studio::Word> words;
  std::vector<studio::LaidCue> plain;
- for (int i = 0; i < n && !cancelled; ++i) {
-  // Whisper timestamps are 10 ms ticks relative to this contiguous window.
-  // The source sample origin is added exactly once.
-  long long start = std::max<long long>(origin, origin + whisper_full_get_segment_t0(ctx,i)*160);
-  long long end = std::min<long long>(window_end, origin + whisper_full_get_segment_t1(ctx,i)*160);
-  if (end <= start) continue;
-  const std::string text = studio::collapse_repeats(studio::trim(whisper_full_get_segment_text(ctx,i)));
-  if (!keepSegment(b, start, end, text)) continue;
+ for (const auto &s : segments) {
+  if (cancelled) return;
+  const long long start = s.start, end = s.end;
+  if (end <= start || !keepSegment(b, start, end, s.text)) continue;
   b.covered.push_back({static_cast<size_t>(start), static_cast<size_t>(end), true});
-  std::vector<studio::Piece> pieces;
-  for (int k = 0, tokens = whisper_full_n_tokens(ctx, i); k < tokens; ++k) {
-   const auto data = whisper_full_get_token_data(ctx, i, k);
-   if (data.id >= eot) continue;
-   pieces.push_back({whisper_full_get_token_text(ctx, i, k), origin + data.t0 * 160, origin + data.t1 * 160, data.p});
-  }
-  auto segment = studio::words_of_segment(pieces, start, end);
-  if (segment.empty()) segment = studio::words_of_segment({{" " + text, start, end}}, start, end);
+  auto segment = studio::words_of_segment(s.pieces, start, end);
+  if (segment.empty()) segment = studio::words_of_segment({{" " + s.text, start, end}}, start, end);
   if (b.max_chars <= 0) {
-   // Whisper's own segments, unchanged (one cue each).
-   studio::LaidCue cue{text, start, end};
+   // The model's own segments, unchanged (one cue each).
+   studio::LaidCue cue{s.text, start, end};
    for (const auto &w : segment) { cue.conf.push_back(w.p); cue.times.push_back(w.start); cue.times.push_back(w.end); }
    plain.push_back(cue);
    continue;
@@ -131,11 +123,10 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
  auto cues = b.max_chars > 0 ? studio::layout_cues(words, b.max_chars, b.max_lines) : plain;
  for (auto &c : cues) {
   long long s = c.start, e = c.end;
-  // Whisper opens a cue early and closes it late across pauses; trim it to
-  // the speech it covers (never past detected speech).
+  // Models open a cue early and close it late across pauses; trim it to the speech it covers
+  // (never past detected speech). Where the speech map found nothing (or there is none), loudness.
   if (b.snap) {
    const long long minimum = 16000 * 3 / 10;
-   // Speech map first; where it found nothing (or there is none), loudness.
    const bool done = b.tight && studio::snap_to_speech(*b.tight, s, e, minimum);
    if (!done && b.loud) studio::snap_to_speech(*b.loud, s, e, minimum);
   }
@@ -143,6 +134,56 @@ void collect(whisper_context *ctx, Bridge &b, int64_t origin, int64_t window_end
  }
  studio::ensure_readable(cues, window_end + 16000);
  for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf, c.times); }
+}
+
+// One whisper_full result as segments.
+std::vector<Segment> whisperSegments(whisper_context *ctx, int64_t origin, int64_t window_end) {
+ std::vector<Segment> out;
+ const int n = whisper_full_n_segments(ctx);
+ const whisper_token eot = whisper_token_eot(ctx);
+ for (int i = 0; i < n && !cancelled; ++i) {
+  // Whisper timestamps are 10 ms ticks relative to this contiguous window.
+  // The source sample origin is added exactly once.
+  Segment s;
+  s.start = std::max<long long>(origin, origin + whisper_full_get_segment_t0(ctx,i)*160);
+  s.end = std::min<long long>(window_end, origin + whisper_full_get_segment_t1(ctx,i)*160);
+  s.text = studio::collapse_repeats(studio::trim(whisper_full_get_segment_text(ctx,i)));
+  for (int k = 0, tokens = whisper_full_n_tokens(ctx, i); k < tokens; ++k) {
+   const auto data = whisper_full_get_token_data(ctx, i, k);
+   if (data.id >= eot) continue;
+   s.pieces.push_back({whisper_full_get_token_text(ctx, i, k), origin + data.t0 * 160, origin + data.t1 * 160, data.p});
+  }
+  out.push_back(std::move(s));
+ }
+ return out;
+}
+
+// One parakeet_full result as segments. Parakeet (TDT) predicts each token's frame and
+// duration, so word timing comes from the model itself (10 ms ticks from the window start).
+std::vector<Segment> parakeetSegments(parakeet_context *pk, int64_t origin, int64_t window_end) {
+ std::vector<Segment> out;
+ const int n = parakeet_full_n_segments(pk);
+ char text[256];
+ for (int i = 0; i < n && !cancelled; ++i) {
+  Segment s;
+  s.start = window_end; s.end = origin;
+  for (int k = 0, tokens = parakeet_full_n_tokens(pk, i); k < tokens; ++k) {
+   const auto data = parakeet_full_get_token_data(pk, i, k);
+   const char *piece = parakeet_token_to_str(pk, data.id);
+   if (!piece) continue;
+   // Not "first": a word-start piece keeps its leading space, which marks the word boundary.
+   parakeet_token_to_text(piece, false, text, sizeof(text));
+   const long long t0 = std::clamp<long long>(origin + data.t0 * 160, origin, window_end);
+   const long long t1 = std::clamp<long long>(origin + data.t1 * 160, t0, window_end);
+   s.pieces.push_back({text, t0, t1, data.p});
+   s.start = std::min(s.start, t0); s.end = std::max(s.end, t1);
+  }
+  if (s.pieces.empty()) continue;
+  s.end = std::min<long long>(window_end, std::max(s.end, s.start + 1600));
+  s.text = studio::collapse_repeats(studio::trim(parakeet_full_get_segment_text(pk, i)));
+  out.push_back(std::move(s));
+ }
+ return out;
 }
 
 bool abortRun(void *) { return cancelled.load(); }
@@ -196,6 +237,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
  const char *prompt_text = env->GetStringUTFChars(prompt, nullptr);
  const char *allowed_text = env->GetStringUTFChars(allowed_languages, nullptr);
  whisper_context *ctx=nullptr;
+ parakeet_context *pk=nullptr;
  try {
   Mapping audio(p); const size_t total=audio.bytes/sizeof(float);
   jclass cls=env->GetObjectClass(cb);
@@ -361,9 +403,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   std::map<std::string, size_t> languageSamples; // speech per language, for the summary
   do { // skipped entirely when a resumed run has nothing left
   if (nothingLeft) break;
-  // 3) Model.
+  // 3) Model. Parakeet (NVIDIA TDT) files run on their own engine: no language detection,
+  // prompt or translation, and greedy decoding with word timing from the model itself.
+  const bool parakeetModel = std::string(m).find("parakeet") != std::string::npos;
   bool hasGpu=false;
-  if (gpu) {
+  if (gpu && !parakeetModel) {
    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
     if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) { hasGpu = true; break; }
    }
@@ -374,12 +418,21 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   cp.flash_attn=!cp.use_gpu;
   status(5,cp.use_gpu?"تحميل النموذج · Vulkan":"تحميل النموذج");
   if(cancelled) throw std::runtime_error("Cancelled");
-  try { ctx=whisper_init_from_file_with_params(m,cp); }
-  catch(const std::exception &) { if(!cp.use_gpu) throw; }
-  if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
-  if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
+  if (parakeetModel) {
+   auto pp = parakeet_context_default_params();
+   pp.use_gpu = false;
+   parakeet_log_set([](enum ggml_log_level, const char *, void *) {}, nullptr);
+   pk = parakeet_init_from_file_with_params(m, pp);
+   if (!pk) throw std::runtime_error("Parakeet model could not be loaded. Check the file and available RAM.");
+  } else {
+   try { ctx=whisper_init_from_file_with_params(m,cp); }
+   catch(const std::exception &) { if(!cp.use_gpu) throw; }
+   if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
+   if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
+  }
   const bool auto_language = std::string(lang) == "auto" || multi;
-  const char *selected_language = whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
+  // Parakeet picks the language itself: a fixed choice is only a label for the cues.
+  const char *selected_language = pk ? (auto_language ? nullptr : lang) : whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
   if (selected_language) b.language = selected_language;
   // Optional set of languages the video may contain (e.g. "ar,en"): detection
   // picks the most likely of these, so a dialect is not mistaken for another language.
@@ -387,7 +440,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   {
    std::string list = allowed_text ? allowed_text : "", item;
    for (size_t i = 0; i <= list.size(); ++i) {
-    if (i == list.size() || list[i] == ',') { const int id = item.empty() ? -1 : whisper_lang_id(item.c_str()); if (id >= 0) allowed.push_back(id); item.clear(); }
+    if (i == list.size() || list[i] == ',') { const int id = item.empty() || pk ? -1 : whisper_lang_id(item.c_str()); if (id >= 0) allowed.push_back(id); item.clear(); }
     else if (list[i] != ' ') item += list[i];
    }
   }
@@ -408,7 +461,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // more willing to accept low-confidence speech.
   auto run=[&](size_t start, size_t stop, int percent, bool second) {
    const int n_threads = threadCount();
-   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة " + b.rescueLabel : "التفريغ") + (cp.use_gpu ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
+   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة " + b.rescueLabel : "التفريغ") + (pk ? " · Parakeet" : "") + (cp.use_gpu && !pk ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
    // Whisper ignores input shorter than 1 s; pad short utterances with silence
    // at the END so the window origin (and timestamps) stay exact.
    const size_t minimum = 16000 * 12 / 10;
@@ -423,6 +476,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     if (buffer.size() < minimum) buffer.resize(minimum, 0.f);
     input = buffer.data();
     sample_count = static_cast<int>(buffer.size());
+   }
+   if (pk) {
+    auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+    pp.n_threads = n_threads; pp.no_context = true;
+    pp.abort_callback = abortRun; pp.abort_callback_user_data = nullptr;
+    const int result = parakeet_full(pk, pp, input, sample_count);
+    if (result != 0 && !cancelled) throw std::runtime_error("Parakeet inference failed");
+    if (cancelled) return;
+    auto segments = parakeetSegments(pk, static_cast<int64_t>(start), static_cast<int64_t>(stop));
+    if (!segments.empty() && !b.language.empty()) languageSamples[b.language] += stop - start;
+    layoutAndEmit(b, segments, static_cast<int64_t>(stop));
+    return;
    }
    // Language for this window: fixed, locked after the first detection, or
    // (multi / restricted auto) identified here.
@@ -492,7 +557,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     }
    }
    if (whisper_full_n_segments(ctx) > 0 && !b.language.empty()) languageSamples[b.language] += stop - start;
-   collect(ctx, b, static_cast<int64_t>(start), static_cast<int64_t>(stop));
+   layoutAndEmit(b, whisperSegments(ctx, static_cast<int64_t>(start), static_cast<int64_t>(stop)), static_cast<int64_t>(stop));
   };
 
   // 4) Main pass.
@@ -548,6 +613,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),e.what());
  }
  if(ctx) whisper_free(ctx);
+ if(pk) parakeet_free(pk);
  env->ReleaseStringUTFChars(model,m); env->ReleaseStringUTFChars(pcm,p); env->ReleaseStringUTFChars(language,lang);
  env->ReleaseStringUTFChars(vad_model, vad_path);
  env->ReleaseStringUTFChars(prompt, prompt_text);

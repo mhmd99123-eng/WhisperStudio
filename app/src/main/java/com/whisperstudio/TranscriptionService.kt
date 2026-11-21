@@ -536,9 +536,10 @@ class TranscriptionService : Service() {
     }
 
     private fun provisionDetector(): String {
-        val destination = File(filesDir, "silero-v5.1.2.bin")
+        val destination = File(filesDir, "silero-v6.2.0.bin")
+        File(filesDir, "silero-v5.1.2.bin").delete()
         if (destination.length() != 885098L) {
-            val temporary = File(filesDir, "silero-v5.1.2.tmp")
+            val temporary = File(filesDir, "silero-v6.2.0.tmp")
             try {
                 assets.open(destination.name).use { input ->
                     temporary.outputStream().use { output -> input.copyTo(output) }

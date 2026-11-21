@@ -1,10 +1,10 @@
 # Third-party components
 
-- whisper.cpp / ggml v1.7.6 — MIT, Georgi Gerganov and contributors.
-  License reproduced in `WHISPER_LICENSE`; source fetched by CMake.
-  https://github.com/ggml-org/whisper.cpp/tree/v1.7.6
-- Vulkan-Headers v1.3.296 — Khronos Group, Inc.; Apache-2.0 OR MIT licensing and
-  individual notices as stated in upstream LICENSE.md and file headers.
+- whisper.cpp / ggml v1.9.5 (including its Parakeet engine) — MIT, Georgi Gerganov and
+  contributors. License reproduced in `WHISPER_LICENSE`; source fetched by CMake.
+  https://github.com/ggml-org/whisper.cpp/tree/v1.9.5
+- Vulkan-Headers v1.3.296 — Khronos Group, Inc.; Apache-2.0 OR MIT. Only fetched when the
+  optional Vulkan build is turned on (off by default).
   https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.3.296
 - AndroidX Compose, Material 3, Core, Lifecycle, Activity, Media3 — Apache-2.0.
   https://android.googlesource.com/platform/frameworks/support/
@@ -12,15 +12,18 @@
   https://github.com/JetBrains/kotlin
 - Gradle — Apache-2.0. Wrapper included in source distribution.
   https://github.com/gradle/gradle
-- Silero VAD v5.1.2 — MIT, Silero Team. The license is included in
+- Silero VAD v6.2.0 — MIT, Silero Team. The license is included in
   `app/src/main/assets/SILERO_LICENSE.txt`. The GGML model is downloaded and
   checksum-verified at build time, then bundled in the APK for offline use.
-  https://github.com/snakers4/silero-vad/tree/v5.1.2
+  https://github.com/snakers4/silero-vad
   https://huggingface.co/ggml-org/whisper-vad
 - Whisper models (MIT, OpenAI; GGML conversions by ggerganov/whisper.cpp). The full
   multilingual Small model (`ggml-small.bin`, checksum-verified) is bundled in the APK;
   other models are optional downloads. Review the upstream model card when redistributing.
   https://huggingface.co/ggerganov/whisper.cpp
+- NVIDIA Parakeet TDT 0.6B v3 — CC-BY-4.0, NVIDIA (GGML conversion by ggml-org, MIT).
+  Optional download from the Models tab, checksum-verified; not bundled.
+  https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3 · https://huggingface.co/ggml-org/parakeet-GGUF
 - FFmpeg n7.1 — LGPL-2.1-or-later. A minimal static build (demuxers, audio decoders,
   MP4/MKV muxers, swresample; no GPL or non-free parts) is compiled from the official
   source at build time (`app/src/main/cpp/CMakeLists.txt` has the exact configuration).

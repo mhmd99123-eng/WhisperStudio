@@ -4,7 +4,9 @@ set_property(GLOBAL PROPERTY JOB_POOLS ws_compile=2)
 set(CMAKE_JOB_POOL_COMPILE ws_compile)
 include(FetchContent)
 
-option(WHISPER_VULKAN "Enable Vulkan with runtime CPU fallback" ON)
+# Vulkan never ran correctly on the target phone's Adreno 740 (the app always fell back to the
+# CPU), so it is left out: a smaller, simpler build. Turn on to experiment.
+option(WHISPER_VULKAN "Enable Vulkan with runtime CPU fallback" OFF)
 set(CMAKE_CXX_STANDARD 17)
 # Keep the inference backend optimized even in the installable debug APK.
 add_compile_options(-O3)
@@ -38,7 +40,8 @@ if(WHISPER_VULKAN)
  find_program(HOST_GLSLC glslc HINTS "${ANDROID_NDK}/shader-tools/linux-x86_64" "${ANDROID_NDK}/shader-tools/darwin-x86_64" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
  set(Vulkan_GLSLC_EXECUTABLE "${HOST_GLSLC}" CACHE FILEPATH "" FORCE)
 endif()
-FetchContent_Declare(whisper GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git GIT_TAG a8d002cfd879315632a579e73f0148d06959de36)
+# whisper.cpp v1.9.5: also builds the Parakeet (NVIDIA TDT) engine used for Parakeet models.
+FetchContent_Declare(whisper GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git GIT_TAG d1be6fde11ac6e0407606b4e42fe72d34add8037)
 FetchContent_GetProperties(whisper)
 if(NOT whisper_POPULATED)
  FetchContent_Populate(whisper)
@@ -80,7 +83,7 @@ foreach(lib ${FF_LIBS})
 endforeach()
 
 add_library(whisperstudio SHARED engine.cpp media_jni.cpp)
-target_link_libraries(whisperstudio PRIVATE whisper ff_avformat ff_avcodec ff_swresample ff_avutil android log m)
+target_link_libraries(whisperstudio PRIVATE whisper parakeet ff_avformat ff_avcodec ff_swresample ff_avutil android log m)
 target_compile_options(whisperstudio PRIVATE -O3)
 # -Bsymbolic: FFmpeg's ARM64 assembly references its own tables directly (as FFmpeg's own shared build does).
 target_link_options(whisperstudio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic")
