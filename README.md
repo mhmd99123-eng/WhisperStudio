@@ -131,6 +131,22 @@ account, or audio upload. Internet is used only when downloading a model.
   their hash). Gap fill now also looks at "maybe speech" and stretches louder than the
   background, reading those (and confident-speech gaps that came back empty) with the
   whisper boost; outside confident speech a reading is kept only at mean confidence ≥ 0.45.
+- **v2.15 engine check and Parakeet second pass**: `tools/engine_harness` compiles the app's
+  `engine.cpp` unchanged for Linux behind a minimal JNIEnv, and `tools/engine_eval.py` (CI:
+  `engine-check.yml`, `engine-settings.yml`) runs it with the app's settings on long recordings
+  made from LibriSpeech test-other: talk, simulated whispers and a quiet voice between normal
+  speech, music under talk, two overlapping voices, whispers in a room. It reports WER (cues,
+  and with every gap-fill suggestion accepted), errors on the whispered/quiet/overlapped words,
+  cue time in silence and sentence-onset error; each push is compared with the one before in
+  the same job (identical engines give identical numbers; one fixed instruction set makes jobs
+  comparable) and a regression fails the check. Findings: with Parakeet the second pass never
+  looked inside a window (one segment per window); it now works between words and keeps only
+  new, confident words (p ≥ 0.5): overlapping voices 16.7 → 14.3 % WER (second voice 26.1 →
+  20.9), other recordings unchanged. Gap fill drops unsure words too. Whisper boost alone is
+  the best setting for whispers, quiet voices and noisy rooms (room 9.8 → 7.4 %), at a small
+  cost on clear talk (3.5 → 3.8); "skip nothing" and high sensitivity did not help. Filler
+  removal keeps the remaining words' timing; auto performance mode is opt-in; a published
+  APK version is never replaced.
 
 ## Use
 
