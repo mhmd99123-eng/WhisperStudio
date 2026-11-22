@@ -689,7 +689,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
       const long long middle = (w.start + w.end) / 2;
       if (middle < static_cast<long long>(h.start) - 1600 || middle > static_cast<long long>(h.end) + 1600) continue;
       const std::string word = studio::trim(w.text);
-      if (word.empty()) continue;
+      // Unsure words are left out, as in the second pass (measured: more wrong than right).
+      if (word.empty() || w.p < 0.5f) continue;
       if (!out.text.empty()) out.text += ' ';
       out.text += word; out.conf.push_back(w.p); out.times.push_back(w.start); out.times.push_back(w.end);
       if (out.first < 0) out.first = w.start;
