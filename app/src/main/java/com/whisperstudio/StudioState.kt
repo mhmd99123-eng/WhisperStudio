@@ -60,8 +60,9 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Skip nothing: the stretches between detected speech are transcribed too (cues still timed
   * by the speech map and by loudness). Slower; for voices the speech detector misses. */
  val keepAll: Boolean = false,
- /** Gap fill (Parakeet): after the run, speech that got no words is read again on its own and
-  * the words found there come back as suggestions. For videos that mix two languages. */
+ /** Gap fill (Parakeet): after the run, speech that got no words is read again on its own (a
+  * quiet voice raised like the whisper boost) and the words found there come back as
+  * suggestions. For videos that mix two languages or have quiet voices. */
  val gapFill: Boolean = false) {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter

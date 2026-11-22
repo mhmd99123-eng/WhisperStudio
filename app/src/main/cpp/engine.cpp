@@ -611,50 +611,73 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
   }
 
-  // 6) Gap fill (Parakeet). In a window with two languages the model tends to carry on in
-  // one and drop the words of the other. Speech with no word near it is read again on its
-  // own (half a second of context each side), where the model hears it fresh. Only the
-  // words inside the gap are reported, to onGap; the cues above are not touched.
+  // 6) Gap fill (Parakeet). Two things leave speech without words: in a window with two
+  // languages the model tends to carry on in one and drop the words of the other, and a quiet
+  // voice next to normal speech stays too faint for it. Stretches with no word near them are
+  // read again on their own (half a second of context each side), where the model hears them
+  // fresh: confident speech as it is first, then raised like the whisper boost; stretches that
+  // only may be speech (or are just louder than the background) raised straight away. Only the
+  // words inside each stretch are reported, to onGap; the cues above are not touched.
   if (gapMethod && !cancelled) {
-   const auto &speech = haveSpeechMap ? tight : loud;
-   auto holes = studio::wordless_speech(speech, wordSpans, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
+   std::vector<studio::SpeechWindow> candidates = loud;
+   if (haveSpeechMap) {
+    candidates.insert(candidates.end(), tight.begin(), tight.end());
+    candidates.insert(candidates.end(), b.loose->begin(), b.loose->end());
+   }
+   auto holes = studio::wordless_speech(studio::merge_ranges(std::move(candidates), 0), wordSpans, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
    holes.erase(std::remove_if(holes.begin(), holes.end(), [&](const studio::SpeechWindow &h) {
     return studio::rms(audio.data, h.start, h.end) < b.floor * 2.0f; }), holes.end());
-   // Bounded like the second pass: at most a quarter of the speech (at least 60 s).
+   // Confident speech first, then what is most likely a voice; bounded like the second pass:
+   // at most a quarter of the speech (at least 60 s). Read in time order.
+   auto confidence = [&](const studio::SpeechWindow &h) {
+    return haveSpeechMap ? 2 * studio::speech_coverage(tight, h.start, h.end) + studio::speech_coverage(*b.loose, h.start, h.end) : 0.0; };
+   std::stable_sort(holes.begin(), holes.end(), [&](const auto &x, const auto &y) { return confidence(x) > confidence(y); });
    const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
    size_t planned = 0, count = 0;
    for (const auto &h : holes) { if (planned >= cap) break; planned += h.end - h.start; ++count; }
    holes.resize(count);
-   size_t index = 0;
-   for (const auto &h : holes) {
-    if (cancelled) break;
-    const int n_threads = threadCount();
-    const int percent = 95 + static_cast<int>(4 * index / std::max<size_t>(1, holes.size()));
-    ++index;
-    status(percent, "سد الثغرات " + std::to_string(index) + "/" + std::to_string(holes.size()) + " · Parakeet");
+   std::sort(holes.begin(), holes.end(), [](const auto &x, const auto &y) { return x.start < y.start; });
+   // One reading of [h] with context; the words whose middle lies in the stretch.
+   struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
+   auto hear = [&](const studio::SpeechWindow &h, int chain) {
+    Heard out;
     const size_t a = h.start > 8000 ? h.start - 8000 : 0, z = std::min(total, h.end + 8000);
     std::vector<float> buffer(audio.data + a, audio.data + z);
-    studio::enhance(buffer, flags, noise);
+    studio::enhance(buffer, chain, noise);
     if (buffer.size() < 16000 * 12 / 10) buffer.resize(16000 * 12 / 10, 0.f);
     auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
-    pp.n_threads = n_threads; pp.no_context = true;
+    pp.n_threads = threadCount(); pp.no_context = true;
     pp.abort_callback = abortRun; pp.abort_callback_user_data = nullptr;
-    if (parakeet_full(pk, pp, buffer.data(), static_cast<int>(buffer.size())) != 0 || cancelled) continue;
-    std::string text; std::vector<float> conf; std::vector<int64_t> times;
-    long long first = -1, last = -1;
+    if (parakeet_full(pk, pp, buffer.data(), static_cast<int>(buffer.size())) != 0 || cancelled) return out;
     for (const auto &s : parakeetSegments(pk, static_cast<int64_t>(a), static_cast<int64_t>(z))) {
      for (const auto &w : studio::words_of_segment(s.pieces, s.start, s.end)) {
       const long long middle = (w.start + w.end) / 2;
       if (middle < static_cast<long long>(h.start) - 1600 || middle > static_cast<long long>(h.end) + 1600) continue;
       const std::string word = studio::trim(w.text);
       if (word.empty()) continue;
-      if (!text.empty()) text += ' ';
-      text += word; conf.push_back(w.p); times.push_back(w.start); times.push_back(w.end);
-      if (first < 0) first = w.start;
-      last = std::max<long long>(last, w.end);
+      if (!out.text.empty()) out.text += ' ';
+      out.text += word; out.conf.push_back(w.p); out.times.push_back(w.start); out.times.push_back(w.end);
+      if (out.first < 0) out.first = w.start;
+      out.last = std::max<long long>(out.last, w.end);
      }
     }
-    if (!text.empty()) emit(b, first, std::max(last, first + 1), text, conf, times, gapMethod);
+    for (float p : out.conf) out.mean += p / static_cast<float>(out.conf.size());
+    return out;
+   };
+   const int raised = flags | studio::EnhanceOn | studio::EnhanceBoost;
+   size_t index = 0;
+   for (const auto &h : holes) {
+    if (cancelled) break;
+    const int percent = 95 + static_cast<int>(4 * index / std::max<size_t>(1, holes.size()));
+    ++index;
+    status(percent, "سد الثغرات " + std::to_string(index) + "/" + std::to_string(holes.size()) + " · Parakeet");
+    const bool speech = haveSpeechMap && studio::speech_coverage(tight, h.start, h.end) >= 0.5;
+    Heard heard = hear(h, speech ? flags : raised);
+    if (heard.text.empty() && speech && flags != raised && !cancelled) heard = hear(h, raised);
+    // Raised background (wind, music) can come out as a few unsure words: kept only when the
+    // model is reasonably sure of them; anything kept is still only a suggestion.
+    if (heard.text.empty() || (!speech && heard.mean < 0.45f)) continue;
+    emit(b, heard.first, std::max(heard.last, heard.first + 1), heard.text, heard.conf, heard.times, gapMethod);
    }
   }
   } while (false);

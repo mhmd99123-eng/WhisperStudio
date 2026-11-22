@@ -174,7 +174,7 @@ private fun audioHint(o: Options) = listOfNotNull(
 ).joinToString(" ")
 /** Why smart transcription will or will not run with the current choices. */
 /** Gap fill, in the Transcribe tab and in Settings (Parakeet only). */
-private const val GAP_HINT = "للفيديو المخلوط بلغتين: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، والكلمات اللي يلقاها تطلع اقتراحات تقبلها أو ترفضها. التفريغ نفسه ما يتغير."
+private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي: كلمات بلغة ثانية، أو صوت واطي جنب كلام عادي (يرفعه مثل تقوية الهمس). الكلمات اللي يلقاها تطلع اقتراحات تقبلها أو ترفضها، والتفريغ نفسه ما يتغير."
 
 private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
@@ -1749,6 +1749,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
 // ───────────────────────── Models ─────────────────────────
 
 @Composable private fun ModelsScreen(modifier: Modifier, s: StudioState) {
+ val context = LocalContext.current
  val files by Models.files.collectAsStateWithLifecycle(); val transfers by Models.transfers.collectAsStateWithLifecycle()
  val assistants by Models.assistants.collectAsStateWithLifecycle()
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
@@ -1795,7 +1796,14 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
       } else {
        t?.message?.takeIf {it.isNotBlank()}?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
        val partial=Models.partialBytes(m.file)
-       if(m.url!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
+       if(m.browser && m.url!=null) {
+        // Files in the app's own private GitHub releases: the browser (signed in) downloads them.
+        Text("صفحة التطبيق في GitHub خاصة، فالتطبيق ما يقدر ينزّله بنفسه: نزّله بالمتصفح، وبعد ما يخلص اضغط «استيراد الملف» واختره من التنزيلات.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+         Button(onClick={ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) } }){Text("تنزيل بالمتصفح")}
+         OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد الملف")}
+        }
+       } else if(m.url!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
       }
      }
     }
@@ -2073,7 +2081,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")
-  Hint("• فيديو يخلط لغتين وParakeet فوّت كلمات؟ فعّل «سد الثغرات»: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، وتطلع الكلمات اقتراحات في «مشاهدة». التفريغ نفسه ما يتغير.")
+  Hint("• Parakeet فوّت كلمات بلغة ثانية أو صوت واطي؟ فعّل «سد الثغرات»: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، وتطلع الكلمات اقتراحات في «مشاهدة». التفريغ نفسه ما يتغير.")
+  Hint("• مع Parakeet جرّب «لا تتخطَّ أي جزء»: Parakeet سريع وما يكتب كلام من الصمت، فما يضيع صوت ظنه Silero صمتاً.")
   Hint("• إذا أوقف أندرويد التفريغ، يستأنف التطبيق تلقائياً من آخر مقطع.")
   Hint("• اضغط «السماح» في بطاقة البطارية مرة واحدة؛ بعدها يكمل التفريغ والتنزيل والشاشة مطفأة.")
   Hint("• لأقصى سرعة أثناء التفريغ أو الحرق: «وضع الأداء» ثم اقلب الجوال على وجهه.")

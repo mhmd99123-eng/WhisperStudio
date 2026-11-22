@@ -24,6 +24,12 @@
 - NVIDIA Parakeet TDT 0.6B v3 — CC-BY-4.0, NVIDIA (GGML conversion by ggml-org, MIT).
   Optional download from the Models tab, checksum-verified; not bundled.
   https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3 · https://huggingface.co/ggml-org/parakeet-GGUF
+- Parakeet Ultra — CC-BY-4.0, Moondream (a post-train of NVIDIA's Parakeet TDT 0.6B v3,
+  CC-BY-4.0). Weights from moondream/parakeet-ultra at revision
+  73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b, placed into the v3 NeMo archive and converted with
+  whisper.cpp v1.9.5's Parakeet converter, then quantized to Q8_0 (`tools/ultra_convert.py`,
+  `.github/workflows/parakeet-ultra.yml`); its 6-tensor voice-activity head is not used.
+  Optional, imported by the user; not bundled. https://huggingface.co/moondream/parakeet-ultra
 - FFmpeg n7.1 — LGPL-2.1-or-later. A minimal static build (demuxers, audio decoders,
   MP4/MKV muxers, swresample; no GPL or non-free parts) is compiled from the official
   source at build time (`app/src/main/cpp/CMakeLists.txt` has the exact configuration).

@@ -19,10 +19,12 @@ enum class ModelGroup(val title: String, val note: String) {
  Assistant("المساعد الذكي · فهم السياق", "نموذج لغوي يعمل على جهازك: يقرأ الترجمة كاملة فيصحح الكلمات التي سُمعت خطأ من سياق الكلام، ويكتب ملاحظات للمترجم. لا يُستخدم للتفريغ نفسه."),
  Imported("نماذج مستوردة", "ملفات GGML ‏.bin استوردتها من جهازك.")
 }
-/** [sha256] null = community file without a pinned hash; GGML header is still validated. */
+/** [sha256] null = community file without a pinned hash; GGML header is still validated.
+ * [browser]: the file sits in the app's own (private) GitHub releases, which the app cannot
+ * download itself; it opens in the browser and is then imported (recognised by its hash). */
 data class ModelSpec(val file: String, val label: String, val size: String, val group: ModelGroup = ModelGroup.Imported,
                      val note: String = "", val url: String? = null, val sha256: String? = null,
-                     val language: String? = null, val recommended: Boolean = false)
+                     val language: String? = null, val recommended: Boolean = false, val browser: Boolean = false)
 data class ModelTransfer(val progress: Float = 0f,val message: String = "",val busy: Boolean = false)
 object Models {
  private const val MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -52,6 +54,12 @@ object Models {
   ModelSpec("ggml-parakeet-tdt-0.6b-v3-q8_0.bin","Parakeet TDT v3 · Q8","~669 MB",ModelGroup.Parakeet,
    "الأفضل للإنجليزي: أدق من Whisper Large v3 فيه، وأسرع من Turbo بكثير، والتوقيت مضبوط على كل كلمة. (CC-BY-4.0)",
    PARAKEET + "ggml-parakeet-tdt-0.6b-v3-q8_0.bin", "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e", recommended = true),
+  // Moondream's post-train of v3 (same architecture), converted with whisper.cpp's own Parakeet
+  // converter (which reproduces ggml-org's v3 file byte for byte) and quantized to Q8_0.
+  ModelSpec("ggml-parakeet-ultra-q8_0.bin","Parakeet Ultra · Q8","~669 MB",ModelGroup.Parakeet,
+   "نسخة مطوّرة من Parakeet v3 (Moondream) بنفس السرعة. في اختباري: أخطاء أقل في الكلام الواضح والواطي والبعيد والضجيج والموسيقى، ومثله تقريباً مع الريح. ينزل من صفحة التطبيق في GitHub بالمتصفح، ثم «استيراد». (CC-BY-4.0)",
+   "https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/ggml-parakeet-ultra-q8_0.bin",
+   "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2", recommended = true, browser = true),
   official("ggml-tiny.en-q5_1.bin","Tiny.en","~32 MB",ModelGroup.English,"c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"),
   official("ggml-base.en-q5_1.bin","Base.en","~57 MB",ModelGroup.English,"4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"),
   official("ggml-small.en-q5_1.bin","Small.en","~190 MB",ModelGroup.English,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
@@ -156,7 +164,7 @@ object Models {
    else require(Integer.reverseBytes(it.readInt())==0x67676d6c) { "ليس نموذج whisper.cpp بصيغة GGML ‏(.bin)" }
   }
  }
- private fun launch(name: String, part: File, keepPart: Boolean, operation: suspend CoroutineScope.(File)->Unit) {
+ private fun launch(name: String, part: File, keepPart: Boolean, target: () -> String = { name }, operation: suspend CoroutineScope.(File)->Unit) {
   if(jobs[name]?.isActive==true || File(directory,name).exists()) return
   state(name,ModelTransfer(message="جارٍ البدء",busy=true))
   // A foreground service keeps the process and network alive with the screen off.
@@ -165,9 +173,11 @@ object Models {
    var cancelled=false
    try {
     operation(part); ensureActive(); validate(part, isAssistant(name))
-    require(part.renameTo(File(directory,name))) { "تعذّر حفظ النموذج" }
+    val final=target()
+    require(!File(directory,final).exists()) { "النموذج موجود مسبقاً" }
+    require(part.renameTo(File(directory,final))) { "تعذّر حفظ النموذج" }
     state(name,ModelTransfer(1f,"جاهز",false)); refresh()
-    if(Sessions.state.value.selectedModel.isBlank() && !isAssistant(name)) select(name)
+    if(Sessions.state.value.selectedModel.isBlank() && !isAssistant(final)) select(final)
    } catch(e: CancellationException) { cancelled=true; state(name,ModelTransfer(message="أُلغي")) }
    catch(e: Exception) {
     cancelled=!isActive
@@ -403,13 +413,20 @@ object Models {
   var display="imported-${System.currentTimeMillis()}.bin"
   context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) display=it.getString(0) }
   val name=File(display).name.replace(Regex("[^A-Za-z0-9._-]"),"_").let { if(it.endsWith(".bin",true) || it.endsWith(".gguf",true)) it else "$it.bin" }
-  launch(name, File(directory, "$name.import"), keepPart = false) { part ->
+  var known: String? = null
+  launch(name, File(directory, "$name.import"), keepPart = false, target = { known ?: name }) { part ->
+   val digest=java.security.MessageDigest.getInstance("SHA-256")
    context.contentResolver.openInputStream(uri)?.use { input -> part.outputStream().buffered().use { out ->
     val b=ByteArray(256*1024); var total=0L; var last=0L
-    while(true) { ensureActive(); val n=input.read(b); if(n<0)break; out.write(b,0,n); total+=n
+    while(true) { ensureActive(); val n=input.read(b); if(n<0)break; out.write(b,0,n); digest.update(b,0,n); total+=n
      val now=System.currentTimeMillis(); if(now-last>300) { last=now; state(name,ModelTransfer(message="استيراد · ${total/1024/1024} MB",busy=true)) }
     }
    } } ?: error("تعذّر فتح الملف")
+   // A catalog file keeps its own name (the browser may have renamed it); a damaged copy of one is refused.
+   val actual=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+   known = catalog.firstOrNull { it.sha256 == actual }?.file
+   val expected = catalog.firstOrNull { it.file == name }?.sha256
+   require(known != null || expected == null) { "الملف ناقص أو تالف (البصمة لا تطابق). نزّله من جديد." }
   }
  }
 }

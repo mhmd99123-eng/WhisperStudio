@@ -121,6 +121,16 @@ account, or audio upload. Internet is used only when downloading a model.
   until accepted. `tools/parakeet_check.py` (CI) found no clip-length text loss in whisper.cpp's
   Parakeet (every remainder of floor(samples/160) mod 8, unlike another port) and compares
   re-reading Spanish stretches of a mixed clip with Parakeet and Turbo.
+- **v2.14 Parakeet Ultra and quiet voices**: Parakeet Ultra (Moondream's post-train of v3, same
+  architecture) converted by CI with whisper.cpp's own converter, which reproduces ggml-org's
+  v3 Q8 byte for byte. On 40 LibriSpeech test-other utterances in 25 s chunks (WER %, v3 →
+  Ultra): clean 3.64 → 2.77, a quiet voice (-20 dB) between normal speech 3.50 → 2.92, far
+  (-30 dB) 5.10 → 3.79, steady noise at 5 dB 14.29 → 13.56, wind-like noise at 0 dB 4.08 →
+  4.37, music-like sound at 5 dB 3.79 → 3.50; same speed. The repository is private, so the
+  file is downloaded in the browser and imported (the import recognises catalog files by
+  their hash). Gap fill now also looks at "maybe speech" and stretches louder than the
+  background, reading those (and confident-speech gaps that came back empty) with the
+  whisper boost; outside confident speech a reading is kept only at mean confidence ≥ 0.45.
 
 ## Use
 
