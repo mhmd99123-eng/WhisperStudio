@@ -189,6 +189,36 @@ std::vector<Segment> parakeetSegments(parakeet_context *pk, int64_t origin, int6
  return out;
 }
 
+// Second pass with Parakeet: its window also covers words the main pass already wrote (the
+// window has context around the gap). Whole words whose middle lies on written words are
+// dropped, so only what was missed remains.
+std::vector<Segment> newWordsOnly(const std::vector<Segment> &segments, const std::vector<studio::SpeechWindow> &written) {
+ std::vector<Segment> out;
+ for (const auto &s : segments) {
+  Segment kept;
+  kept.start = s.end; kept.end = s.start;
+  for (size_t i = 0; i < s.pieces.size();) {
+   size_t j = i + 1;
+   while (j < s.pieces.size() && !(s.pieces[j].text.size() && s.pieces[j].text[0] == ' ')) ++j;
+   const long long middle = (s.pieces[i].t0 + s.pieces[j - 1].t1) / 2;
+   if (studio::speech_coverage(written, middle - 1600, middle + 1600) <= 0.5) {
+    for (size_t k = i; k < j; ++k) {
+     kept.pieces.push_back(s.pieces[k]);
+     kept.text += s.pieces[k].text;
+     kept.start = std::min<long long>(kept.start, s.pieces[k].t0);
+     kept.end = std::max<long long>(kept.end, s.pieces[k].t1);
+    }
+   }
+   i = j;
+  }
+  if (kept.pieces.empty()) continue;
+  kept.text = studio::collapse_repeats(studio::trim(kept.text));
+  kept.end = std::max(kept.end, kept.start + 1600);
+  if (!kept.text.empty()) out.push_back(std::move(kept));
+ }
+ return out;
+}
+
 bool abortRun(void *) { return cancelled.load(); }
 
 // Regions that sound like speech but produced no text in the main pass.
@@ -439,11 +469,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
    if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
   }
-  // Gap fill: where each written word is, from the main and second passes.
+  // Where each written word is (Parakeet): the second pass and gap fill look between words.
+  // A Parakeet window comes back as one segment, so its span says nothing about gaps inside.
   std::vector<studio::SpeechWindow> wordSpans;
   const jmethodID gapMethod = gapFill && pk ? env->GetMethodID(cls, "onGap", "(JJ[B[B[ILjava/lang/String;)V") : nullptr;
   if (gapFill && pk && !gapMethod && env->ExceptionCheck()) env->ExceptionClear();
-  if (gapMethod) b.words = &wordSpans;
+  if (pk) b.words = &wordSpans;
   const bool auto_language = std::string(lang) == "auto" || multi;
   // Parakeet picks the language itself: a fixed choice is only a label for the cues.
   const char *selected_language = pk ? (auto_language ? nullptr : lang) : whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
@@ -499,6 +530,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     if (result != 0 && !cancelled) throw std::runtime_error("Parakeet inference failed");
     if (cancelled) return;
     auto segments = parakeetSegments(pk, static_cast<int64_t>(start), static_cast<int64_t>(stop));
+    if (second) segments = newWordsOnly(segments, b.mainCovered);
     if (!segments.empty() && !b.language.empty()) languageSamples[b.language] += stop - start;
     layoutAndEmit(b, segments, static_cast<int64_t>(stop));
     return;
@@ -584,7 +616,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 
   // 5) Second pass: sounds that look like speech but produced no text.
   if (rescue && !cancelled) {
-   const auto gaps = missed(*b.loose, b.covered, audio.data, b.floor, from);
+   const auto gaps = missed(*b.loose, pk ? wordSpans : b.covered, audio.data, b.floor, from);
    auto rescueWindows = studio::pack_windows(audio.data, total, gaps, 16000 * 4 / 10, 16000, 20 * 16000);
    // Bounded: in a file full of music the "maybe speech" can be most of it. The
    // loudest candidates (relative to the background) are checked first.
@@ -601,7 +633,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    const size_t rescueCount = rescueWindows.size(); size_t rescueIndex = 0;
    size_t rescued = 0;
    b.last_text.clear(); b.repeats = 0;
-   b.mainCovered = studio::merge_ranges(b.covered, 0);
+   b.mainCovered = studio::merge_ranges(pk ? wordSpans : b.covered, 0);
    b.rescue = true;
    for (const auto &w : rescueWindows) {
     if (cancelled) break;
