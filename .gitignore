@@ -13,3 +13,4 @@ local.properties
 
 # Fixed debug signing key (see app/build.gradle.kts)
 !app/debug.keystore
+__pycache__/
