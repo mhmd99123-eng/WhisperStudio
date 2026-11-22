@@ -1,0 +1,82 @@
+name: Parakeet Ultra check
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - 'tools/ultra_convert.py'
+   - 'tools/ultra_compare.py'
+   - '.github/workflows/parakeet-ultra.yml'
+permissions:
+ contents: read
+jobs:
+ ultra:
+  runs-on: ubuntu-latest
+  timeout-minutes: 150
+  permissions:
+   contents: write # the converted model goes to the "models" pre-release
+  steps:
+   - uses: actions/checkout@v4
+   - name: Tools
+     run: |
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
+      pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      pip install -q safetensors numpy pyyaml
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout -q FETCH_HEAD
+      cmake -S /tmp/wcpp -B /tmp/wcpp/build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF > /dev/null
+      cmake --build /tmp/wcpp/build --target parakeet-cli parakeet-quantize -j 4 > /dev/null
+      df -h / | tail -1
+   - name: Download v3 (NeMo) and Ultra (safetensors)
+     run: |
+      mkdir -p /tmp/m/ultra
+      info() { curl -sf "https://huggingface.co/api/models/$1"; }
+      V3=nvidia/parakeet-tdt-0.6b-v3
+      info $V3 | python3 -c "import json,sys; d=json.load(sys.stdin); print('v3 revision', d['sha'])"
+      curl -sfL -o /tmp/m/v3.nemo https://huggingface.co/$V3/resolve/main/parakeet-tdt-0.6b-v3.nemo
+      sha256sum /tmp/m/v3.nemo
+      for repo in moondream/parakeet-ultra DictionLabs/parakeet-ultra; do
+       json=$(info $repo) || { echo "$repo: not readable"; continue; }
+       echo "$json" | python3 -c "import json,sys; d=json.load(sys.stdin); print('$repo', 'revision', d['sha'], 'gated', d.get('gated')); [print(' ', s['rfilename']) for s in d['siblings']]"
+       rev=$(echo "$json" | python3 -c "import json,sys; print(json.load(sys.stdin)['sha'])")
+       ok=1
+       for f in $(echo "$json" | python3 -c "import json,sys; [print(s['rfilename']) for s in json.load(sys.stdin)['siblings'] if s['rfilename'].endswith('.safetensors') and '/' not in s['rfilename']]"); do
+        curl -sfL -o "/tmp/m/ultra/$f" "https://huggingface.co/$repo/resolve/$rev/$f" || { ok=0; break; }
+       done
+       curl -sfL -o /tmp/m/ultra/config.json "https://huggingface.co/$repo/resolve/$rev/config.json" || true
+       if [ $ok = 1 ] && ls /tmp/m/ultra/*.safetensors >/dev/null 2>&1; then echo "using $repo@$rev"; echo "$repo@$rev" > /tmp/m/ultra/SOURCE; break; fi
+       rm -f /tmp/m/ultra/*
+      done
+      ls -la /tmp/m/ultra; sha256sum /tmp/m/ultra/*.safetensors
+      head -c 1500 /tmp/m/ultra/config.json; echo
+   - name: Same conversion of v3 reproduces the app's pinned file?
+     run: |
+      cd /tmp/m
+      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model v3.nemo --out-dir . --use-f32 --out-name v3-f32.bin > /dev/null
+      /tmp/wcpp/build/bin/parakeet-quantize v3-f32.bin v3-q8_0.bin q8_0 > /dev/null
+      rm v3-f32.bin
+      sha256sum v3-q8_0.bin
+      if echo "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e  v3-q8_0.bin" | sha256sum -c -; then echo "MATCH: the pipeline reproduces ggml-org's v3 Q8"; else echo "DIFFERENT from ggml-org's v3 Q8 (compared below as v3-local)"; fi
+   - name: Convert Ultra
+     run: |
+      cd /tmp/m
+      python3 $GITHUB_WORKSPACE/tools/ultra_convert.py v3.nemo ultra ultra.nemo
+      rm -rf ultra/*.safetensors v3.nemo
+      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model ultra.nemo --out-dir . --use-f32 --out-name ultra-f32.bin > /dev/null
+      rm ultra.nemo
+      /tmp/wcpp/build/bin/parakeet-quantize ultra-f32.bin ggml-parakeet-ultra-q8_0.bin q8_0 > /dev/null
+      rm ultra-f32.bin
+      sha256sum ggml-parakeet-ultra-q8_0.bin; stat -c '%s bytes' ggml-parakeet-ultra-q8_0.bin
+      df -h / | tail -1
+   - name: Compare on LibriSpeech test-other (clean, quiet, noise, wind, music)
+     run: |
+      curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
+      mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
+      curl -sfL -o /tmp/m/v3-org.bin https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+      extra=""
+      cmp -s /tmp/m/v3-org.bin /tmp/m/v3-q8_0.bin || extra="v3-local=/tmp/m/v3-q8_0.bin"
+      python3 tools/ultra_compare.py /tmp/wcpp/build/bin /tmp/ls/LibriSpeech/test-other v3=/tmp/m/v3-org.bin ultra=/tmp/m/ggml-parakeet-ultra-q8_0.bin $extra
+   - name: Keep the converted model (pre-release "models")
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      gh release view models >/dev/null 2>&1 || gh release create models --prerelease --target "$GITHUB_SHA" --title "Model files" --notes "Converted model files for WhisperStudio. Parakeet Ultra: Moondream's post-train of NVIDIA parakeet-tdt-0.6b-v3, CC-BY-4.0 ($(cat /tmp/m/ultra/SOURCE)), converted with whisper.cpp v1.9.5's Parakeet converter and quantized to Q8_0."
+      gh release upload models /tmp/m/ggml-parakeet-ultra-q8_0.bin --clobber
