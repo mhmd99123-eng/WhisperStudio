@@ -191,7 +191,8 @@ std::vector<Segment> parakeetSegments(parakeet_context *pk, int64_t origin, int6
 
 // Second pass with Parakeet: its window also covers words the main pass already wrote (the
 // window has context around the gap). Whole words whose middle lies on written words are
-// dropped, so only what was missed remains.
+// dropped, so only what was missed remains; so are words the model is unsure of (raised
+// background, music), which measured as more wrong than right.
 std::vector<Segment> newWordsOnly(const std::vector<Segment> &segments, const std::vector<studio::SpeechWindow> &written) {
  std::vector<Segment> out;
  for (const auto &s : segments) {
@@ -201,7 +202,9 @@ std::vector<Segment> newWordsOnly(const std::vector<Segment> &segments, const st
    size_t j = i + 1;
    while (j < s.pieces.size() && !(s.pieces[j].text.size() && s.pieces[j].text[0] == ' ')) ++j;
    const long long middle = (s.pieces[i].t0 + s.pieces[j - 1].t1) / 2;
-   if (studio::speech_coverage(written, middle - 1600, middle + 1600) <= 0.5) {
+   float sure = 1.f;
+   for (size_t k = i; k < j; ++k) sure = std::min(sure, s.pieces[k].p);
+   if (sure >= 0.5f && studio::speech_coverage(written, middle - 1600, middle + 1600) <= 0.5) {
     for (size_t k = i; k < j; ++k) {
      kept.pieces.push_back(s.pieces[k]);
      kept.text += s.pieces[k].text;

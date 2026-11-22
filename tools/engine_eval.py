@@ -21,6 +21,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("corpus"); ap.add_argument("model"); ap.add_argument("vad")
 ap.add_argument("--head", required=True); ap.add_argument("--base")
 ap.add_argument("--threads", default="4")
+ap.add_argument("--profile", action="append", default=[], help="NAME=key=value,key=value (replaces the default profiles)")
+ap.add_argument("--only", default="", help="comma-separated recording names to run")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
 os.makedirs(WORK, exist_ok=True)
@@ -171,6 +173,7 @@ recordings = [
     recording("overlapping voices", [(a, t, "overlap" if k % 2 else "", 0.5 if k % 2 else 1.0) for k, (a, t) in enumerate(take(16))], overlap=True),
     recording("whispers in a room", alternating(16, whisper, "whisper", 0.056), bed=room_bed),
 ]
+if args.only: recordings = [r for r in recordings if r["name"] in args.only.split(",")]
 for r in recordings: print(f"{r['name']}: {r['seconds']:.0f} s, {len(r['refs'])} sentences")
 
 # Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill).
@@ -178,6 +181,8 @@ profiles = {
     "default": ["sensitivity=1", "enhance=1", "second=1"],
     "whispers": ["sensitivity=2", "enhance=51", "second=1"],
 }
+if args.profile:
+    profiles = {p.split("=", 1)[0]: p.split("=", 1)[1].split(",") for p in args.profile}
 
 
 # ---------------------------------------------------------------- scoring
@@ -248,6 +253,7 @@ def run(harness, rec, profile):
     errors = [x for x in items if x["type"] == "error"]
     if r.returncode != 0 or errors: print(f"  harness failed on {rec['name']}: {errors or r.stderr[-300:]}")
     result = score(rec, items); result["seconds"] = time.time() - started
+    result["text"] = " ".join(c["text"] for c in sorted((x for x in items if x["type"] == "cue"), key=lambda c: c["start"]))
     return result
 
 
@@ -273,6 +279,16 @@ for profile in profiles:
                   f"{cell(m['silence'])}  {cell(m['onset'], 0)}   {m['gaps']:3d}{m['seconds']:7.0f}")
 
 if args.base:
+    # What changed, word for word (cues), so a difference can be judged and not only counted.
+    import difflib
+    print("\nWords that differ (base -> head, cues):")
+    for profile in profiles:
+        for rec in recordings:
+            b = words(results[("base", profile, rec["name"])]["text"]); h = words(results[("head", profile, rec["name"])]["text"])
+            ops = [o for o in difflib.SequenceMatcher(a=b, b=h, autojunk=False).get_opcodes() if o[0] != "equal"]
+            for tag, i1, i2, j1, j2 in ops[:8]:
+                print(f"  {profile}/{rec['name']}: [{' '.join(b[max(0, i1 - 3):i1])}] {' '.join(b[i1:i2]) or '∅'} -> {' '.join(h[j1:j2]) or '∅'} [{' '.join(b[i2:i2 + 3])}]")
+            if len(ops) > 8: print(f"  {profile}/{rec['name']}: … {len(ops) - 8} more")
     problems = []
     for profile in profiles:
         for rec in recordings:
