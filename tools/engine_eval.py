@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Measures the app's native engine (tools/engine_harness, built from the app's own engine.cpp)
+on long recordings made from real read speech (LibriSpeech test-other), the way a video looks
+to the app: talk with pauses, whispers and quiet voices between normal speech, music under the
+talk, two voices overlapping, and whispers in a noisy room.
+
+Per recording and settings profile:
+  WER        word error rate of the cues (%), and with every gap-fill suggestion accepted
+  special    errors on the whispered / quiet / overlapped words only (%)
+  silence    share of cue time that lies where nobody speaks (%)
+  onset      median distance from a sentence start (after a pause) to the nearest cue start (ms)
+
+With --base, the same is run on an older build and a regression fails the check.
+
+Usage: engine_eval.py <LibriSpeech/test-other> <model> <vad model> --head <harness> [--base <harness>]"""
+import argparse, json, os, re, statistics, subprocess, sys, time, wave
+import numpy as np
+from scipy.signal import butter, lfilter, sosfilt
+
+ap = argparse.ArgumentParser()
+ap.add_argument("corpus"); ap.add_argument("model"); ap.add_argument("vad")
+ap.add_argument("--head", required=True); ap.add_argument("--base")
+ap.add_argument("--threads", default="4")
+args = ap.parse_args()
+RATE, WORK = 16000, "/tmp/eval"
+os.makedirs(WORK, exist_ok=True)
+rng = np.random.default_rng(23)
+
+# ---------------------------------------------------------------- speech
+transcripts = {}
+for root, _, files in os.walk(args.corpus):
+    for f in files:
+        if f.endswith(".trans.txt"):
+            for line in open(os.path.join(root, f)):
+                key, text = line.strip().split(" ", 1)
+                transcripts[os.path.join(root, key + ".flac")] = text
+paths = sorted(transcripts)
+order = rng.permutation(len(paths))
+
+
+def load(path):
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(RATE), "-"],
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(raw, dtype=np.float32).astype(np.float64)
+
+
+pool = []
+for i in order:
+    a = load(paths[i])
+    if 3 * RATE <= len(a) <= 12 * RATE: pool.append((a, transcripts[paths[i]]))
+    if len(pool) >= 120: break
+
+
+def take(n):
+    global pool
+    out, pool = pool[:n], pool[n:]
+    return out
+
+
+def bounds(x):
+    """Speech inside an utterance: 20 ms frames above a tenth of its loud level."""
+    f = x[: len(x) // 320 * 320].reshape(-1, 320)
+    level = np.sqrt(np.mean(f ** 2, axis=1))
+    on = np.nonzero(level > 0.1 * np.percentile(level, 95))[0]
+    return (on[0] * 320, (on[-1] + 1) * 320) if len(on) else (0, len(x))
+
+
+def lpc(frame, order=18):
+    r = np.array([np.dot(frame[: len(frame) - k], frame[k:]) for k in range(order + 1)])
+    if r[0] <= 1e-10: return np.r_[1.0, np.zeros(order)], 0.0
+    r[0] *= 1.0001
+    a, e = np.zeros(order + 1), r[0]; a[0] = 1.0
+    for i in range(1, order + 1):
+        k = -(r[i] + np.dot(a[1:i], r[i - 1:0:-1])) / e
+        a[1:i] = a[1:i] + k * a[i - 1:0:-1].copy(); a[i] = k; e *= 1 - k * k
+    return a, max(e, 0.0)
+
+
+high300 = butter(4, 300, "hp", fs=RATE, output="sos")
+
+
+def whisper(x):
+    """Simulated whisper: each 25 ms frame's spectral envelope driven by noise (no voice)."""
+    pre = np.append(x[0], x[1:] - 0.97 * x[:-1])
+    n, hop, window = 400, 200, np.hanning(400)
+    out = np.zeros(len(x) + n)
+    for s in range(0, len(x) - n, hop):
+        a, e = lpc(pre[s:s + n] * window)
+        if e > 0: out[s:s + n] += lfilter([1.0], a, rng.standard_normal(n) * np.sqrt(e / n)) * window
+    y = sosfilt(high300, lfilter([1.0], [1.0, -0.97], out[: len(x)]))
+    return y * np.sqrt(np.mean(x ** 2)) / (np.sqrt(np.mean(y ** 2)) + 1e-12)
+
+
+def pink(n):
+    s = np.fft.rfft(rng.standard_normal(n)) / np.sqrt(np.arange(1, n // 2 + 2))
+    return np.fft.irfft(s, n)
+
+
+def music(n):
+    t = np.arange(n) / RATE
+    chords = [(220.0, 277.2, 329.6), (196.0, 246.9, 293.7), (174.6, 220.0, 261.6), (196.0, 246.9, 311.1)]
+    out = np.zeros(n)
+    for start in range(0, n, RATE):
+        notes = chords[(start // RATE) % len(chords)]
+        seg = slice(start, min(n, start + RATE)); env = np.exp(-3 * (t[seg] - t[start]))
+        for f in notes:
+            for h in range(1, 5): out[seg] += env * np.sin(2 * np.pi * f * h * t[seg]) / h
+        out[seg] += 0.8 * env * np.sin(2 * np.pi * notes[0] / 2 * t[seg])
+    for beat in range(0, n, RATE // 4):
+        k = min(n, beat + 600); out[beat:k] += rng.standard_normal(k - beat) * np.exp(-np.arange(k - beat) / 120) * 0.6
+    return out
+
+
+def rms(x): return float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
+
+
+# ---------------------------------------------------------------- recordings
+def recording(name, parts, overlap=False, bed=None):
+    """parts: (audio, text, tag, gain); laid out with pauses (or overlapping pairs)."""
+    track = np.zeros(int(1.0 * RATE)); refs = []
+    i = 0
+    while i < len(parts):
+        a, text, tag, gain = parts[i]
+        b0, b1 = bounds(a)
+        at = len(track)
+        if overlap and i + 1 < len(parts):
+            a2, text2, tag2, gain2 = parts[i + 1]
+            c0, c1 = bounds(a2)
+            at2 = at + b1 - c0 - int(1.0 * RATE)  # the second voice starts 1 s before the first ends
+            end = max(at + len(a), at2 + len(a2))
+            track = np.concatenate([track, np.zeros(end - len(track))])
+            track[at:at + len(a)] += a * gain; track[at2:at2 + len(a2)] += a2 * gain2
+            refs += [(at + b0, at + b1, text, tag), (at2 + c0, at2 + c1, text2, tag2)]
+            i += 2
+        else:
+            track = np.concatenate([track, a * gain]); refs.append((at + b0, at + b1, text, tag)); i += 1
+        track = np.concatenate([track, np.zeros(int(rng.uniform(0.35, 1.6) * RATE))])
+    if bed is not None: track = bed(track, refs)
+    track = np.clip(track, -1, 1)
+    pcm = f"{WORK}/{name}.pcm"
+    track.astype(np.float32).tofile(pcm)
+    return {"name": name, "pcm": pcm, "refs": sorted(refs), "seconds": len(track) / RATE}
+
+
+def music_bed(track, refs):
+    m = music(len(track)); speech = np.concatenate([track[s:e] for s, e, _, _ in refs])
+    return track + m * rms(speech) / rms(m) / 10 ** (5 / 20)
+
+
+def room_bed(track, refs):
+    quiet = [track[s:e] for s, e, _, tag in refs if tag]
+    n = pink(len(track)); level = rms(np.concatenate(quiet)) if quiet else 0.01
+    return track + n * level / rms(n) / 10 ** (10 / 20)
+
+
+def plain(n, tag="", gain=1.0): return [(a, t, tag, gain * 10 ** (rng.uniform(-4, 4) / 20)) for a, t in take(n)]
+
+
+def alternating(n, make, tag, gain):
+    out = []
+    for k, (a, t) in enumerate(take(n)):
+        out.append((make(a), t, tag, gain) if k % 2 else (a, t, "", 1.0))
+    return out
+
+
+recordings = [
+    recording("talk", plain(16)),
+    recording("whispers", alternating(16, whisper, "whisper", 0.056)),
+    recording("quiet voice", alternating(16, lambda a: a, "quiet", 0.1)),
+    recording("music under talk", plain(16), bed=music_bed),
+    recording("overlapping voices", [(a, t, "overlap" if k % 2 else "", 0.5 if k % 2 else 1.0) for k, (a, t) in enumerate(take(16))], overlap=True),
+    recording("whispers in a room", alternating(16, whisper, "whisper", 0.056), bed=room_bed),
+]
+for r in recordings: print(f"{r['name']}: {r['seconds']:.0f} s, {len(r['refs'])} sentences")
+
+# Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill).
+profiles = {
+    "default": ["sensitivity=1", "enhance=1", "second=1"],
+    "whispers": ["sensitivity=2", "enhance=51", "second=1"],
+}
+
+
+# ---------------------------------------------------------------- scoring
+def words(s): return re.sub(r"[^a-z0-9' ]", " ", s.lower().replace("-", " ")).split()
+
+
+def tagged_errors(ref, tags, hyp):
+    b = words(hyp); n, m = len(ref), len(b)
+    d = np.zeros((n + 1, m + 1), dtype=np.int32); d[:, 0] = np.arange(n + 1); d[0, :] = np.arange(m + 1)
+    for i in range(1, n + 1):
+        row, prev = d[i], d[i - 1]
+        for j in range(1, m + 1):
+            row[j] = min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (ref[i - 1] != b[j - 1]))
+    wrong = {t: 0 for t in set(tags)}; i, j = n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and d[i, j] == d[i - 1, j - 1] + (ref[i - 1] != b[j - 1]):
+            wrong[tags[i - 1]] += ref[i - 1] != b[j - 1]; i -= 1; j -= 1
+        elif i > 0 and d[i, j] == d[i - 1, j] + 1:
+            wrong[tags[i - 1]] += 1; i -= 1
+        else:
+            wrong[tags[max(i - 1, 0)]] += 1; j -= 1
+    return wrong, {t: tags.count(t) for t in set(tags)}
+
+
+def score(rec, items):
+    ref, tags = [], []
+    for _, _, text, tag in rec["refs"]:
+        w = words(text); ref += w; tags += [tag] * len(w)
+    cues = [x for x in items if x["type"] == "cue"]; gaps = [x for x in items if x["type"] == "gap"]
+    cue_text = " ".join(c["text"] for c in sorted(cues, key=lambda c: c["start"]))
+    # Every suggestion accepted: cue words and gap words in time order.
+    timed = []
+    for x in cues + gaps:
+        w = x["text"].split(); t = x["words"]
+        for k, word in enumerate(w): timed.append((t[2 * k] if len(t) == 2 * len(w) else x["start"], word))
+    all_text = " ".join(w for _, w in sorted(timed, key=lambda p: p[0]))
+    out = {}
+    for label, hyp in (("cues", cue_text), ("all", all_text)):
+        e, c = tagged_errors(ref, tags, hyp)
+        out[f"wer_{label}"] = 100.0 * sum(e.values()) / max(1, len(ref))
+        special = [t for t in c if t]
+        out[f"special_{label}"] = 100.0 * sum(e[t] for t in special) / max(1, sum(c[t] for t in special)) if special else None
+    # Timing: cue time where nobody speaks (0.15 s tolerance around speech), sentence onsets.
+    speech = [(s / RATE - 0.15, e / RATE + 0.15) for s, e, _, _ in rec["refs"]]
+    total = silent = 0.0
+    for c in cues:
+        a, b = c["start"] / 1000, c["end"] / 1000; total += b - a
+        covered = sum(max(0.0, min(b, e) - max(a, s)) for s, e in speech)
+        silent += max(0.0, (b - a) - covered)
+    out["silence"] = 100.0 * silent / max(1e-9, total)
+    starts = sorted(c["start"] / 1000 for c in cues); errors_ms = []; previous_end = 0.0
+    for s, e, _, _ in rec["refs"]:
+        onset = s / RATE
+        if onset - previous_end >= 0.7 and starts:
+            nearest = min(starts, key=lambda x: abs(x - onset))
+            if abs(nearest - onset) <= 1.5: errors_ms.append(abs(nearest - onset) * 1000)
+        previous_end = max(previous_end, e / RATE)
+    out["onset"] = statistics.median(errors_ms) if errors_ms else None
+    out["gaps"] = len(gaps)
+    return out
+
+
+def run(harness, rec, profile):
+    started = time.time()
+    r = subprocess.run([harness, args.model, rec["pcm"], args.vad, f"threads={args.threads}"] + profiles[profile],
+                       capture_output=True, text=True)
+    items = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+    errors = [x for x in items if x["type"] == "error"]
+    if r.returncode != 0 or errors: print(f"  harness failed on {rec['name']}: {errors or r.stderr[-300:]}")
+    result = score(rec, items); result["seconds"] = time.time() - started
+    return result
+
+
+builds = [("head", args.head)] + ([("base", args.base)] if args.base else [])
+results = {}
+for label, harness in builds:
+    for profile in profiles:
+        for rec in recordings:
+            results[(label, profile, rec["name"])] = run(harness, rec, profile)
+        print(f"{label}/{profile}: {sum(results[(label, profile, r['name'])]['seconds'] for r in recordings):.0f} s")
+
+
+def cell(v, digits=1): return "   -  " if v is None else f"{v:6.{digits}f}"
+
+
+for profile in profiles:
+    print(f"\n=== settings: {profile} ({' '.join(profiles[profile])})")
+    print(f"{'recording':22s}{'build':>6s}{'WER':>7s}{'+gaps':>7s}{'special':>8s}{'+gaps':>7s}{'silence':>8s}{'onset ms':>9s}{'gaps':>5s}{'time s':>7s}")
+    for rec in recordings:
+        for label, _ in builds:
+            m = results[(label, profile, rec["name"])]
+            print(f"{rec['name']:22s}{label:>6s}{cell(m['wer_cues'])} {cell(m['wer_all'])} {cell(m['special_cues'])}  {cell(m['special_all'])} "
+                  f"{cell(m['silence'])}  {cell(m['onset'], 0)}   {m['gaps']:3d}{m['seconds']:7.0f}")
+
+if args.base:
+    problems = []
+    for profile in profiles:
+        for rec in recordings:
+            h, b = results[("head", profile, rec["name"])], results[("base", profile, rec["name"])]
+            if h["wer_cues"] > b["wer_cues"] + 0.5: problems.append(f"{profile}/{rec['name']}: WER {b['wer_cues']:.1f} -> {h['wer_cues']:.1f}")
+            if h["silence"] > b["silence"] + 2.0: problems.append(f"{profile}/{rec['name']}: cue time in silence {b['silence']:.1f} -> {h['silence']:.1f}")
+            if h["onset"] is not None and b["onset"] is not None and h["onset"] > b["onset"] + 80:
+                problems.append(f"{profile}/{rec['name']}: onset {b['onset']:.0f} -> {h['onset']:.0f} ms")
+    print("\nRegression check (head against base):", "passed" if not problems else "FAILED")
+    for p in problems: print("  " + p)
+    sys.exit(1 if problems else 0)

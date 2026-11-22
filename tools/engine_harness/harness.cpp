@@ -1,0 +1,115 @@
+// Runs the app's native engine (app/src/main/cpp/engine.cpp, compiled unchanged) on a Linux
+// machine. A minimal JNIEnv supplies the few JNI calls the engine makes; the engine's callbacks
+// (onSegment, onGap, onProgress, onNotice) are written to stdout as JSON lines.
+//
+// Usage: engine-harness <model> <pcm f32 16 kHz> <vad model or ""> [key=value ...]
+//   vad=1 sensitivity=1 enhance=1 quality=1 language=auto threads=4 maxchars=42 lines=2
+//   snap=1 second=1 prompt= languages=
+#include <jni.h>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *, jobject, jstring, jstring, jstring, jboolean, jboolean, jint, jint, jint, jstring, jint, jint, jint, jboolean, jboolean, jlong, jboolean, jstring, jstring, jlongArray, jobject);
+
+namespace {
+struct Str : _jobject { std::string s; };
+template <typename T> struct Arr : _jobject { std::vector<T> v; };
+_jobject callbackObject, classObject;
+int segmentId, gapId, progressId, noticeId;
+std::string pendingError;
+std::vector<std::unique_ptr<_jobject>> objects; // freed at exit (a run makes a few thousand)
+
+template <typename T> T *keep(T *o) { objects.emplace_back(o); return o; }
+
+std::string json(const std::string &s) {
+    std::string out = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+        else if (c == '\n') out += "\\n";
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); out += b; }
+        else out += static_cast<char>(c);
+    }
+    return out + "\"";
+}
+
+const char *JNICALL GetStringUTFChars(JNIEnv *, jstring s, jboolean *) { return reinterpret_cast<Str *>(s)->s.c_str(); }
+void JNICALL ReleaseStringUTFChars(JNIEnv *, jstring, const char *) {}
+jstring JNICALL NewStringUTF(JNIEnv *, const char *s) { auto *o = keep(new Str); o->s = s ? s : ""; return reinterpret_cast<jstring>(o); }
+jclass JNICALL GetObjectClass(JNIEnv *, jobject) { return reinterpret_cast<jclass>(&classObject); }
+jclass JNICALL FindClass(JNIEnv *, const char *) { return reinterpret_cast<jclass>(&classObject); }
+jmethodID JNICALL GetMethodID(JNIEnv *, jclass, const char *name, const char *) {
+    const std::string n = name;
+    if (n == "onSegment") return reinterpret_cast<jmethodID>(&segmentId);
+    if (n == "onGap") return reinterpret_cast<jmethodID>(&gapId);
+    if (n == "onProgress") return reinterpret_cast<jmethodID>(&progressId);
+    if (n == "onNotice") return reinterpret_cast<jmethodID>(&noticeId);
+    return nullptr;
+}
+void JNICALL DeleteLocalRef(JNIEnv *, jobject) {}
+jboolean JNICALL ExceptionCheck(JNIEnv *) { return pendingError.empty() ? JNI_FALSE : JNI_TRUE; }
+void JNICALL ExceptionClear(JNIEnv *) { pendingError.clear(); }
+jint JNICALL ThrowNew(JNIEnv *, jclass, const char *message) { pendingError = message ? message : "error"; return 0; }
+jbyteArray JNICALL NewByteArray(JNIEnv *, jsize n) { auto *o = keep(new Arr<jbyte>); o->v.resize(static_cast<size_t>(n)); return reinterpret_cast<jbyteArray>(o); }
+void JNICALL SetByteArrayRegion(JNIEnv *, jbyteArray a, jsize start, jsize n, const jbyte *data) { std::memcpy(reinterpret_cast<Arr<jbyte> *>(a)->v.data() + start, data, static_cast<size_t>(n)); }
+jintArray JNICALL NewIntArray(JNIEnv *, jsize n) { auto *o = keep(new Arr<jint>); o->v.resize(static_cast<size_t>(n)); return reinterpret_cast<jintArray>(o); }
+void JNICALL SetIntArrayRegion(JNIEnv *, jintArray a, jsize start, jsize n, const jint *data) { std::memcpy(reinterpret_cast<Arr<jint> *>(a)->v.data() + start, data, sizeof(jint) * static_cast<size_t>(n)); }
+jsize JNICALL GetArrayLength(JNIEnv *, jarray a) { return static_cast<jsize>(reinterpret_cast<Arr<jlong> *>(a)->v.size()); }
+void JNICALL GetLongArrayRegion(JNIEnv *, jlongArray a, jsize start, jsize n, jlong *out) { std::memcpy(out, reinterpret_cast<Arr<jlong> *>(a)->v.data() + start, sizeof(jlong) * static_cast<size_t>(n)); }
+
+void JNICALL CallVoidMethodV(JNIEnv *, jobject, jmethodID id, va_list args) {
+    if (id == reinterpret_cast<jmethodID>(&segmentId) || id == reinterpret_cast<jmethodID>(&gapId)) {
+        const jlong start = va_arg(args, jlong), end = va_arg(args, jlong);
+        auto *text = reinterpret_cast<Arr<jbyte> *>(va_arg(args, jbyteArray));
+        auto *conf = reinterpret_cast<Arr<jbyte> *>(va_arg(args, jbyteArray));
+        auto *times = reinterpret_cast<Arr<jint> *>(va_arg(args, jintArray));
+        auto *language = reinterpret_cast<Str *>(va_arg(args, jstring));
+        std::string line = std::string("{\"type\":") + (id == reinterpret_cast<jmethodID>(&gapId) ? "\"gap\"" : "\"cue\"") +
+            ",\"start\":" + std::to_string(start) + ",\"end\":" + std::to_string(end) +
+            ",\"text\":" + json(std::string(text->v.begin(), text->v.end())) + ",\"language\":" + json(language->s) + ",\"conf\":[";
+        for (size_t i = 0; i < conf->v.size(); ++i) line += (i ? "," : "") + std::to_string(static_cast<int>(conf->v[i]));
+        line += "],\"words\":[";
+        for (size_t i = 0; i < times->v.size(); ++i) line += (i ? "," : "") + std::to_string(times->v[i]);
+        std::printf("%s]}\n", line.c_str());
+        std::fflush(stdout);
+    } else if (id == reinterpret_cast<jmethodID>(&progressId)) {
+        const jint percent = va_arg(args, jint);
+        auto *message = reinterpret_cast<Str *>(va_arg(args, jstring));
+        std::fprintf(stderr, "\r%3d%% %s\033[K", percent, message->s.c_str());
+    } else if (id == reinterpret_cast<jmethodID>(&noticeId)) {
+        std::fprintf(stderr, "\nnotice %d\n", va_arg(args, jint));
+    }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc < 4) { std::fprintf(stderr, "usage: %s <model> <pcm> <vad model> [key=value ...]\n", argv[0]); return 2; }
+    std::map<std::string, std::string> o = {{"vad", "1"}, {"sensitivity", "1"}, {"enhance", "1"}, {"quality", "1"}, {"language", "auto"},
+        {"threads", "4"}, {"maxchars", "42"}, {"lines", "2"}, {"snap", "1"}, {"second", "1"}, {"prompt", ""}, {"languages", ""}};
+    for (int i = 4; i < argc; ++i) { const std::string a = argv[i]; const auto eq = a.find('='); if (eq != std::string::npos) o[a.substr(0, eq)] = a.substr(eq + 1); }
+
+    JNINativeInterface_ table{};
+    table.GetStringUTFChars = GetStringUTFChars; table.ReleaseStringUTFChars = ReleaseStringUTFChars; table.NewStringUTF = NewStringUTF;
+    table.GetObjectClass = GetObjectClass; table.FindClass = FindClass; table.GetMethodID = GetMethodID; table.DeleteLocalRef = DeleteLocalRef;
+    table.ExceptionCheck = ExceptionCheck; table.ExceptionClear = ExceptionClear; table.ThrowNew = ThrowNew;
+    table.NewByteArray = NewByteArray; table.SetByteArrayRegion = SetByteArrayRegion; table.NewIntArray = NewIntArray;
+    table.SetIntArrayRegion = SetIntArrayRegion; table.GetArrayLength = GetArrayLength; table.GetLongArrayRegion = GetLongArrayRegion;
+    table.CallVoidMethodV = CallVoidMethodV;
+    JNIEnv env{}; env.functions = &table;
+
+    auto str = [&](const std::string &s) { return NewStringUTF(&env, s.c_str()); };
+    auto flag = [&](const char *k) { return static_cast<jboolean>(o[k] == "1" ? JNI_TRUE : JNI_FALSE); };
+    auto num = [&](const char *k) { return static_cast<jint>(std::atoi(o[k].c_str())); };
+    Java_com_whisperstudio_NativeEngine_transcribe(&env, nullptr, str(argv[1]), str(argv[2]), str(argv[3]), JNI_FALSE, flag("vad"),
+        num("sensitivity"), num("enhance"), num("quality"), str(o["language"]), num("threads"), num("maxchars"), num("lines"),
+        flag("snap"), flag("second"), 0, JNI_FALSE, str(o["prompt"]), str(o["languages"]), nullptr, &callbackObject);
+    std::fprintf(stderr, "\n");
+    if (!pendingError.empty()) { std::printf("{\"type\":\"error\",\"message\":%s}\n", json(pendingError).c_str()); return 1; }
+    return 0;
+}

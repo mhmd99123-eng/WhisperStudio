@@ -1,0 +1,60 @@
+name: Engine check
+# The app's own native engine (built for Linux from app/src/main/cpp) on long recordings:
+# talk, whispers, a quiet voice, music, overlapping voices, whispers in a room. Each push is
+# compared with the commit before it; a regression fails the check.
+on:
+ workflow_dispatch:
+  inputs:
+   base:
+    description: 'Commit to compare against (default: the one before)'
+    required: false
+    default: ''
+ push:
+  paths:
+   - 'app/src/main/cpp/**'
+   - 'tools/engine_eval.py'
+   - 'tools/engine_harness/**'
+   - '.github/workflows/engine-check.yml'
+permissions:
+ contents: read
+jobs:
+ engine:
+  runs-on: ubuntu-latest
+  timeout-minutes: 120
+  steps:
+   - uses: actions/checkout@v4
+     with:
+      fetch-depth: 0
+   - name: Tools
+     run: |
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
+      pip install -q numpy scipy
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout -q FETCH_HEAD
+   - name: Build the engine (this commit and the one to compare against)
+     env:
+      BASE_INPUT: ${{ github.event.inputs.base }}
+      BEFORE: ${{ github.event.before }}
+     run: |
+      cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null
+      cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
+      base="$BASE_INPUT"
+      if [ -z "$base" ]; then base="$BEFORE"; fi
+      if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=$(git rev-parse HEAD~1); fi
+      echo "comparing $(git rev-parse --short HEAD) with $(git rev-parse --short $base)"
+      git worktree add -q /tmp/base "$base"
+      cmake -S tools/engine_harness -B /tmp/basebuild -DWHISPER_DIR=/tmp/wcpp -DENGINE_DIR=/tmp/base/app/src/main/cpp > /dev/null
+      cmake --build /tmp/basebuild --target engine-harness -j 4 > /dev/null
+   - name: Models (as pinned in the app)
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      mkdir -p /tmp/m && cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
+      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ggml-parakeet-ultra-q8_0.bin" | sha256sum -c -
+      curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
+   - name: Measure
+     run: |
+      curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
+      mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --base /tmp/basebuild/engine-harness

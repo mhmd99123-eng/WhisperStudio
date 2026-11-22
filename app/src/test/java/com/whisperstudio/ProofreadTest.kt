@@ -94,6 +94,19 @@ class ProofreadTest {
   assertTrue(laid.zipWithNext().all { (x, y) -> x.endMs <= y.startMs })
  }
 
+ @Test fun fillerRemovalKeepsTheOtherWordsTiming() {
+  val o = Options(fillers = true)
+  assertEquals(listOf(1, 2, 4), Cleanup.wordMap("Um, so I uh think", "so I think", o))
+  assertEquals(listOf(0, 1), Cleanup.wordMap("so so", "so so", o))
+  assertNull(Cleanup.wordMap("New York city", "NYC city", o.copy(rules = listOf("New York" to "NYC"))))
+  val cue = Cue(startMs = 0, endMs = 3000, text = "um so I\nuh think", doubt = listOf(3, 4), words = listOf(0, 200, 300, 500, 600, 700, 800, 1000, 1100, 1500))
+  val clean = Cleanup.apply(cue, o)
+  assertEquals("so I\nthink", clean.text)
+  assertEquals(listOf(300, 500, 600, 700, 1100, 1500), clean.words)
+  assertEquals(listOf(2), clean.doubt) // "think" stays marked, "uh" went with its mark
+  assertTrue(clean.timed())
+ }
+
  @Test fun refineDropsRepeatedSentences() {
   val twice = listOf(Cue(startMs = 0, endMs = 3000, text = "we need two chairs we need two chairs"), Cue(startMs = 3000, endMs = 4000, text = "we need two chairs"))
   assertEquals(listOf("we need two chairs"), Refine.clean(twice).map { it.text })

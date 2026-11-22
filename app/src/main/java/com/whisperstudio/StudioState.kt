@@ -31,7 +31,7 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Burned subtitle placement on the video: x -1 (left) … 1 (right), y 0 (top) … 1 (bottom), centre of the text. */
  val burnSize: Int = 1, val burnBox: Boolean = false, val burnX: Float = 0f, val burnY: Float = 0.88f,
  /** Switch to the black performance screen when the phone is left alone during a job. */
- val autoPerformance: Boolean = true,
+ val autoPerformance: Boolean = false,
  /** Clean-up after transcription: remove filler sounds, digit style (0 as is, 1 123, 2 ١٢٣), find→replace rules. */
  val fillers: Boolean = false, val digits: Int = 0, val rules: List<Pair<String, String>> = emptyList(),
  /** Burn look: font id ("" system, "asset:…" bundled, file path imported), colours (ARGB, outline 0 = none), box opacity. */
@@ -239,12 +239,24 @@ object Cleanup {
   }
   return t.trim()
  }
- /** Cleaned cue; word-confidence marks are kept only if the word count did not change. */
+ /** For each word of [cleaned], the index of the word of [raw] it came from, or null when
+  * that is not known (a find→replace rule changed the number of words). Removed filler
+  * sounds are the only words that disappear, so the others keep their timing and marks. */
+ fun wordMap(raw: String, cleaned: String, o: Options): List<Int>? {
+  val before = Speakers.words(raw); val after = Speakers.words(cleaned)
+  if (before.size == after.size) return before.indices.toList()
+  if (!o.fillers) return null
+  val kept = before.indices.filter { punctuation.replace(before[it], "").lowercase() !in fillerWords }
+  return kept.takeIf { it.size == after.size }
+ }
+ /** Cleaned cue; word timing and confidence marks follow the words that remain. */
  fun apply(c: Cue, o: Options): Cue {
   val t = apply(c.text, o)
   if (t == c.text) return c
-  val same = Speakers.words(t).size == Speakers.words(c.text).size
-  return if (same) c.copy(text = t) else c.copy(text = t, doubt = emptyList(), words = emptyList(), turn = 0, speaker2 = -1)
+  val map = wordMap(c.text, t, o) ?: return c.copy(text = t, doubt = emptyList(), words = emptyList(), turn = 0, speaker2 = -1)
+  if (map.size == Speakers.words(c.text).size) return c.copy(text = t)
+  return c.copy(text = t, doubt = map.indices.filter { map[it] in c.doubt },
+   words = if (c.timed()) map.flatMap { listOf(c.words[2 * it], c.words[2 * it + 1]) } else emptyList(), turn = 0, speaker2 = -1)
  }
  fun active(o: Options) = o.fillers || o.digits != 0 || o.rules.any { it.first.isNotBlank() }
 }
@@ -285,7 +297,7 @@ object Sessions {
  private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 3),(if(o.has("noise")) o.optInt("noise",0) else when(legacyEnhance(o)) { 3 -> 1; 4 -> 2; else -> 0 }).coerceIn(0,2),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
   o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
   o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
-  o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance",true),
+  o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance2",false),
   o.optBoolean("fillers"),o.optInt("digits",0).coerceIn(0,2),
   o.optJSONArray("rules")?.let { r -> (0 until r.length()).map { r.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } } } ?: emptyList()).let { d ->
    d.copy(burnFont=o.optString("burnFont",d.burnFont),burnColor=o.optInt("burnColor",d.burnColor),burnOutline=o.optInt("burnOutline",d.burnOutline),
@@ -301,7 +313,7 @@ object Sessions {
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)

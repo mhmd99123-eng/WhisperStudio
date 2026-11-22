@@ -52,6 +52,8 @@ jobs:
       apk="WhisperStudio-$version.apk"
       cp app/build/outputs/apk/debug/app-debug.apk "$apk"
       gh release view dev >/dev/null 2>&1 || gh release create dev --prerelease --target "$GITHUB_SHA" --title "Development build" --notes "Latest build of the v2 branch."
+      # A published version is never replaced: a change ships only with a new version number.
+      if gh release view dev --json assets --jq '.assets[].name' | grep -qxF "$apk"; then echo "$apk is already published; bump versionName to publish"; exit 0; fi
       # The newest APK and the previous version are kept, so going back stays one tap away.
       keep=$(gh release view dev --json assets --jq '.assets[].name' | grep -vxF "$apk" | sort -V | tail -1 || true)
       for old in $(gh release view dev --json assets --jq '.assets[].name'); do

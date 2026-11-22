@@ -523,25 +523,29 @@ class TranscriptionService : Service() {
                         val raw = utf8.toString(Charsets.UTF_8).trim()
                         val text = Cleanup.apply(raw, settings)
                         if (text.isBlank()) return
+                        // Each remaining word's source word (removed filler sounds take only their own
+                        // timing and marks with them); null when a rule changed the word count.
+                        val map = Cleanup.wordMap(raw, text, settings)
+                        val rawCount = Speakers.words(raw).size
                         // Words the model was unsure about, for review in the editor.
-                        val words = Speakers.words(text).size
-                        val aligned = Speakers.words(raw).size == words
-                        val doubt = if (aligned && confidence.size == words) confidence.indices.filter { confidence[it] < DOUBT_PERCENT } else emptyList()
-                        // Word timing, relative to the cue (kept only while the words still line up).
+                        val doubt = if (map != null && confidence.size == rawCount) map.indices.filter { confidence[map[it]] < DOUBT_PERCENT } else emptyList()
+                        // Word timing, relative to the cue.
                         val span = (end - start).toInt()
-                        val timing = if (aligned && wordTimes.size == words * 2) wordTimes.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
+                        val timing = if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it], wordTimes[2 * it + 1]) }.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language, words = timing)
                         if (ranges != null) refined += cue else batch += cue
                     }
                     override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val raw = utf8.toString(Charsets.UTF_8).trim()
-                        val words = Speakers.words(Cleanup.apply(raw, settings))
+                        val cleaned = Cleanup.apply(raw, settings)
+                        val words = Speakers.words(cleaned)
                         if (words.isEmpty()) return
-                        // Timing and confidence only while the words still line up after clean-up.
-                        val aligned = Speakers.words(raw).size == words.size
+                        // Timing and confidence follow the words that remain after clean-up.
+                        val map = Cleanup.wordMap(raw, cleaned, settings)
+                        val rawCount = Speakers.words(raw).size
                         gapsFound += Gap(clipStart + offsetMs, clipEnd + offsetMs, words,
-                            if (aligned && wordTimes.size == words.size * 2) wordTimes.map { it + offsetMs } else emptyList(),
-                            if (aligned && confidence.size == words.size) confidence.map { it.toInt() } else emptyList())
+                            if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it] + offsetMs, wordTimes[2 * it + 1] + offsetMs) } else emptyList(),
+                            if (map != null && confidence.size == rawCount) map.map { confidence[it].toInt() } else emptyList())
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()
