@@ -147,6 +147,17 @@ account, or audio upload. Internet is used only when downloading a model.
   cost on clear talk (3.5 → 3.8); "skip nothing" and high sensitivity did not help. Filler
   removal keeps the remaining words' timing; auto performance mode is opt-in; a published
   APK version is never replaced.
+- **v2.16 diagnosis and smart-model choice**: "Diagnose" in the picked-stretch dialog
+  (Watch) measures why speech there was lost, numbers only so the report can be shared:
+  Silero's speech share at medium and highest sensitivity, level and background (dB), words in
+  the current transcript, and the words and mean confidence of the main model, the main model
+  with the whisper boost and the smart model, each reading the stretch on its own; with a
+  one-line conclusion (Silero skipped it, lost in the full run, too quiet, or another model
+  hears it). The smart-transcription model is chosen next to its switch, and reports can be
+  copied. Measured and left out: re-reading stretches with speech but no words with Turbo
+  (engine flag 64, `smart-check.yml`). Replacing the cues around them took music under talk
+  from 3.6 to 75.2 % WER; adding only new words Turbo was at least 70 % sure of still gave
+  32.4 % (72 false words) and helped no recording, so it stays a measurement tool.
 
 ## Use
 

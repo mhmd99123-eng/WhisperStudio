@@ -28,16 +28,6 @@ object Refine {
   return out.toLongArray()
  }
 
- /** Stretches (ms pairs) sorted and merged where they overlap or lie within [gap] of each other. */
- fun join(stretches: List<Pair<Long, Long>>, gap: Long = 1_000): List<Pair<Long, Long>> {
-  val out = ArrayList<Pair<Long, Long>>()
-  for ((a, b) in stretches.filter { it.second > it.first }.sortedBy { it.first }) {
-   val last = out.lastOrNull()
-   if (last != null && a <= last.second + gap) out[out.lastIndex] = last.first to maxOf(last.second, b) else out += a to b
-  }
-  return out
- }
-
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
 
@@ -118,31 +108,7 @@ object Gaps {
   }
  }
 
- /** Smart transcription of missing stretches: of what another model heard ([heard], read with
-  * the cues around each hole as context), only the words whose middle lies in a hole, not on a
-  * word already written, that the model is at least [sure] % sure of; one gap per hole. */
- fun newWords(holes: List<Pair<Long, Long>>, heard: List<Gap>, cues: List<Cue>, sure: Int): List<Gap> {
-  val written = cues.flatMap { c -> if (c.timed()) wordsOf(c).map { it.start to it.end } else listOf(c.startMs to c.endMs) }
-  val out = ArrayList<Gap>()
-  for ((a, b) in holes) {
-   val kept = ArrayList<Triple<String, Long, Long>>(); val sureOf = ArrayList<Int>()
-   for (g in heard) {
-    val n = g.words.size
-    if (g.times.size != 2 * n || g.confidence.size != n) continue
-    for (i in 0 until n) {
-     val mid = (g.times[2 * i] + g.times[2 * i + 1]) / 2
-     if (mid < a || mid > b || g.confidence[i] < sure || written.any { (s, e) -> mid in s..e }) continue
-     kept += Triple(g.words[i], g.times[2 * i], g.times[2 * i + 1]); sureOf += g.confidence[i]
-    }
-   }
-   if (kept.isEmpty()) continue
-   val order = kept.indices.sortedBy { kept[it].second }
-   out += Gap(kept[order.first()].second, order.maxOf { kept[it].third }, order.map { kept[it].first }, order.flatMap { listOf(kept[it].second, kept[it].third) }, order.map { sureOf[it] })
-  }
-  return out
- }
-
- fun suggestions(cues: List<Cue>, gaps: List<Gap>, maxChars: Int, lines: Int, doubtPercent: Int = 40, label: String = LABEL): List<Suggestion> {
+ fun suggestions(cues: List<Cue>, gaps: List<Gap>, maxChars: Int, lines: Int, doubtPercent: Int = 40): List<Suggestion> {
   val sorted = cues.sortedBy { it.startMs }
   // Each gap widened to the cues it touches; gaps that share cues become one suggestion.
   class Group(var start: Long, var end: Long, val gaps: MutableList<Gap>)
@@ -180,7 +146,7 @@ object Gaps {
    val before = old.joinToString(" ") { Proofread.flat(it.text) }
    val after = laid.joinToString(" ") { Proofread.flat(it.text) }
    if (Speakers.words(before) == Speakers.words(after)) continue
-   out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, label)
+   out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, LABEL)
   }
   return out
  }
@@ -209,9 +175,9 @@ object Diagnosis {
   lines += "الخلاصة: " + when {
    best == 0 -> "ولا نموذج سمع كلام واضح هنا (همس شديد، أو كلام تحت صوت أعلى منه)."
    written * 2 < maxOf(main, boosted) && speech in 0f..0.3f -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس Silero ما اعتبره كلام: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء»."
-   written * 2 < maxOf(main, boosted) -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس ضاع وقت التفريغ الكامل: «التفريغ الذكي» أو تفريغ الجزء يجيبه."
+   written * 2 < maxOf(main, boosted) -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس ضاع وقت التفريغ الكامل: «تفريغ الجزء» يجيبه."
    main * 10 < boosted * 7 -> "الصوت واطي هنا: «تقوية الهمس» تجيب كلمات أكثر."
-   other != null && other * 10 > maxOf(main, boosted) * 13 -> "${labels.getOrElse(2) { "" }.substringBefore(" +")} يسمع هنا أكثر: «التفريغ الذكي» به يجيب الناقص."
+   other != null && other * 10 > maxOf(main, boosted) * 13 && sure.getOrElse(2) { -1 } !in 0..59 -> "${labels.getOrElse(2) { "" }.substringBefore(" +")} يسمع هنا أكثر: «تفريغ الجزء» به يجيب الناقص."
    else -> "النماذج تسمع هنا نفس الشي تقريباً."
   }
   return lines.joinToString("\n")

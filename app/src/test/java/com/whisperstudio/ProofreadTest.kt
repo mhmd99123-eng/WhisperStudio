@@ -107,34 +107,6 @@ class ProofreadTest {
   assertTrue(clean.timed())
  }
 
- @Test fun smartStretchesJoinWhenCloseOrOverlapping() {
-  assertEquals(listOf(1000L to 5000L, 9000L to 9500L), Refine.join(listOf(4000L to 5000L, 1000L to 3500L, 9000L to 9500L, 3000L to 3200L)))
-  assertEquals(listOf(0L to 3000L), Refine.join(listOf(0L to 1000L, 1800L to 3000L)))
-  assertTrue(Refine.join(listOf(500L to 500L)).isEmpty())
- }
-
- @Test fun smartMissingStretchKeepsOnlyNewSureWords() {
-  // Written: "hello there" at 1.0–1.8 s; the hole is 2.0–3.0 s.
-  val cues = listOf(Cue(startMs = 1000, endMs = 1800, text = "hello there", words = listOf(0, 300, 400, 800)))
-  // The other model read 0.8–3.4 s for context: a written word again, two new ones (one
-  // unsure), and one after the hole.
-  val heard = listOf(Gap(800, 3400, listOf("hello", "quiet", "words", "later"),
-   listOf(1000L, 1300L, 2100L, 2400L, 2500L, 2900L, 3100L, 3400L), listOf(90, 85, 40, 95)))
-  val found = Gaps.newWords(listOf(2000L to 3000L), heard, cues, 70)
-  assertEquals(1, found.size)
-  assertEquals(listOf("quiet"), found[0].words)
-  assertEquals(listOf(2100L, 2400L), found[0].times)
-  assertEquals(listOf("quiet", "words"), Gaps.newWords(listOf(2000L to 3000L), heard, cues, 40)[0].words)
-  assertTrue(Gaps.newWords(listOf(2000L to 3000L), heard, cues, 99).isEmpty())
-  // As a suggestion: a cue of its own after the written one, which stays untouched.
-  val s = Gaps.suggestions(cues, found, 42, 2, 40, "تفريغ ذكي · Turbo")
-  assertEquals(1, s.size)
-  assertEquals("", s[0].before)
-  assertEquals("quiet", s[0].after)
-  assertTrue(s[0].start >= 1800)
-  assertEquals("تفريغ ذكي · Turbo", s[0].model)
- }
-
  @Test fun diagnosisReadsTheNumbers() {
   val stats = floatArrayOf(0.1f, 0.6f, 0.7f, 0.9f, -38f, -46f, 0.8f)
   val labels = listOf("Ultra", "Ultra + تقوية الهمس", "Turbo + تقوية الهمس")
@@ -147,6 +119,8 @@ class ProofreadTest {
   assertTrue(Diagnosis.report(0, 5000, stats, 9, labels, listOf(4, 9, 9), listOf(50, 80, 80)).contains("«تقوية الهمس»"))
   // Only the other model hears it.
   assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 70)).contains("Turbo يسمع هنا أكثر"))
+  // ...but not when it is unsure of what it heard (music, noise).
+  assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 30)).contains("نفس الشي"))
   assertTrue(Diagnosis.report(0, 5000, null, 0, labels, listOf(0, 0, 0), listOf(-1, -1, -1)).contains("ولا نموذج سمع"))
  }
 

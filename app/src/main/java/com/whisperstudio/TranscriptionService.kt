@@ -50,8 +50,6 @@ class TranscriptionService : Service() {
         const val EXTRA_DIAGNOSE = "diagnose"
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
-        /** Smart transcription of a missing stretch: lowest confidence (%) of a word it adds. */
-        private const val SMART_SURE = 70
         private const val CHANNEL = "transcription"
         private const val NOTIFICATION_ID = 1
         private val engineLock = Mutex()
@@ -80,12 +78,6 @@ class TranscriptionService : Service() {
     private val gapsFound = ArrayList<Gap>()
     @Volatile private var gapNote: String? = null
     @Volatile private var gapAdded = 0
-    /** Smart transcription: stretches with speech but no words after the main run (ms). */
-    private val holesFound = ArrayList<Pair<Long, Long>>()
-    /** Smart transcription: the doubtful stretches its suggestions are made for (decoding may
-     * cover more: missing stretches with their context), and what it heard, word by word. */
-    private var emitRanges: LongArray? = null
-    private val smartHeard = ArrayList<Gap>()
     private var diagnose: LongArray? = null
     @Volatile private var diagnosisReport: String? = null
     /** The run was started for [ranges] (refinement or a picked stretch), not a whole file. */
@@ -145,7 +137,7 @@ class TranscriptionService : Service() {
         if (diagnose != null) { ranges = null; refineRun = false; region = false }
         diagnosisReport = null
         speakerNote = null; smartNote = null; smartPhase = false; mainDone = false; offsetMs = 0L
-        gapsFound.clear(); gapNote = null; gapAdded = 0; holesFound.clear(); emitRanges = null; smartHeard.clear()
+        gapsFound.clear(); gapNote = null; gapAdded = 0
         refined.clear()
         emitted = BooleanArray((ranges?.size ?: 0) / 2)
         suggested = 0
@@ -273,7 +265,7 @@ class TranscriptionService : Service() {
     /** Suggestions for re-transcribed stretches that are done: those before the newest cue
      * (windows run in time order), or every stretch at the end of a completed run. */
     private fun emitRefined(final: Boolean) {
-        val r = emitRanges ?: ranges ?: return
+        val r = ranges ?: return
         val newest = refined.maxOfOrNull { it.startMs } ?: if (final) Long.MAX_VALUE else return
         val found = ArrayList<Suggestion>()
         var i = 0
@@ -406,22 +398,14 @@ class TranscriptionService : Service() {
         }
     }
 
-    /** Smart transcription with [file]: the cues the main model was unsure about, re-run and
-     * offered as replacements; and the missing stretches (speech with no words), re-run with the
-     * cues around them as context, of which only new words the model is sure of are offered,
-     * the written words untouched. Never fails the transcription itself. */
+    /** Smart transcription: the cues the main model was unsure about, re-run with [file]; the
+     * changed ones come back as suggestions (never fails the transcription itself). */
     private suspend fun smart(session: StudioState, file: String, speech: File) {
-        val cues = Sessions.state.value.cues
-        val doubtful = cues.filter { it.doubt.isNotEmpty() }
-        val holes = holesFound.toList()
-        if (doubtful.isEmpty() && holes.isEmpty()) { smartNote = "التفريغ الذكي: ما فيه مقاطع مشكوك فيها ولا أجزاء ناقصة، فما احتاج ${Models.label(file)}."; return }
-        val doubtfulStretches = Refine.ranges(doubtful)
-        val context = holes.map { (a, b) -> Refine.cover(cues, a - 300, b + 300) }
-        val joined = Refine.join(doubtfulStretches.toList().chunked(2).map { it[0] to it[1] } + context)
-        ranges = joined.flatMap { listOf(it.first, it.second) }.toLongArray()
-        emitRanges = doubtfulStretches
-        emitted = BooleanArray(doubtfulStretches.size / 2)
-        refined.clear(); smartHeard.clear(); suggested = 0
+        val doubtful = Sessions.state.value.cues.filter { it.doubt.isNotEmpty() }
+        if (doubtful.isEmpty()) { smartNote = "التفريغ الذكي: ما فيه مقاطع مشكوك فيها، فما احتاج ${Models.label(file)}."; return }
+        ranges = Refine.ranges(doubtful)
+        emitted = BooleanArray(ranges!!.size / 2)
+        refined.clear(); suggested = 0
         refineModel = Models.label(file)
         smartPhase = true
         resumeMs = 0L // a resumed run: its stretches start anywhere
@@ -430,15 +414,7 @@ class TranscriptionService : Service() {
         try {
             withEngine { infer(Sessions.state.value.copy(selectedModel = file, options = session.options), File(Models.directory, file), speech) }
             emitRefined(final = !cancelled.get())
-            var added = 0
-            if (!cancelled.get() && holes.isNotEmpty()) {
-                val o = session.options
-                val now = Sessions.state.value.cues
-                val found = Gaps.suggestions(now, Gaps.newWords(holes, smartHeard, now, SMART_SURE), o.maxChars, o.lines, DOUBT_PERCENT, "تفريغ ذكي · ${Models.label(file)}")
-                added = found.size
-                Sessions.addSuggestions(found)
-            }
-            smartNote = "التفريغ الذكي بـ ${Models.label(file)}: ${doubtful.size} مقطع مشكوك فيه · ${holes.size} جزء ناقص · ${suggested + added} اقتراح."
+            smartNote = "التفريغ الذكي: أعاد ${doubtful.size} مقطع مشكوك فيه بـ ${Models.label(file)} · $suggested اقتراح."
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -512,7 +488,6 @@ class TranscriptionService : Service() {
                             confidence.forEach { total += it; count++ }
                         }
                         override fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {}
-                        override fun onHole(start: Long, end: Long) {}
                         override fun onProgress(percent: Int, message: String) {}
                         override fun onNotice(kind: Int) {}
                     })
@@ -560,7 +535,6 @@ class TranscriptionService : Service() {
                                     text.append(utf8.toString(Charsets.UTF_8).trim())
                                 }
                                 override fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {}
-                                override fun onHole(start: Long, end: Long) {}
                                 override fun onProgress(percent: Int, message: String) {
                                     if (running < 0 && message.startsWith("التفريغ")) running = SystemClock.elapsedRealtime()
                                     report(percent, "$label · $message")
@@ -595,7 +569,7 @@ class TranscriptionService : Service() {
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null && smartModel != null), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel)), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
@@ -618,11 +592,7 @@ class TranscriptionService : Service() {
                         val timing = if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it], wordTimes[2 * it + 1]) }.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language, words = timing)
                         if (ranges != null) refined += cue else batch += cue
-                        // Smart transcription keeps every word it heard, with its time and confidence.
-                        if (smartPhase && map != null && confidence.size == rawCount && wordTimes.size == rawCount * 2)
-                            smartHeard += Gap(start, end, Speakers.words(text), map.flatMap { listOf(wordTimes[2 * it] + offsetMs, wordTimes[2 * it + 1] + offsetMs) }, map.map { confidence[it].toInt() })
                     }
-                    override fun onHole(start: Long, end: Long) { if (ranges == null) holesFound += (start + offsetMs) to (end + offsetMs) }
                     override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val raw = utf8.toString(Charsets.UTF_8).trim()
                         val cleaned = Cleanup.apply(raw, settings)

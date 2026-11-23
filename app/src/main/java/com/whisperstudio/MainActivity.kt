@@ -195,7 +195,7 @@ private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكل
 private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
  return when {
-  model != null -> "بعد التفريغ يعيد بـ ${Models.label(model)} المقاطع المشكوك فيها والأجزاء اللي فيها صوت وما انكتب لها شي، وتطلع لك اقتراحات تقبلها أو ترفضها."
+  model != null -> "بعد التفريغ يعيد المقاطع المشكوك فيها بـ ${Models.label(model)}، وتطلع لك اقتراحات تقبلها أو ترفضها."
   Models.turbo.none { it in Models.files.value } && s.options.smartModel.isBlank() -> "يحتاج Large v3 Turbo · نزّله من تبويب النماذج."
   else -> "النموذج المختار هو نفسه نموذج التفريغ الذكي · اختر Small أو Base للتفريغ الأساسي."
  }
@@ -379,7 +379,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Hint(audioHint(s.options))
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
-    Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه والناقص فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+    Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
    }
    if(s.options.smart) SmartModelPicker(s)
    if(Models.isParakeet(s.selectedModel)) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
@@ -2106,7 +2106,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Hint("• إذا ضاع كلام هادئ أو همس: فعّل «تقوية الهمس». وللضوضاء الثابتة اختر الضوضاء «عادي». الاثنين يشتغلون مع بعض.")
   Hint("• سمعت كلام ما انكتب وأنت تشاهد؟ اضغط «📍 بداية جزء» تحت الفيديو، ولما يخلص الكلام «🏁 نهاية الجزء»، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
   Hint("• Silero يفوّت كلام خافت؟ ارفع الحساسية إلى «عالية جداً»، أو فعّل «لا تتخطَّ أي جزء» في الإعدادات؛ الاثنين يحافظون على التوقيت.")
-  Hint("• «تفريغ ذكي»: نموذج سريع (Parakeet Ultra أو Small) يفرّغ الملف كله، ثم النموذج اللي تختاره (Turbo مثلاً) يعيد بس المقاطع المشكوك فيها والأجزاء اللي فيها صوت وما انكتب لها شي، وتطلع اقتراحات.")
+  Hint("• «تفريغ ذكي»: نموذج سريع (Parakeet Ultra أو Small) يفرّغ الملف كله، ثم النموذج اللي تختاره (Turbo مثلاً) يعيد بس المقاطع المشكوك فيها، وتطلع اقتراحات.")
   Hint("• جزء ضاع منه كلام ومو عارف السبب؟ حدده تحت الفيديو في «مشاهدة» ثم «تشخيص»: تقرير أرقام بس يقول ليش ضاع وإيش يحله، وتقدر تنسخه.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")
