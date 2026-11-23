@@ -1,6 +1,7 @@
 name: Smart check
 # Smart transcription as the app runs it: Parakeet Ultra for the whole recording, then Turbo
-# re-reads the doubtful cues (all rows) and the stretches with speech but no words (holes rows).
+# re-reads the doubtful cues (replaced) and the stretches with speech but no words (only new,
+# sure words kept), at two confidence floors.
 on:
  workflow_dispatch:
  push:
@@ -16,10 +17,8 @@ jobs:
    fail-fast: false
    matrix:
     profile:
-     - "doubtful-only=sensitivity=1,enhance=1,second=1"
-     - "doubtful+missing=sensitivity=1,enhance=65,second=1"
-     - "boost+doubtful-only=sensitivity=1,enhance=3,second=1"
-     - "boost+doubtful+missing=sensitivity=1,enhance=67,second=1"
+     - "smart=sensitivity=1,enhance=65,second=1"
+     - "boost+smart=sensitivity=1,enhance=67,second=1"
   steps:
    - uses: actions/checkout@v4
    - name: Tools and engine
