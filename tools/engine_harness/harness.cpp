@@ -4,7 +4,7 @@
 //
 // Usage: engine-harness <model> <pcm f32 16 kHz> <vad model or ""> [key=value ...]
 //   vad=1 sensitivity=1 enhance=1 quality=1 language=auto threads=4 maxchars=42 lines=2
-//   snap=1 second=1 prompt= languages=
+//   snap=1 second=1 prompt= languages= ranges=startMs-endMs;startMs-endMs (a refinement run)
 #include <jni.h>
 #include <cstdarg>
 #include <cstdint>
@@ -22,7 +22,7 @@ namespace {
 struct Str : _jobject { std::string s; };
 template <typename T> struct Arr : _jobject { std::vector<T> v; };
 _jobject callbackObject, classObject;
-int segmentId, gapId, progressId, noticeId;
+int segmentId, gapId, progressId, noticeId, holeId;
 std::string pendingError;
 std::vector<std::unique_ptr<_jobject>> objects; // freed at exit (a run makes a few thousand)
 
@@ -50,6 +50,7 @@ jmethodID JNICALL GetMethodID(JNIEnv *, jclass, const char *name, const char *) 
     if (n == "onGap") return reinterpret_cast<jmethodID>(&gapId);
     if (n == "onProgress") return reinterpret_cast<jmethodID>(&progressId);
     if (n == "onNotice") return reinterpret_cast<jmethodID>(&noticeId);
+    if (n == "onHole") return reinterpret_cast<jmethodID>(&holeId);
     return nullptr;
 }
 void JNICALL DeleteLocalRef(JNIEnv *, jobject) {}
@@ -82,6 +83,10 @@ void JNICALL CallVoidMethodV(JNIEnv *, jobject, jmethodID id, va_list args) {
         const jint percent = va_arg(args, jint);
         auto *message = reinterpret_cast<Str *>(va_arg(args, jstring));
         std::fprintf(stderr, "\r%3d%% %s\033[K", percent, message->s.c_str());
+    } else if (id == reinterpret_cast<jmethodID>(&holeId)) {
+        const jlong start = va_arg(args, jlong), end = va_arg(args, jlong);
+        std::printf("{\"type\":\"hole\",\"start\":%lld,\"end\":%lld}\n", static_cast<long long>(start), static_cast<long long>(end));
+        std::fflush(stdout);
     } else if (id == reinterpret_cast<jmethodID>(&noticeId)) {
         std::fprintf(stderr, "\nnotice %d\n", va_arg(args, jint));
     }
@@ -106,9 +111,24 @@ int main(int argc, char **argv) {
     auto str = [&](const std::string &s) { return NewStringUTF(&env, s.c_str()); };
     auto flag = [&](const char *k) { return static_cast<jboolean>(o[k] == "1" ? JNI_TRUE : JNI_FALSE); };
     auto num = [&](const char *k) { return static_cast<jint>(std::atoi(o[k].c_str())); };
+    // Refinement: only these stretches (ms pairs), as the app re-transcribes doubtful cues.
+    jlongArray ranges = nullptr;
+    if (!o["ranges"].empty()) {
+        auto *r = keep(new Arr<jlong>);
+        std::string list = o["ranges"];
+        for (size_t at = 0; at < list.size();) {
+            const size_t end = list.find(';', at);
+            const std::string item = list.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            const size_t dash = item.find('-');
+            if (dash != std::string::npos) { r->v.push_back(std::atoll(item.substr(0, dash).c_str())); r->v.push_back(std::atoll(item.substr(dash + 1).c_str())); }
+            if (end == std::string::npos) break;
+            at = end + 1;
+        }
+        ranges = reinterpret_cast<jlongArray>(r);
+    }
     Java_com_whisperstudio_NativeEngine_transcribe(&env, nullptr, str(argv[1]), str(argv[2]), str(argv[3]), JNI_FALSE, flag("vad"),
         num("sensitivity"), num("enhance"), num("quality"), str(o["language"]), num("threads"), num("maxchars"), num("lines"),
-        flag("snap"), flag("second"), 0, JNI_FALSE, str(o["prompt"]), str(o["languages"]), nullptr, &callbackObject);
+        flag("snap"), flag("second"), 0, JNI_FALSE, str(o["prompt"]), str(o["languages"]), ranges, &callbackObject);
     std::fprintf(stderr, "\n");
     if (!pendingError.empty()) { std::printf("{\"type\":\"error\",\"message\":%s}\n", json(pendingError).c_str()); return 1; }
     return 0;

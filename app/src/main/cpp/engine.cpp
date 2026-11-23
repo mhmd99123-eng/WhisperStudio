@@ -299,6 +299,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // GapFill (Parakeet): after the passes, speech with no words near it is read again on its
   // own and what is heard there goes to onGap (suggestions), never straight into the cues.
   constexpr int GapFill = 32;
+  // ReportHoles: after the passes, the stretches that still have speech but no words go to
+  // onHole, for smart transcription to re-read them with another model.
+  constexpr int ReportHoles = 64;
   const int flags = enhance & studio::EnhanceMask;
   const bool forced = (enhance & ForceSpeech) != 0;
   const bool keepAll = (enhance & KeepAll) != 0;
@@ -478,6 +481,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const jmethodID gapMethod = gapFill && pk ? env->GetMethodID(cls, "onGap", "(JJ[B[B[ILjava/lang/String;)V") : nullptr;
   if (gapFill && pk && !gapMethod && env->ExceptionCheck()) env->ExceptionClear();
   if (pk) b.words = &wordSpans;
+  const jmethodID holeMethod = (enhance & ReportHoles) && !partial ? env->GetMethodID(cls, "onHole", "(JJ)V") : nullptr;
+  if ((enhance & ReportHoles) && !partial && !holeMethod && env->ExceptionCheck()) env->ExceptionClear();
   const bool auto_language = std::string(lang) == "auto" || multi;
   // Parakeet picks the language itself: a fixed choice is only a label for the cues.
   const char *selected_language = pk ? (auto_language ? nullptr : lang) : whisper_is_multilingual(ctx) ? (auto_language ? nullptr : lang) : "en";
@@ -653,25 +658,31 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // fresh: confident speech as it is first, then raised like the whisper boost; stretches that
   // only may be speech (or are just louder than the background) raised straight away. Only the
   // words inside each stretch are reported, to onGap; the cues above are not touched.
-  if (gapMethod && !cancelled) {
+  // Speech with no written word near it: confident speech, maybe-speech and stretches louder
+  // than the background, minus the written words; the likeliest voices first, bounded by
+  // [cap], returned in time order.
+  auto wordless = [&](const std::vector<studio::SpeechWindow> &written, size_t cap) {
    std::vector<studio::SpeechWindow> candidates = loud;
    if (haveSpeechMap) {
     candidates.insert(candidates.end(), tight.begin(), tight.end());
     candidates.insert(candidates.end(), b.loose->begin(), b.loose->end());
    }
-   auto holes = studio::wordless_speech(studio::merge_ranges(std::move(candidates), 0), wordSpans, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
+   auto holes = studio::wordless_speech(studio::merge_ranges(std::move(candidates), 0), written, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
    holes.erase(std::remove_if(holes.begin(), holes.end(), [&](const studio::SpeechWindow &h) {
     return studio::rms(audio.data, h.start, h.end) < b.floor * 2.0f; }), holes.end());
-   // Confident speech first, then what is most likely a voice; bounded like the second pass:
-   // at most a quarter of the speech (at least 60 s). Read in time order.
    auto confidence = [&](const studio::SpeechWindow &h) {
     return haveSpeechMap ? 2 * studio::speech_coverage(tight, h.start, h.end) + studio::speech_coverage(*b.loose, h.start, h.end) : 0.0; };
    std::stable_sort(holes.begin(), holes.end(), [&](const auto &x, const auto &y) { return confidence(x) > confidence(y); });
-   const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
    size_t planned = 0, count = 0;
    for (const auto &h : holes) { if (planned >= cap) break; planned += h.end - h.start; ++count; }
    holes.resize(count);
    std::sort(holes.begin(), holes.end(), [](const auto &x, const auto &y) { return x.start < y.start; });
+   return holes;
+  };
+  std::vector<studio::SpeechWindow> heardGaps; // stretches where gap fill offered words
+  if (gapMethod && !cancelled) {
+   // Bounded like the second pass: at most a quarter of the speech (at least 60 s).
+   const auto holes = wordless(wordSpans, std::max<size_t>(60 * 16000, speechSamples / 4));
    // One reading of [h] with context; the words whose middle lies in the stretch.
    struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
    auto hear = [&](const studio::SpeechWindow &h, int chain) {
@@ -714,6 +725,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     // model is reasonably sure of them; anything kept is still only a suggestion.
     if (heard.text.empty() || (!speech && heard.mean < 0.45f)) continue;
     emit(b, heard.first, std::max(heard.last, heard.first + 1), heard.text, heard.conf, heard.times, gapMethod);
+    heardGaps.push_back(h);
+   }
+  }
+
+  // 7) Missing stretches for smart transcription: speech still without words after the passes
+  // (and without a gap-fill offer), at most an eighth of the speech (at least 60 s).
+  if (holeMethod && !cancelled) {
+   for (const auto &h : wordless(pk ? wordSpans : b.covered, std::max<size_t>(60 * 16000, speechSamples / 8))) {
+    if (studio::speech_coverage(heardGaps, static_cast<long long>(h.start), static_cast<long long>(h.end)) > 0.5) continue;
+    env->CallVoidMethod(cb, holeMethod, static_cast<jlong>(h.start * 1000 / 16000), static_cast<jlong>(h.end * 1000 / 16000));
+    if (env->ExceptionCheck()) { cancelled = true; break; }
    }
   }
   } while (false);
@@ -738,4 +760,48 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
  env->ReleaseStringUTFChars(vad_model, vad_path);
  env->ReleaseStringUTFChars(prompt, prompt_text);
  env->ReleaseStringUTFChars(allowed_languages, allowed_text);
+}
+
+// Diagnosis of one stretch [from_ms, to_ms] (numbers only, no text): how sure Silero is that
+// someone speaks there (at medium and at the highest sensitivity), how loud it is against the
+// background, and how much of it is clearly louder than the background. Silero runs on the
+// stretch with 30 s of context each side, so a long file is not mapped again.
+// Returns {speech@medium, maybe@medium, speech@highest, maybe@highest, level dBFS,
+//          background dBFS, louder-than-background share}, shares 0..1; null on failure.
+extern "C" JNIEXPORT jfloatArray JNICALL Java_com_whisperstudio_NativeEngine_speechStats(JNIEnv *env, jobject, jstring pcm, jstring vad_model, jlong from_ms, jlong to_ms) {
+ const char *p = env->GetStringUTFChars(pcm, nullptr), *vad_path = env->GetStringUTFChars(vad_model, nullptr);
+ jfloatArray result = nullptr;
+ try {
+  Mapping audio(p);
+  const size_t total = audio.bytes / sizeof(float);
+  const size_t a = std::min(total, static_cast<size_t>(std::max<jlong>(0, from_ms)) * 16);
+  const size_t z = std::min(total, std::max(a + 1600, static_cast<size_t>(std::max<jlong>(0, to_ms)) * 16));
+  const size_t w0 = a > 30 * 16000 ? a - 30 * 16000 : 0, w1 = std::min(total, z + 30 * 16000);
+  float out[7] = {-1, -1, -1, -1, 0, 0, 0};
+  studio::VadModel detector(nullptr, whisper_vad_free);
+  try { detector = studio::load_vad(vad_path, 2); } catch (const std::exception &) {}
+  std::vector<studio::SpeechWindow> padded;
+  if (detector) {
+   const int levels[2] = {1, 3};
+   for (int k = 0; k < 2; ++k) {
+    auto map = studio::map_speech(detector.get(), audio.data + w0, w1 - w0, levels[k], cancelled, [](int) {});
+    if (!map) continue;
+    out[2 * k] = static_cast<float>(studio::speech_coverage(map->tight, static_cast<long long>(a - w0), static_cast<long long>(z - w0)));
+    out[2 * k + 1] = static_cast<float>(studio::speech_coverage(map->loose, static_cast<long long>(a - w0), static_cast<long long>(z - w0)));
+    if (k == 0) padded = map->padded;
+   }
+  }
+  auto db = [](float v) { return 20.f * std::log10(std::max(v, 1e-7f)); };
+  out[4] = db(studio::rms(audio.data, a, z));
+  out[5] = db(studio::noise_floor(audio.data + w0, w1 - w0, padded, padded.empty() ? 10 : 30));
+  const auto loud = studio::loud_regions(audio.data + w0, w1 - w0, 2.f);
+  out[6] = static_cast<float>(studio::speech_coverage(loud, static_cast<long long>(a - w0), static_cast<long long>(z - w0)));
+  result = env->NewFloatArray(7);
+  env->SetFloatArrayRegion(result, 0, 7, out);
+ } catch (const std::exception &) {
+  result = nullptr;
+ }
+ env->ReleaseStringUTFChars(pcm, p);
+ env->ReleaseStringUTFChars(vad_model, vad_path);
+ return result;
 }

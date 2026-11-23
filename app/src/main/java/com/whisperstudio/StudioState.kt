@@ -69,8 +69,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * (the AI filter cleans the audio beforehand). */
  fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
  /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing; 32: gap
-  * fill ([gaps]: the run is a full Parakeet transcription). */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0)
+  * fill ([gaps]: the run is a full Parakeet transcription); 64: report the stretches that
+  * still have speech but no words ([holes]: smart transcription follows). */
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) =
+  audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0) or (if (holes) 64 else 0)
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
@@ -588,6 +590,9 @@ object NativeEngine {
  init { System.loadLibrary("whisperstudio") }
  external fun reset()
  external fun cancel()
+ /** Diagnosis of [fromMs, toMs]: speech@medium, maybe@medium, speech@highest, maybe@highest,
+  * level and background (dBFS), louder-than-background share; null on failure. */
+ external fun speechStats(pcm: String, vadModel: String, fromMs: Long, toMs: Long): FloatArray?
  external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)
  interface Callback {
   /** confidence: one value 0-100 per whitespace-separated word of the text. */
@@ -595,6 +600,8 @@ object NativeEngine {
   fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
   /** Gap fill: words heard in speech that got no words (same layout as [onSegment]); a suggestion, not a cue. */
   fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
+  /** Smart transcription: a stretch (ms) that still has speech but no words after the run. */
+  fun onHole(start: Long, end: Long)
   fun onProgress(percent: Int, message: String)
   /** 1 = the GPU backend failed on this device; it was switched off. */
   fun onNotice(kind: Int)

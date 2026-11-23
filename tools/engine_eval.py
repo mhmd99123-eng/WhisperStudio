@@ -23,6 +23,7 @@ ap.add_argument("--head", required=True); ap.add_argument("--base")
 ap.add_argument("--threads", default="4")
 ap.add_argument("--profile", action="append", default=[], help="NAME=key=value,key=value (replaces the default profiles)")
 ap.add_argument("--only", default="", help="comma-separated recording names to run")
+ap.add_argument("--smart-model", default="", help="smart transcription model: re-reads doubtful cues and missing stretches (as the app does)")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
 os.makedirs(WORK, exist_ok=True)
@@ -254,7 +255,52 @@ def run(harness, rec, profile):
     if r.returncode != 0 or errors: print(f"  harness failed on {rec['name']}: {errors or r.stderr[-300:]}")
     result = score(rec, items); result["seconds"] = time.time() - started
     result["text"] = " ".join(c["text"] for c in sorted((x for x in items if x["type"] == "cue"), key=lambda c: c["start"]))
+    if args.smart_model:
+        smart = smart_pass(harness, rec, profile, items)
+        result.update({"smart_" + k: v for k, v in smart.items()})
     return result
+
+
+def smart_pass(harness, rec, profile, items):
+    """The app's smart transcription: doubtful cues (a word under 40 %) and missing stretches
+    (holes the engine reported, widened to the cues they touch) re-read with another model;
+    every suggestion accepted (doubtful ones only when not much longer, as the app requires)."""
+    cues = sorted((x for x in items if x["type"] == "cue"), key=lambda c: c["start"])
+    holes = [(x["start"], x["end"]) for x in items if x["type"] == "hole"]
+    def cover(a, b):
+        for c in cues:
+            if c["end"] > a and c["start"] < b: a, b = min(a, c["start"]), max(b, c["end"])
+        return max(0, a), b
+    doubtful = []
+    for c in cues:
+        if not any(v < 40 for v in c["conf"]): continue
+        a, b = max(0, c["start"] - 400), c["end"] + 400
+        if doubtful and a - doubtful[-1][1] <= 3000 and b - doubtful[-1][0] <= 12000: doubtful[-1] = (doubtful[-1][0], max(doubtful[-1][1], b))
+        else: doubtful.append((a, b))
+    missing = [cover(a - 300, b + 300) for a, b in holes]
+    joined = []
+    for a, b in sorted(doubtful + missing):
+        if joined and a <= joined[-1][1] + 1000: joined[-1] = (joined[-1][0], max(joined[-1][1], b))
+        else: joined.append((a, b))
+    if not joined: return {"ranges": 0, "seconds_extra": 0.0, "wer": score(rec, items)["wer_cues"], "special": score(rec, items)["special_cues"]}
+    setting = dict(k.split("=", 1) for k in profiles[profile])
+    enhance = int(setting.get("enhance", "1")) & 0b111  # audio preparation only, as the app's smart run
+    started = time.time()
+    r = subprocess.run([harness, args.smart_model, rec["pcm"], args.vad, f"threads={args.threads}", f"enhance={enhance}", f"sensitivity={setting.get('sensitivity', '1')}", "language=en",
+                        "ranges=" + ";".join(f"{a}-{b}" for a, b in joined)], capture_output=True, text=True)
+    fresh = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+    fresh = [x for x in fresh if x["type"] == "cue"]
+    inside = lambda xs, a, b: [x for x in xs if a <= (x["start"] + x["end"]) // 2 <= b]
+    result = list(cues)
+    for a, b in joined:
+        old, new = inside(result, a, b), inside(fresh, a, b)
+        if not new: continue
+        before, after = words(" ".join(x["text"] for x in old)), words(" ".join(x["text"] for x in new))
+        is_missing = any(x < b and y > a for x, y in missing)
+        if before == after or (not is_missing and before and len(after) > len(before) * 9 // 5 + 4): continue
+        result = sorted([x for x in result if x not in old] + new, key=lambda c: c["start"])
+    m = score(rec, result)
+    return {"ranges": len(joined), "seconds_extra": time.time() - started, "wer": m["wer_cues"], "special": m["special_cues"]}
 
 
 builds = [("head", args.head)] + ([("base", args.base)] if args.base else [])
@@ -271,12 +317,14 @@ def cell(v, digits=1): return "   -  " if v is None else f"{v:6.{digits}f}"
 
 for profile in profiles:
     print(f"\n=== settings: {profile} ({' '.join(profiles[profile])})")
-    print(f"{'recording':22s}{'build':>6s}{'WER':>7s}{'+gaps':>7s}{'special':>8s}{'+gaps':>7s}{'silence':>8s}{'onset ms':>9s}{'gaps':>5s}{'time s':>7s}")
+    smart_head = f"{'+smart':>7s}{'special':>8s}{'ranges':>7s}{'extra s':>8s}" if args.smart_model else ""
+    print(f"{'recording':22s}{'build':>6s}{'WER':>7s}{'+gaps':>7s}{'special':>8s}{'+gaps':>7s}{'silence':>8s}{'onset ms':>9s}{'gaps':>5s}{'time s':>7s}" + smart_head)
     for rec in recordings:
         for label, _ in builds:
             m = results[(label, profile, rec["name"])]
+            smart = f"{cell(m['smart_wer'])}  {cell(m['smart_special'])} {m['smart_ranges']:6d}{m['smart_seconds_extra']:8.0f}" if args.smart_model else ""
             print(f"{rec['name']:22s}{label:>6s}{cell(m['wer_cues'])} {cell(m['wer_all'])} {cell(m['special_cues'])}  {cell(m['special_all'])} "
-                  f"{cell(m['silence'])}  {cell(m['onset'], 0)}   {m['gaps']:3d}{m['seconds']:7.0f}")
+                  f"{cell(m['silence'])}  {cell(m['onset'], 0)}   {m['gaps']:3d}{m['seconds']:7.0f}" + smart)
 
 if args.base:
     # What changed, word for word (cues), so a difference can be judged and not only counted.

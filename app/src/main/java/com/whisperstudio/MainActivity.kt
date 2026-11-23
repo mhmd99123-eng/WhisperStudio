@@ -176,10 +176,26 @@ private fun audioHint(o: Options) = listOfNotNull(
 /** Gap fill, in the Transcribe tab and in Settings (Parakeet only). */
 private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي: كلمات بلغة ثانية، أو صوت واطي جنب كلام عادي (يرفعه مثل تقوية الهمس). الكلمات اللي يلقاها تطلع اقتراحات: اسمع كل واحد وقرر، لا تقبلها كلها مرة وحدة. التفريغ نفسه ما يتغير."
 
+/** The model smart transcription uses, chosen where the option is switched on. */
+@Composable private fun SmartModelPicker(s: StudioState) {
+ val files by Models.files.collectAsStateWithLifecycle()
+ var open by remember { mutableStateOf(false) }
+ Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(start=4.dp)) {
+  Text("نموذج التفريغ الذكي:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+  Box {
+   TextButton(enabled=!s.running,onClick={ open=true }) { Text(if(s.options.smartModel.isBlank() || s.options.smartModel !in files) "تلقائي · أفضل Turbo" else Models.label(s.options.smartModel)) }
+   DropdownMenu(expanded=open,onDismissRequest={ open=false }) {
+    DropdownMenuItem(text={Text("تلقائي · أفضل Turbo مثبت")},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel="")) }; open=false })
+    files.filter { it != s.selectedModel }.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel=f)) }; open=false }) }
+   }
+  }
+ }
+}
+
 private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
  return when {
-  model != null -> "بعد التفريغ يعيد المقاطع المشكوك فيها بـ ${Models.label(model)}، وتطلع لك اقتراحات تقبلها أو ترفضها."
+  model != null -> "بعد التفريغ يعيد بـ ${Models.label(model)} المقاطع المشكوك فيها والأجزاء اللي فيها صوت وما انكتب لها شي، وتطلع لك اقتراحات تقبلها أو ترفضها."
   Models.turbo.none { it in Models.files.value } && s.options.smartModel.isBlank() -> "يحتاج Large v3 Turbo · نزّله من تبويب النماذج."
   else -> "النموذج المختار هو نفسه نموذج التفريغ الذكي · اختر Small أو Base للتفريغ الأساسي."
  }
@@ -363,8 +379,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Hint(audioHint(s.options))
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
-    Text(if(s.options.smart) smartHint(s) else "Small للكل، ثم Turbo للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+    Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه والناقص فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
    }
+   if(s.options.smart) SmartModelPicker(s)
    if(Models.isParakeet(s.selectedModel)) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.gapFill,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(gapFill=!it.options.gapFill)) } },label={Text(Gaps.LABEL)})
     Text(GAP_HINT,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
@@ -407,8 +424,11 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   }
   s.report?.let { report -> if(!s.running) Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) {
    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top) {
-    Column(Modifier.weight(1f)) { Text("تقرير الجودة",style=MaterialTheme.typography.titleSmall); Text(report,style=MaterialTheme.typography.bodySmall) }
-    TextButton(onClick={ Sessions.update { it.copy(report=null) } }) { Text("إخفاء") }
+    Column(Modifier.weight(1f)) { Text(if(report.startsWith("تشخيص")) "تقرير التشخيص" else "تقرير الجودة",style=MaterialTheme.typography.titleSmall); Text(report,style=MaterialTheme.typography.bodySmall) }
+    Column {
+     TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Report",report)); Toast.makeText(context,"نُسخ",Toast.LENGTH_SHORT).show() }) { Text("نسخ") }
+     TextButton(onClick={ Sessions.update { it.copy(report=null) } }) { Text("إخفاء") }
+    }
    }
   } }
   // Results
@@ -535,13 +555,14 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
 /** [region]: [ranges] is one stretch picked on the timeline, with its own [boost] / [noise].
  * [bench]: speed test of every installed model. */
 private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
-                  region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false) {
+                  region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false) {
  if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
  val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
   .putExtra(TranscriptionService.EXTRA_BENCH, bench)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
   .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
+  .putExtra(TranscriptionService.EXTRA_DIAGNOSE, diagnose)
  runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
@@ -1078,7 +1099,10 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
    }
   }
  }
- if (dialog) region?.let { (a, b) -> RegionDialog(s, a, b, onDismiss = { dialog = false }) { range, model, boost, noise ->
+ if (dialog) region?.let { (a, b) -> RegionDialog(s, a, b, onDismiss = { dialog = false }, onDiagnose = {
+  dialog = false
+  start(context, null, ranges = longArrayOf(minOf(a, b), maxOf(a, b)), model = s.selectedModel, diagnose = true)
+ }) { range, model, boost, noise ->
   dialog = false
   start(context, null, ranges = range, model = model, region = true, boost = boost, noise = noise)
  } }
@@ -1086,7 +1110,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
 
 /** Transcribe one picked stretch, where speech was missed: model and audio preparation for this
  * stretch only; the result comes back as a suggestion to accept or reject. */
-@Composable private fun RegionDialog(s: StudioState, a: Long, b: Long, onDismiss: ()->Unit, onStart: (LongArray, String, Boolean, Int)->Unit) {
+@Composable private fun RegionDialog(s: StudioState, a: Long, b: Long, onDismiss: ()->Unit, onDiagnose: ()->Unit, onStart: (LongArray, String, Boolean, Int)->Unit) {
  val files by Models.files.collectAsStateWithLifecycle()
  val sized = remember(files) { files.map { it to java.io.File(Models.directory, it).length() }.sortedByDescending { it.second } }
  var choice by remember { mutableStateOf(Models.turbo.firstOrNull { it in files } ?: sized.firstOrNull()?.first) }
@@ -1121,8 +1145,12 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
    }
    Hint(audioHint(s.options.copy(boost = boost, noise = noise)))
    Hint("يفرّغ بأدق طريقة (بحث شعاعي) ولا يتجاهل الكلام الخافت. النتيجة تطلع اقتراحاً تسمعه وتقبله أو ترفضه.")
+   Hint("«تشخيص»: ما يغيّر شي، يقيس ليش الكلام هنا ضاع: هل Silero سمعه، وكم مستوى الصوت، وكم كلمة يسمع كل نموذج لما يقرأ الجزء لحاله. أرقام بس، بدون كلام، تقدر تنسخها وترسلها.")
   }
- },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let { onStart(longArrayOf(from, to), it, boost, noise) } }){Text("ابدأ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})
+ },confirmButton={TextButton(enabled=choice!=null && !s.running,onClick={ choice?.let { onStart(longArrayOf(from, to), it, boost, noise) } }){Text("ابدأ")}},dismissButton={Row {
+  TextButton(enabled=!s.running && s.selectedModel.isNotBlank(),onClick=onDiagnose){Text("تشخيص")}
+  TextButton(onClick=onDismiss){Text("إلغاء")}
+ }})
 }
 
 /** Import a (translated) subtitle file and burn subtitles into the video. */
@@ -2078,7 +2106,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Hint("• إذا ضاع كلام هادئ أو همس: فعّل «تقوية الهمس». وللضوضاء الثابتة اختر الضوضاء «عادي». الاثنين يشتغلون مع بعض.")
   Hint("• سمعت كلام ما انكتب وأنت تشاهد؟ اضغط «📍 بداية جزء» تحت الفيديو، ولما يخلص الكلام «🏁 نهاية الجزء»، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
   Hint("• Silero يفوّت كلام خافت؟ ارفع الحساسية إلى «عالية جداً»، أو فعّل «لا تتخطَّ أي جزء» في الإعدادات؛ الاثنين يحافظون على التوقيت.")
-  Hint("• «تفريغ ذكي»: Small يفرّغ الملف كله بسرعة، ثم Turbo يعيد المقاطع المشكوك فيها فقط، وتطلع اقتراحات.")
+  Hint("• «تفريغ ذكي»: نموذج سريع (Parakeet Ultra أو Small) يفرّغ الملف كله، ثم النموذج اللي تختاره (Turbo مثلاً) يعيد بس المقاطع المشكوك فيها والأجزاء اللي فيها صوت وما انكتب لها شي، وتطلع اقتراحات.")
+  Hint("• جزء ضاع منه كلام ومو عارف السبب؟ حدده تحت الفيديو في «مشاهدة» ثم «تشخيص»: تقرير أرقام بس يقول ليش ضاع وإيش يحله، وتقدر تنسخه.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")
   Hint("• Parakeet فوّت كلمات بلغة ثانية أو صوت واطي؟ فعّل «سد الثغرات»: بعد التفريغ يعيد قراءة الكلام اللي ما انكتب له شي، وتطلع الكلمات اقتراحات في «مشاهدة». التفريغ نفسه ما يتغير.")

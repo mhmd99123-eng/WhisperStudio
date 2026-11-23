@@ -28,6 +28,16 @@ object Refine {
   return out.toLongArray()
  }
 
+ /** Stretches (ms pairs) sorted and merged where they overlap or lie within [gap] of each other. */
+ fun join(stretches: List<Pair<Long, Long>>, gap: Long = 1_000): List<Pair<Long, Long>> {
+  val out = ArrayList<Pair<Long, Long>>()
+  for ((a, b) in stretches.filter { it.second > it.first }.sortedBy { it.first }) {
+   val last = out.lastOrNull()
+   if (last != null && a <= last.second + gap) out[out.lastIndex] = last.first to maxOf(last.second, b) else out += a to b
+  }
+  return out
+ }
+
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
 
@@ -149,6 +159,38 @@ object Gaps {
    out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, LABEL)
   }
   return out
+ }
+}
+
+/** The diagnosis of one stretch as text: numbers only (shares, levels, word counts), no words,
+ * so it can be shared; and a one-line reading of what the numbers mean. */
+object Diagnosis {
+ /** [stats]: speech@medium, maybe@medium, speech@highest, maybe@highest (0..1), level and
+  * background (dBFS), louder-than-background share; [heard]/[sure]: words and mean confidence
+  * (-1 unknown) of each reading in [labels]: main model, main + boost, then another model. */
+ fun report(from: Long, to: Long, stats: FloatArray?, written: Int, labels: List<String>, heard: List<Int>, sure: List<Int>): String {
+  fun pct(v: Float) = if (v < 0) "؟" else "${(v * 100).toInt()}%"
+  val lines = ArrayList<String>()
+  lines += "تشخيص ${Srt.time(from)} → ${Srt.time(to)} (${(to - from + 500) / 1000} ث)"
+  if (stats != null && stats.size >= 7) {
+   lines += "• Silero بالحساسية المتوسطة: كلام ${pct(stats[0])} · محتمل ${pct(stats[1])}"
+   lines += "• Silero بأعلى حساسية: كلام ${pct(stats[2])} · محتمل ${pct(stats[3])}"
+   lines += "• الصوت ${stats[4].toInt()} dB · الخلفية ${stats[5].toInt()} dB (الفرق ${(stats[4] - stats[5]).toInt()} dB) · أعلى من الخلفية ${pct(stats[6])} من الوقت"
+  } else lines += "• تعذّر قياس كشف الكلام ومستوى الصوت"
+  lines += "• في الترجمة الحالية: $written كلمة"
+  labels.forEachIndexed { i, label -> lines += "• $label لحاله: ${heard.getOrElse(i) { 0 }} كلمة" + (sure.getOrElse(i) { -1 }.takeIf { it >= 0 }?.let { " (ثقة $it%)" } ?: "") }
+  val main = heard.getOrElse(0) { 0 }; val boosted = heard.getOrElse(1) { 0 }; val other = heard.getOrNull(2)
+  val best = maxOf(main, boosted, other ?: 0)
+  val speech = stats?.getOrNull(0) ?: -1f
+  lines += "الخلاصة: " + when {
+   best == 0 -> "ولا نموذج سمع كلام واضح هنا (همس شديد، أو كلام تحت صوت أعلى منه)."
+   written * 2 < maxOf(main, boosted) && speech in 0f..0.3f -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس Silero ما اعتبره كلام: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء»."
+   written * 2 < maxOf(main, boosted) -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس ضاع وقت التفريغ الكامل: «التفريغ الذكي» أو تفريغ الجزء يجيبه."
+   main * 10 < boosted * 7 -> "الصوت واطي هنا: «تقوية الهمس» تجيب كلمات أكثر."
+   other != null && other * 10 > maxOf(main, boosted) * 13 -> "${labels.getOrElse(2) { "" }.substringBefore(" +")} يسمع هنا أكثر: «التفريغ الذكي» به يجيب الناقص."
+   else -> "النماذج تسمع هنا نفس الشي تقريباً."
+  }
+  return lines.joinToString("\n")
  }
 }
 

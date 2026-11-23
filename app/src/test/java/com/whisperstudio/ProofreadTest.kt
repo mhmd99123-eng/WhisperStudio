@@ -107,6 +107,27 @@ class ProofreadTest {
   assertTrue(clean.timed())
  }
 
+ @Test fun smartStretchesJoinWhenCloseOrOverlapping() {
+  assertEquals(listOf(1000L to 5000L, 9000L to 9500L), Refine.join(listOf(4000L to 5000L, 1000L to 3500L, 9000L to 9500L, 3000L to 3200L)))
+  assertEquals(listOf(0L to 3000L), Refine.join(listOf(0L to 1000L, 1800L to 3000L)))
+  assertTrue(Refine.join(listOf(500L to 500L)).isEmpty())
+ }
+
+ @Test fun diagnosisReadsTheNumbers() {
+  val stats = floatArrayOf(0.1f, 0.6f, 0.7f, 0.9f, -38f, -46f, 0.8f)
+  val labels = listOf("Ultra", "Ultra + تقوية الهمس", "Turbo + تقوية الهمس")
+  // Ultra hears it alone, the run wrote nothing, Silero did not call it speech.
+  val silero = Diagnosis.report(60_000, 66_000, stats, 0, labels, listOf(9, 10, 11), listOf(80, 85, -1))
+  assertTrue(silero.startsWith("تشخيص 00:01:00,000"))
+  assertTrue(silero.contains("Silero ما اعتبره كلام"))
+  assertTrue(silero.contains("الفرق 8 dB"))
+  // Written already; only the boost hears clearly more.
+  assertTrue(Diagnosis.report(0, 5000, stats, 9, labels, listOf(4, 9, 9), listOf(50, 80, 80)).contains("«تقوية الهمس»"))
+  // Only the other model hears it.
+  assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 70)).contains("Turbo يسمع هنا أكثر"))
+  assertTrue(Diagnosis.report(0, 5000, null, 0, labels, listOf(0, 0, 0), listOf(-1, -1, -1)).contains("ولا نموذج سمع"))
+ }
+
  @Test fun refineDropsRepeatedSentences() {
   val twice = listOf(Cue(startMs = 0, endMs = 3000, text = "we need two chairs we need two chairs"), Cue(startMs = 3000, endMs = 4000, text = "we need two chairs"))
   assertEquals(listOf("we need two chairs"), Refine.clean(twice).map { it.text })

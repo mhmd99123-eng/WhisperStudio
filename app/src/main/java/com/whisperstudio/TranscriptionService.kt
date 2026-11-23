@@ -45,6 +45,9 @@ class TranscriptionService : Service() {
         const val EXTRA_NOISE = "noise"
         /** Speed test: every installed model on the same 30 s of the open file. */
         const val EXTRA_BENCH = "bench"
+        /** Diagnosis of the stretch in [EXTRA_RANGES]: numbers only (speech detection, level,
+         * what each model hears there), nothing is changed. */
+        const val EXTRA_DIAGNOSE = "diagnose"
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
         private const val CHANNEL = "transcription"
@@ -75,6 +78,13 @@ class TranscriptionService : Service() {
     private val gapsFound = ArrayList<Gap>()
     @Volatile private var gapNote: String? = null
     @Volatile private var gapAdded = 0
+    /** Smart transcription: stretches with speech but no words after the main run (ms). */
+    private val holesFound = ArrayList<Pair<Long, Long>>()
+    /** Per stretch of [ranges] in a smart run: a missing stretch (its suggestion may hold much
+     * more text than was there), not a doubtful cue. */
+    private var missingRange = BooleanArray(0)
+    private var diagnose: LongArray? = null
+    @Volatile private var diagnosisReport: String? = null
     /** The run was started for [ranges] (refinement or a picked stretch), not a whole file. */
     private var refineRun = false
     private var region = false
@@ -128,15 +138,18 @@ class TranscriptionService : Service() {
         regionNoise = intent?.getIntExtra(EXTRA_NOISE, 0)?.coerceIn(0, 2) ?: 0
         speakersOnly = intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true && !autoResume
         bench = intent?.getBooleanExtra(EXTRA_BENCH, false) == true && !autoResume && !refineRun
+        diagnose = intent?.getLongArrayExtra(EXTRA_RANGES)?.takeIf { it.size >= 2 && intent.getBooleanExtra(EXTRA_DIAGNOSE, false) && !autoResume }
+        if (diagnose != null) { ranges = null; refineRun = false; region = false }
+        diagnosisReport = null
         speakerNote = null; smartNote = null; smartPhase = false; mainDone = false; offsetMs = 0L
-        gapsFound.clear(); gapNote = null; gapAdded = 0
+        gapsFound.clear(); gapNote = null; gapAdded = 0; holesFound.clear(); missingRange = BooleanArray(0)
         refined.clear()
         emitted = BooleanArray((ranges?.size ?: 0) / 2)
         suggested = 0
         val modelName = intent?.getStringExtra(EXTRA_MODEL)?.takeIf { ranges != null } ?: session.selectedModel
         refineModel = Models.label(modelName)
         val model = File(Models.directory, modelName)
-        smartModel = if (refineRun || speakersOnly || bench || !session.options.smart) null else Models.smartModel(session.options, modelName)
+        smartModel = if (refineRun || speakersOnly || bench || diagnose != null || !session.options.smart) null else Models.smartModel(session.options, modelName)
         lo = 0; hi = if (smartModel != null) 75 else 100
         if (speakersOnly && (source == null || session.cues.isEmpty())) {
             Sessions.update { it.copy(status = "فرّغ الملف أولاً ثم ميّز المتحدثين") }
@@ -180,6 +193,7 @@ class TranscriptionService : Service() {
             when {
                 speakersOnly -> it.copy(running = true, progress = 0, report = null, status = "تمييز المتحدثين")
                 bench -> it.copy(running = true, progress = 0, report = null, status = "اختبار السرعة · تجهيز المقطع")
+                diagnose != null -> it.copy(running = true, progress = 0, report = null, status = "تشخيص الجزء ${Srt.time(diagnose!![0])}")
                 region -> it.copy(running = true, progress = 0, report = null, status = "تفريغ الجزء ${Srt.time(ranges!![0])} · ${Models.label(modelName)}")
                 ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} جزء · ${Models.label(modelName)}")
                 resumeFrom > 0 -> it.copy(running = true, progress = 0, report = null, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
@@ -205,7 +219,7 @@ class TranscriptionService : Service() {
                     if (refine != null && !region && error == null && !cancelled.get()) rememberRefineRate(modelName, refine)
                     val smartAdded = if (smartPhase) suggested else 0
                     Sessions.update {
-                        val resume = when { refine != null || bench -> previousResume; mainDone -> null; else -> it.cues.lastOrNull()?.endMs }
+                        val resume = when { refine != null || bench || diagnose != null -> previousResume; mainDone -> null; else -> it.cues.lastOrNull()?.endMs }
                         val voices = Speakers.summary(it.cues, it.speakers)
                         when {
                             speakersOnly && cancelled.get() -> it.copy(running = false, status = "أُلغي تمييز المتحدثين", resumeMs = previousResume)
@@ -214,6 +228,9 @@ class TranscriptionService : Service() {
                             bench && cancelled.get() -> it.copy(running = false, status = "أُلغي اختبار السرعة", resumeMs = previousResume)
                             bench && error != null -> it.copy(running = false, status = "تعذّر اختبار السرعة: ${error.message.orEmpty()}", resumeMs = previousResume)
                             bench -> it.copy(running = false, progress = 100, resumeMs = previousResume, status = "انتهى اختبار السرعة · النتائج في تبويب النماذج")
+                            diagnose != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التشخيص", resumeMs = resume)
+                            diagnose != null && error != null -> it.copy(running = false, status = "تعذّر التشخيص: ${error.message.orEmpty()}", resumeMs = resume)
+                            diagnose != null -> it.copy(running = false, progress = 100, resumeMs = resume, status = "التشخيص جاهز · التقرير في تبويب «تفريغ»", report = diagnosisReport)
                             region && cancelled.get() -> it.copy(running = false, status = "أُلغي تفريغ الجزء", resumeMs = resume)
                             region && error != null -> it.copy(running = false, status = "فشل تفريغ الجزء: ${error.message.orEmpty()}", resumeMs = resume)
                             region -> it.copy(running = false, progress = 100, resumeMs = resume, status = when {
@@ -231,7 +248,7 @@ class TranscriptionService : Service() {
                         }
                     }
                     // Queue: start the next file in this same service, keeping it in the foreground.
-                    val continueQueue = refine == null && !speakersOnly && !bench && error == null && !cancelled.get() && Sessions.state.value.queueActive
+                    val continueQueue = refine == null && !speakersOnly && !bench && diagnose == null && error == null && !cancelled.get() && Sessions.state.value.queueActive
                     try {
                         withContext(Dispatchers.IO) { Sessions.save() }
                     } finally {
@@ -261,7 +278,8 @@ class TranscriptionService : Service() {
             val k = i / 2
             if (k < emitted.size && !emitted[k] && (final || r[i + 1] < newest)) {
                 emitted[k] = true
-                Refine.suggestion(Refine.inside(Sessions.state.value.cues, r[i], r[i + 1]), Refine.inside(refined, r[i], r[i + 1]), r[i], r[i + 1], refineModel, strict = !region)?.let { found += it }
+                val missing = k < missingRange.size && missingRange[k]
+                Refine.suggestion(Refine.inside(Sessions.state.value.cues, r[i], r[i + 1]), Refine.inside(refined, r[i], r[i + 1]), r[i], r[i + 1], refineModel, strict = !region && !missing)?.let { found += it }
             }
             i += 2
         }
@@ -345,6 +363,7 @@ class TranscriptionService : Service() {
             decodeSeconds = (SystemClock.elapsedRealtime() - started) / 1000.0
             if (speakersOnly) { identifySpeakers(cached); return }
             if (bench) { runBench(session, cached); return }
+            diagnose?.let { runDiagnosis(session, cached, it); return }
             // A picked stretch uses its own audio preparation.
             val run = if (region) session.copy(options = session.options.copy(boost = regionBoost, noise = regionNoise)) else session
             val o = run.options
@@ -388,9 +407,16 @@ class TranscriptionService : Service() {
     /** Smart transcription: the cues the main model was unsure about, re-run with [file]; the
      * changed ones come back as suggestions (never fails the transcription itself). */
     private suspend fun smart(session: StudioState, file: String, speech: File) {
-        val doubtful = Sessions.state.value.cues.filter { it.doubt.isNotEmpty() }
-        if (doubtful.isEmpty()) { smartNote = "التفريغ الذكي: ما فيه مقاطع مشكوك فيها، فما احتاج ${Models.label(file)}."; return }
-        ranges = Refine.ranges(doubtful)
+        val cues = Sessions.state.value.cues
+        val doubtful = cues.filter { it.doubt.isNotEmpty() }
+        // Missing stretches (speech the main model wrote nothing for), widened to the whole cues
+        // they touch so a suggestion never cuts a cue; then joined with the doubtful cues.
+        val missing = holesFound.map { (a, b) -> Refine.cover(cues, a - 300, b + 300) }
+        if (doubtful.isEmpty() && missing.isEmpty()) { smartNote = "التفريغ الذكي: ما فيه مقاطع مشكوك فيها ولا أجزاء ناقصة، فما احتاج ${Models.label(file)}."; return }
+        val doubtfulStretches = Refine.ranges(doubtful).toList().chunked(2).map { it[0] to it[1] }
+        val joined = Refine.join(doubtfulStretches + missing)
+        ranges = joined.flatMap { listOf(it.first, it.second) }.toLongArray()
+        missingRange = BooleanArray(joined.size) { k -> missing.any { (a, b) -> a < joined[k].second && b > joined[k].first } }
         emitted = BooleanArray(ranges!!.size / 2)
         refined.clear(); suggested = 0
         refineModel = Models.label(file)
@@ -401,7 +427,7 @@ class TranscriptionService : Service() {
         try {
             withEngine { infer(Sessions.state.value.copy(selectedModel = file, options = session.options), File(Models.directory, file), speech) }
             emitRefined(final = !cancelled.get())
-            smartNote = "التفريغ الذكي: أعاد ${doubtful.size} مقطع مشكوك فيه بـ ${Models.label(file)} · $suggested اقتراح."
+            smartNote = "التفريغ الذكي: أعاد ${doubtful.size} مقطع مشكوك فيه و${missing.size} جزء ناقص بـ ${Models.label(file)} · $suggested اقتراح."
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -438,6 +464,52 @@ class TranscriptionService : Service() {
         } finally { clip.delete() }
         offsetMs = from
         return clean
+    }
+
+    /** Diagnosis of one stretch where speech was missed: numbers only (no words), so the
+     * report can be shared. Speech detection and level come from the engine; each reading is
+     * the stretch transcribed on its own: the main model as the run hears it, with the whisper
+     * boost, and the smart-transcription model. */
+    private suspend fun runDiagnosis(session: StudioState, pcm: File, r: LongArray) {
+        val from = minOf(r[0], r[r.size - 1]).coerceAtLeast(0L)
+        val to = maxOf(r[0], r[r.size - 1], from + 1000)
+        val o = session.options
+        val main = session.selectedModel
+        val other = Models.smartModel(o, main) ?: Models.turbo.firstOrNull { it in Models.files.value && it != main }
+        report(10, "تشخيص · كشف الكلام ومستوى الصوت")
+        val detector = if (o.vad) runCatching { provisionDetector() }.getOrDefault("") else ""
+        var stats: FloatArray? = null
+        withEngine { stats = NativeEngine.speechStats(pcm.absolutePath, detector, from, to) }
+        val readings = buildList {
+            add(Triple(Models.label(main), main, o.audioFlags() and 2.inv()))
+            add(Triple(Models.label(main) + " + تقوية الهمس", main, o.audioFlags() or 2))
+            if (other != null) add(Triple(Models.label(other) + " + تقوية الهمس", other, o.audioFlags() or 2))
+        }
+        val heard = IntArray(readings.size); val sure = IntArray(readings.size) { -1 }
+        for ((i, reading) in readings.withIndex()) {
+            checkCancellation()
+            val (label, file, flags) = reading
+            report(25 + i * 70 / readings.size, "تشخيص · $label")
+            var words = 0; var total = 0; var count = 0
+            withEngine {
+                NativeEngine.transcribe(File(Models.directory, file).absolutePath, pcm.absolutePath, detector, o.gpu, o.vad, o.sensitivity, flags, o.quality,
+                    if (Models.isEnglishOnly(file)) "en" else o.language, o.threads, o.maxChars, o.lines, o.snap, false, 0L, false, o.prompt,
+                    if (Models.isEnglishOnly(file)) "" else o.languages.joinToString(","), longArrayOf(from, to),
+                    object : NativeEngine.Callback {
+                        override fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
+                            words += Speakers.words(utf8.toString(Charsets.UTF_8)).size
+                            confidence.forEach { total += it; count++ }
+                        }
+                        override fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {}
+                        override fun onHole(start: Long, end: Long) {}
+                        override fun onProgress(percent: Int, message: String) {}
+                        override fun onNotice(kind: Int) {}
+                    })
+            }
+            heard[i] = words; if (count > 0) sure[i] = total / count
+        }
+        val written = Sessions.state.value.cues.filter { it.endMs > from && it.startMs < to }.sumOf { Speakers.words(it.text).size }
+        diagnosisReport = Diagnosis.report(from, to, stats, written, readings.map { it.first }, heard.toList(), sure.toList())
     }
 
     /** Every installed model on the same 30 s: getting ready, transcribing, and what it wrote. */
@@ -477,6 +549,7 @@ class TranscriptionService : Service() {
                                     text.append(utf8.toString(Charsets.UTF_8).trim())
                                 }
                                 override fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {}
+                                override fun onHole(start: Long, end: Long) {}
                                 override fun onProgress(percent: Int, message: String) {
                                     if (running < 0 && message.startsWith("التفريغ")) running = SystemClock.elapsedRealtime()
                                     report(percent, "$label · $message")
@@ -511,7 +584,7 @@ class TranscriptionService : Service() {
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel)), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null && smartModel != null), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
@@ -535,6 +608,7 @@ class TranscriptionService : Service() {
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = language, words = timing)
                         if (ranges != null) refined += cue else batch += cue
                     }
+                    override fun onHole(start: Long, end: Long) { if (ranges == null) holesFound += (start + offsetMs) to (end + offsetMs) }
                     override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val raw = utf8.toString(Charsets.UTF_8).trim()
                         val cleaned = Cleanup.apply(raw, settings)
