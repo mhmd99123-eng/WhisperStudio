@@ -118,7 +118,31 @@ object Gaps {
   }
  }
 
- fun suggestions(cues: List<Cue>, gaps: List<Gap>, maxChars: Int, lines: Int, doubtPercent: Int = 40): List<Suggestion> {
+ /** Smart transcription of missing stretches: of what another model heard ([heard], read with
+  * the cues around each hole as context), only the words whose middle lies in a hole, not on a
+  * word already written, that the model is at least [sure] % sure of; one gap per hole. */
+ fun newWords(holes: List<Pair<Long, Long>>, heard: List<Gap>, cues: List<Cue>, sure: Int): List<Gap> {
+  val written = cues.flatMap { c -> if (c.timed()) wordsOf(c).map { it.start to it.end } else listOf(c.startMs to c.endMs) }
+  val out = ArrayList<Gap>()
+  for ((a, b) in holes) {
+   val kept = ArrayList<Triple<String, Long, Long>>(); val sureOf = ArrayList<Int>()
+   for (g in heard) {
+    val n = g.words.size
+    if (g.times.size != 2 * n || g.confidence.size != n) continue
+    for (i in 0 until n) {
+     val mid = (g.times[2 * i] + g.times[2 * i + 1]) / 2
+     if (mid < a || mid > b || g.confidence[i] < sure || written.any { (s, e) -> mid in s..e }) continue
+     kept += Triple(g.words[i], g.times[2 * i], g.times[2 * i + 1]); sureOf += g.confidence[i]
+    }
+   }
+   if (kept.isEmpty()) continue
+   val order = kept.indices.sortedBy { kept[it].second }
+   out += Gap(kept[order.first()].second, order.maxOf { kept[it].third }, order.map { kept[it].first }, order.flatMap { listOf(kept[it].second, kept[it].third) }, order.map { sureOf[it] })
+  }
+  return out
+ }
+
+ fun suggestions(cues: List<Cue>, gaps: List<Gap>, maxChars: Int, lines: Int, doubtPercent: Int = 40, label: String = LABEL): List<Suggestion> {
   val sorted = cues.sortedBy { it.startMs }
   // Each gap widened to the cues it touches; gaps that share cues become one suggestion.
   class Group(var start: Long, var end: Long, val gaps: MutableList<Gap>)
@@ -156,7 +180,7 @@ object Gaps {
    val before = old.joinToString(" ") { Proofread.flat(it.text) }
    val after = laid.joinToString(" ") { Proofread.flat(it.text) }
    if (Speakers.words(before) == Speakers.words(after)) continue
-   out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, LABEL)
+   out += Suggestion("gap:${group.start}", before, after, group.start, group.end, laid, label)
   }
   return out
  }
