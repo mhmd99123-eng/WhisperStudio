@@ -24,6 +24,9 @@ jobs:
    VERSION: ${{ github.event.inputs.version || '6.3' }}
   steps:
    - uses: actions/checkout@v4
+   - uses: actions/setup-python@v5
+     with:
+      python-version: '3.12'
    - name: Tools and engine
      run: |
       sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
@@ -42,7 +45,8 @@ jobs:
    - name: Convert (whisper.cpp's converter, CPU PyTorch)
      run: |
       python3 -m venv /tmp/cv
-      /tmp/cv/bin/pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      # silero-vad 6.2 imports torchaudio when loaded.
+      /tmp/cv/bin/pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
       /tmp/cv/bin/pip install -q packaging numpy
       for v in 6.2.0 "$VERSION"; do
        /tmp/cv/bin/pip install -q --no-deps --force-reinstall "silero-vad==$v"
