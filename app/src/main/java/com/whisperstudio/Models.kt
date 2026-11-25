@@ -40,7 +40,7 @@ object Models {
   official("ggml-base-q5_1.bin","Base · سريع","~60 MB",ModelGroup.Multilingual,"422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898","مسودة سريعة للمقاطع الواضحة."),
   official("ggml-base-q8_0.bin","Base · Q8","~82 MB",ModelGroup.Multilingual,"c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9","Base بدقة أرقام أعلى."),
   official("ggml-small-q5_1.bin","Small · متوازن","~190 MB",ModelGroup.Multilingual,"ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb","توازن جيد بين السرعة والدقة."),
-  official("ggml-small.bin","Small كامل · F16","~488 MB",ModelGroup.Multilingual,"1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b","Small بدقته الأصلية بلا ضغط، مدمج داخل التطبيق.", recommended = true),
+  official("ggml-small.bin","Small كامل · F16","~488 MB",ModelGroup.Multilingual,"1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b","Small بدقته الأصلية بلا ضغط.", recommended = true),
   official("ggml-small-q8_0.bin","Small · Q8 · سريع ودقيق","~264 MB",ModelGroup.Multilingual,"49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f","أفضل خيار للسرعة: عدة أضعاف سرعة Turbo بدقة جيدة.", recommended = true),
   official("ggml-medium-q5_0.bin","Medium · دقيق","~539 MB",ModelGroup.Multilingual,"19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f","أبطأ بوضوح من Small. على الجوال Large v3 Turbo أدق منه وبسرعة قريبة، فهو الأفضل غالباً."),
   official("ggml-medium-q8_0.bin","Medium · Q8","~823 MB",ModelGroup.Multilingual,"42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502","Medium بأقل فقد في الدقة."),
@@ -106,36 +106,11 @@ object Models {
  val directory get()=File(context.filesDir,"models").apply { mkdirs() }
  private fun partFile(name: String) = File(directory, "$name.part")
  private fun stateFile(name: String) = File(directory, "$name.segments")
- const val BUNDLED = "ggml-small.bin"
  fun init(c: Application) {
   context=c
   // Download parts are kept so an interrupted download resumes; imports restart.
   directory.listFiles()?.filter { it.name.endsWith(".import") }?.forEach { it.delete() }
   refresh()
-  installBundled()
- }
- /** Copies the model shipped in the APK to the models folder once (in the background). */
- private fun installBundled() {
-  val target = File(directory, BUNDLED)
-  val marker = File(directory, "$BUNDLED.bundled")
-  if (target.exists() || marker.exists()) return
-  val expected = runCatching { context.assets.openFd("models/$BUNDLED").use { it.length } }.getOrNull() ?: return
-  state(BUNDLED, ModelTransfer(0f, "تجهيز النموذج المدمج…", true))
-  scope.launch {
-   val part = File(directory, "$BUNDLED.import")
-   try {
-    context.assets.open("models/$BUNDLED").use { input -> part.outputStream().buffered(1 shl 20).use { out ->
-     val b = ByteArray(1 shl 20); var total = 0L; var last = 0L
-     while (true) { val n = input.read(b); if (n < 0) break; out.write(b, 0, n); total += n
-      val now = System.currentTimeMillis(); if (now - last > 300) { last = now; state(BUNDLED, ModelTransfer(total.toFloat() / expected, "تجهيز النموذج المدمج…", true)) } }
-    } }
-    validate(part)
-    require(part.renameTo(target))
-    marker.createNewFile()
-    state(BUNDLED, ModelTransfer(1f, "جاهز", false)); refresh()
-    if (Sessions.state.value.selectedModel.isBlank()) select(BUNDLED)
-   } catch (e: Exception) { part.delete(); state(BUNDLED, ModelTransfer(message = "تعذّر تجهيز النموذج المدمج: ${e.message}")) }
-  }
  }
  fun refresh() {
   local.value=directory.listFiles()?.filter { it.extension=="bin" }?.map { it.name }?.sorted()?:emptyList()

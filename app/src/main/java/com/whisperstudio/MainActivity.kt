@@ -103,14 +103,47 @@ class MainActivity: ComponentActivity() {
   if (uris.isEmpty()) return
   Toast.makeText(this, "جارٍ استلام ${uris.size} ملف…", Toast.LENGTH_SHORT).show()
   lifecycleScope.launch {
-   val items = withContext(Dispatchers.IO) { uris.mapNotNull { runCatching { Shares.adopt(this@MainActivity, it) }.getOrNull() } }
-   if (items.isEmpty()) { Toast.makeText(this@MainActivity, "تعذّر فتح الملف المشارك", Toast.LENGTH_LONG).show(); return@launch }
+   // Subtitle files (by name, type, or plain text that reads as subtitles) are imported;
+   // everything else opens as media.
+   val (subtitles, media) = withContext(Dispatchers.IO) {
+    val found = ArrayList<Pair<String, List<Cue>>>(); val rest = ArrayList<Uri>()
+    for (uri in uris) {
+     val (name, size) = runCatching { contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+      if (it.moveToFirst()) (it.getString(0) ?: "") to (if (it.isNull(1)) -1L else it.getLong(1)) else null } }.getOrNull() ?: ("" to -1L)
+     val type = contentResolver.getType(uri).orEmpty()
+     // Read as subtitles only when it is small and looks like text (a video labelled as
+     // unknown data opens as media, never read into memory).
+     val named = name.lowercase().let { it.endsWith(".srt") || it.endsWith(".vtt") } || type in setOf("application/x-subrip", "application/x-srt", "text/srt", "text/vtt")
+     val maybe = if (size < 0) named else size <= (10L shl 20) && (named || type.startsWith("text/") || type == "application/octet-stream")
+     val cues = if (maybe) runCatching { Srt.parseFile(Srt.decode(contentResolver.openInputStream(uri)!!.use { it.readBytes() })) }.getOrDefault(emptyList()) else emptyList()
+     when {
+      cues.isNotEmpty() -> found += name.ifBlank { "ترجمة" } to cues
+      type.startsWith("video/") || type.startsWith("audio/") || !maybe -> rest += uri
+     }
+    }
+    found to rest
+   }
+   val items = withContext(Dispatchers.IO) { media.mapNotNull { runCatching { Shares.adopt(this@MainActivity, it) }.getOrNull() } }
+   if (items.isEmpty() && subtitles.isEmpty()) { Toast.makeText(this@MainActivity, "تعذّر فتح الملف المشارك", Toast.LENGTH_LONG).show(); return@launch }
    if (items.size == 1 && !Sessions.state.value.running) {
     Sessions.newProject(items[0].uri, items[0].name)
-    Toast.makeText(this@MainActivity, "فُتح ${items[0].name} · اضغط «ابدأ التفريغ»", Toast.LENGTH_LONG).show()
-   } else {
+    if (subtitles.isEmpty()) Toast.makeText(this@MainActivity, "فُتح ${items[0].name} · اضغط «ابدأ التفريغ»", Toast.LENGTH_LONG).show()
+   } else if (items.isNotEmpty()) {
     Sessions.enqueue(items)
     Toast.makeText(this@MainActivity, "أُضيف ${items.size} ملف إلى قائمة الانتظار", Toast.LENGTH_LONG).show()
+   }
+   val (name, cues) = subtitles.firstOrNull() ?: return@launch
+   val now = Sessions.state.value
+   when {
+    now.running -> Toast.makeText(this@MainActivity, "التفريغ شغّال الحين · شارك الترجمة بعد ما يخلص", Toast.LENGTH_LONG).show()
+    items.size > 1 -> Toast.makeText(this@MainActivity, "ملف الترجمة يُستورد مع فيديو واحد فقط", Toast.LENGTH_LONG).show()
+    now.uri == null -> Toast.makeText(this@MainActivity, "افتح الفيديو أولاً ثم شارك الترجمة، أو شارك الفيديو والترجمة مع بعض", Toast.LENGTH_LONG).show()
+    else -> {
+     // Undoable: the cues it replaces come back with «تراجع».
+     Sessions.replaceCues(cues, "استُوردت ${cues.size} سطر من $name · جاهزة للحرق")
+     Navigation.burn.value++
+     Toast.makeText(this@MainActivity, "استُوردت الترجمة على ${now.name} · اضبط الشكل واضغط «حرق»", Toast.LENGTH_LONG).show()
+    }
    }
   }
  }
@@ -126,6 +159,9 @@ class MainActivity: ComponentActivity() {
   }
  }
 }
+
+/** Requests from outside the screens (a shared subtitle file): each increment opens the burn tab. */
+internal object Navigation { val burn = kotlinx.coroutines.flow.MutableStateFlow(0) }
 
 private enum class Tab(val label: String) { Transcribe("تفريغ"), Watch("مشاهدة"), Burn("حرق"), Models("النماذج"), Settings("الإعدادات") }
 
@@ -215,6 +251,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  val burn by Burns.state.collectAsStateWithLifecycle()
  val performance by Performance.on.collectAsStateWithLifecycle()
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
+ // A subtitle file shared to the app opens the burn screen.
+ val burnRequest by Navigation.burn.collectAsStateWithLifecycle()
+ LaunchedEffect(burnRequest) { if (burnRequest > 0) tab = Tab.Burn }
  var help by rememberSaveable { mutableStateOf(false) }
  val busy = s.running || burn.running
  // Left alone during a job: keep the screen from timing out and, after 30 s

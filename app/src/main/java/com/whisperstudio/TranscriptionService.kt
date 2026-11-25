@@ -237,6 +237,8 @@ class TranscriptionService : Service() {
                             refine != null -> it.copy(running = false, progress = 100, resumeMs = resume,
                                 status = (if (suggested > 0) "$suggested اقتراح تحسين بانتظار مراجعتك" else "لم يغيّر النموذج الأكبر شيئاً") + " · ${elapsed()}")
                             cancelled.get() -> it.copy(running = false, status = if (mainDone) "أُلغي التفريغ الذكي · التفريغ نفسه مكتمل" else "أُلغي · احتُفظ بالمقاطع المكتملة", resumeMs = resume)
+                            error != null && error.message.orEmpty().startsWith("No speech found") -> it.copy(running = false, resumeMs = resume,
+                                status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
                                 report = listOfNotNull(Reports.of(it.cues, lastNativeStatus), voices, speakerNote, gapNote, smartNote).joinToString("\n"))

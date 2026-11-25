@@ -15,10 +15,12 @@
  <application android:name=".StudioApp" android:label="${studioLabel}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:largeHeap="true" android:usesCleartextTraffic="false">
   <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
-   <!-- "Share to WhisperStudio" from the gallery or any app, one or several files. -->
-   <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/></intent-filter>
-   <intent-filter><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/></intent-filter>
-   <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/></intent-filter>
+   <!-- "Share to WhisperStudio" from the gallery or any app, one or several files: videos and
+        audio, and subtitle files (SRT/VTT, which file managers often label as plain text or
+        unknown data) to burn into the open video or one shared with them. -->
+   <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="application/x-subrip"/><data android:mimeType="application/x-srt"/><data android:mimeType="text/srt"/><data android:mimeType="text/vtt"/><data android:mimeType="text/plain"/><data android:mimeType="application/octet-stream"/></intent-filter>
+   <intent-filter><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="application/x-subrip"/><data android:mimeType="application/x-srt"/><data android:mimeType="text/srt"/><data android:mimeType="text/vtt"/><data android:mimeType="text/plain"/><data android:mimeType="application/octet-stream"/></intent-filter>
+   <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="application/x-subrip"/><data android:mimeType="application/x-srt"/><data android:mimeType="text/srt"/><data android:mimeType="text/vtt"/></intent-filter>
   </activity>
   <service android:name=".TranscriptionService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/>
   <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync"/>

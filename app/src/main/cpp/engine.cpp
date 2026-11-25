@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <string>
 #include <vector>
+#include <set>
 #include <map>
 #include <stdexcept>
 
@@ -204,7 +205,13 @@ std::vector<Segment> newWordsOnly(const std::vector<Segment> &segments, const st
    const long long middle = (s.pieces[i].t0 + s.pieces[j - 1].t1) / 2;
    float sure = 1.f;
    for (size_t k = i; k < j; ++k) sure = std::min(sure, s.pieces[k].p);
-   if (sure >= 0.5f && studio::speech_coverage(written, middle - 1600, middle + 1600) <= 0.5) {
+   // A filler sound ("eh", "uh") heard only by the second pass is mostly a breath before a
+   // sentence: kept only when the model is sure of it.
+   std::string word;
+   for (size_t k = i; k < j; ++k) for (char ch : s.pieces[k].text) if (std::isalpha(static_cast<unsigned char>(ch))) word += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+   static const std::set<std::string> fillers = {"eh", "uh", "um", "umm", "uhm", "ah", "er", "erm", "hmm", "mm", "mmm"};
+   const float needed = fillers.count(word) ? 0.8f : 0.5f;
+   if (sure >= needed && studio::speech_coverage(written, middle - 1600, middle + 1600) <= 0.5) {
     for (size_t k = i; k < j; ++k) {
      kept.pieces.push_back(s.pieces[k]);
      kept.text += s.pieces[k].text;

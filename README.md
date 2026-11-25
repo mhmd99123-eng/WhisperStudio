@@ -167,6 +167,13 @@ account, or audio upload. Internet is used only when downloading a model.
   under talk 3.6 -> 2.4 %, but whispers in a room 9.8 -> 12.9 % and whispers 8.3 -> 9.0 %);
   `vad-check.yml` converts and compares any Silero version, and the engine check builds each
   side with the whisper.cpp it pins.
+- **v2.18 release build, smaller APK**: the published APK is a release build (not debuggable,
+  so the Compose interface runs at full speed) signed with the same key, so it installs over
+  earlier builds. Whisper Small is no longer inside the APK (624 -> about 140 MB, and no second
+  488 MB copy on the phone); it downloads from the Models tab like the other models. A filler
+  sound ("eh", "uh") heard only by the second pass needs 80 % confidence (a breath before a
+  sentence was written as "Eh" over the next cue). A file without speech gets an Arabic
+  message with what to change.
 
 ## Use
 
