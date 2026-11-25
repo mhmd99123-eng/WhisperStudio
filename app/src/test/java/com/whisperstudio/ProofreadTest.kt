@@ -47,6 +47,11 @@ class ProofreadTest {
   assertEquals("so we went home early", Refine.match(line("went home early"), fresh, 0, 4000)!!.text)
   assertEquals(listOf(1100L, 1500L, 1600L, 2000L, 2100L, 3800L), Refine.match(line("went home early"), fresh, 1000, 4000)!!.times)
   assertNull(Refine.match(line("went home early"), fresh, 10_000, 12_000))
+  // The neighbouring lines' edge words, timed into this line by the new reading, go back to them…
+  val wide = Refine.match(line("went home early"), fresh, 0, 5000, previous = listOf("and", "so"), next = listOf("today", "we", "left"))!!
+  assertEquals("we went home early", wide.text)
+  // …unless this line itself has them.
+  assertEquals("so we went home early today", Refine.match(line("so we went home early today"), fresh, 0, 5000, listOf("so"), listOf("today"))!!.text)
  }
 
  @Test fun answerWordByWord() {

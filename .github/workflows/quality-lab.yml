@@ -12,6 +12,8 @@ permissions:
  contents: read
 jobs:
  precision:
+  # Measured once (Nov 2026: F16/F32 no more accurate than Q8); run again by hand when needed.
+  if: github.event_name == 'workflow_dispatch'
   runs-on: ubuntu-latest
   timeout-minutes: 240
   steps:
@@ -69,6 +71,8 @@ jobs:
 
  voting:
   runs-on: ubuntu-latest
+  env:
+   VOTE_EXTRA: 
   timeout-minutes: 180
   steps:
    - uses: actions/checkout@v4
@@ -107,4 +111,4 @@ jobs:
       json.dump(recs, open(f"/tmp/recordings-{seed}.json", "w"))
       PY
       done
-      python3 tools/vote_eval.py /tmp/recordings-7.json,/tmp/recordings-11.json /tmp/head/engine-harness /tmp/m/silero.bin --ultra /tmp/m/ggml-parakeet-ultra-q8_0.bin --small /tmp/m/small.bin --v3 /tmp/m/parakeet-v3.bin
+      python3 tools/vote_eval.py /tmp/recordings-7.json,/tmp/recordings-11.json /tmp/head/engine-harness /tmp/m/silero.bin --ultra /tmp/m/ggml-parakeet-ultra-q8_0.bin --small /tmp/m/small.bin $VOTE_EXTRA

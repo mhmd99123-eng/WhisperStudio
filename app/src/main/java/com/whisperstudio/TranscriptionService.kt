@@ -772,13 +772,13 @@ class TranscriptionService : Service() {
         if (cue == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "السطر تغيّر أو انحذف")); return }
         val k = keep ?: longArrayOf(cue.startMs, cue.endMs)
         // The line found in the new reading by its words and their times together.
-        val heard = Refine.match(cue, refined, k[0], k[1])
+        val i = sorted.indexOf(cue)
+        val heard = Refine.match(cue, refined, k[0], k[1], sorted.getOrNull(i - 1)?.let { Speakers.words(it.text) }.orEmpty(), sorted.getOrNull(i + 1)?.let { Speakers.words(it.text) }.orEmpty())
         if (heard == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel ما سمع كلام واضح هنا")); return }
         if (Refine.segments(Speakers.words(cue.text), Speakers.words(heard.text)).all { it.same }) {
             answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel قال نفس الكلام")); return
         }
         // Only a side the user widened may move, and never into the neighbouring line.
-        val i = sorted.indexOf(cue)
         val previousEnd = sorted.getOrNull(i - 1)?.endMs ?: 0L
         val nextStart = sorted.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
         val start = if (k[0] < cue.startMs) maxOf(minOf(previousEnd, cue.startMs), minOf(cue.startMs, heard.times.first())) else cue.startMs

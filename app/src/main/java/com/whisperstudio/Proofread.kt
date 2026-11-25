@@ -78,7 +78,7 @@ object Refine {
   * line's own words (an edge word the new reading timed a little differently), so a word cut at
   * the edge is not lost and the neighbouring line's words do not come in. Null when nothing of
   * the line was heard. */
- fun match(line: Cue, fresh: List<Cue>, from: Long, to: Long, slack: Long = 150): Heard? {
+ fun match(line: Cue, fresh: List<Cue>, from: Long, to: Long, previous: List<String> = emptyList(), next: List<String> = emptyList(), slack: Long = 150): Heard? {
   val heard = timedWords(fresh)
   if (heard.isEmpty()) return null
   val old = Speakers.words(line.text).map(::norm)
@@ -122,12 +122,24 @@ object Refine {
    }
   }
   // Words after the stretch are left out too.
-  var best = Double.MAX_VALUE; var end = 0; var after = (0 until m).sumOf { skip(it) }
+  var best = Double.MAX_VALUE; var end = 0; var rest = (0 until m).sumOf { skip(it) }
   for (j in 0..m) {
-   if (j > 0) after -= skip(j - 1)
-   if (d[n][j] + after < best) { best = d[n][j] + after; end = j }
+   if (j > 0) rest -= skip(j - 1)
+   if (d[n][j] + rest < best) { best = d[n][j] + rest; end = j }
   }
-  val start = first[n][end]
+  var start = first[n][end]
+  // The new reading often times the neighbouring line's edge words into this one: the last words
+  // that are the next line's first words (or the first words that are the previous line's last)
+  // are its words, unless this line itself ends (begins) with them.
+  val after = next.take(4).map(::norm); val before = previous.takeLast(4).map(::norm)
+  for (k in minOf(after.size, end - start) downTo 1) {
+   val tail = new.subList(end - k, end)
+   if (tail == after.take(k) && old.takeLast(k) != tail) { end -= k; break }
+  }
+  for (k in minOf(before.size, end - start) downTo 1) {
+   val head = new.subList(start, start + k)
+   if (head == before.takeLast(k) && old.take(k) != head) { start += k; break }
+  }
   if (end <= start) return null
   val kept = heard.subList(start, end)
   return Heard(kept.joinToString(" ") { it.first }, kept.flatMap { listOf(it.second[0], it.second[1]) })

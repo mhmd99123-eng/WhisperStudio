@@ -93,7 +93,7 @@ def timed_words(fresh):
     return heard
 
 
-def match(line_text, fresh, frm, to, slack=150):
+def match(line_text, fresh, frm, to, previous=(), following=(), slack=150):
     heard = timed_words(fresh)
     if not heard: return None
     old = [norm(w) for w in line_text.split()]; new = [norm(h[0]) for h in heard]
@@ -125,6 +125,13 @@ def match(line_text, fresh, frm, to, slack=150):
         if j > 0: after -= skip(j - 1)
         if d[n][j] + after < best: best, end = d[n][j] + after, j
     start = first[n][end]
+    after = [norm(w) for w in list(following)[:4]]; before = [norm(w) for w in list(previous)[-4:]]
+    for k in range(min(len(after), end - start), 0, -1):
+        tail = new[end - k:end]
+        if tail == after[:k] and old[-k:] != tail: end -= k; break
+    for k in range(min(len(before), end - start), 0, -1):
+        head = new[start:start + k]
+        if head == before[-k:] and old[:k] != head: start += k; break
     return heard[start:end] if end > start else None
 
 
@@ -207,7 +214,9 @@ def read_lines(rec, cues, chosen):
             seconds[v] += took
             for a, b, k in g:
                 local = [x for x in fresh if x["end"] > a and x["start"] < b]
-                heard = match(cues[k]["text"], local, cues[k]["start"], cues[k]["end"])
+                previous = cues[k - 1]["text"].split() if k > 0 else []
+                following = cues[k + 1]["text"].split() if k + 1 < len(cues) else []
+                heard = match(cues[k]["text"], local, cues[k]["start"], cues[k]["end"], previous, following)
                 readings[v][k] = [(h[0], h[3]) for h in heard] if heard else None
     return readings
 
