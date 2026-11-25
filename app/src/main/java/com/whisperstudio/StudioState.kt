@@ -73,7 +73,9 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * suggestions. For videos that mix two languages or have quiet voices. */
  val gapFill: Boolean = false,
  /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
- val netflixLines: Boolean = false) {
+ val netflixLines: Boolean = false,
+ /** Quick review: the model last picked to read a doubtful line again. */
+ val quickModel: String = "") {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
   * (the AI filter cleans the audio beforehand). */
@@ -331,11 +333,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),netflixLines=o.optBoolean("netflixLines"))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("netflixLines",o.netflixLines).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
@@ -423,6 +425,38 @@ object Sessions {
    if (c.turn > 0 || c.overlap) c else LineBreaks.rebreak(c.text, maxChars, c.lang).let { t -> if (t != c.text) { changed++; c.copy(text = t) } else c }
   } }
   return changed
+ }
+ /** Quick review: line [id] as given ([text] and times, or as it is when [text] is null), its
+  * doubt marks cleared, then, when [merge] is -1 or 1, joined to the line before (its words at
+  * the end) or after (its words at the start). One undoable step; false when nothing changed
+  * (the line was edited since, or has no neighbour on that side). */
+ fun reviewed(id: String, before: String, text: String?, start: Long, end: Long, times: List<Long>, merge: Int = 0): Boolean {
+  var done = false
+  val o = state.value.options
+  edit { list ->
+   val cues = list.sortedBy { it.startMs }.toMutableList()
+   val i = cues.indexOfFirst { it.id == id }
+   if (i < 0 || cues[i].text != before) return@edit list
+   val c = cues[i]
+   var u = if (text == null) c.copy(doubt = emptyList()) else {
+    val r = c.revised(text, start, end, reviewed = true)
+    val n = Speakers.words(text).size
+    r.copy(refined = true, words = if (times.size == n * 2) times.map { (it - start).toInt().coerceIn(0, (end - start).toInt()) } else r.words)
+   }
+   val j = i + merge
+   if (merge != 0) {
+    if (j !in cues.indices) return@edit list
+    val joined = if (merge < 0) mergeCues(cues[j], u) else mergeCues(u, cues[j])
+    // Laid out again as one or two lines (an over-long result is left to «ترتيب الجمل الطويلة»).
+    val words = Speakers.words(joined.text)
+    val fits = o.maxChars > 0 && o.lines >= 2 && words.sumOf { it.length } + words.size - 1 <= 2 * o.maxChars
+    u = joined.copy(text = if (fits) Srt.twoLines(words, o.maxChars, o.netflixLines, joined.lang) else words.joinToString(" "))
+    cues[minOf(i, j)] = u; cues.removeAt(maxOf(i, j))
+   } else cues[i] = u
+   done = true
+   cues.sortedBy { it.startMs }
+  }
+  return done
  }
  /** The doubt marks of [id] cleared: its words were heard and are right. */
  fun confirm(id: String) { edit { list -> list.map { if (it.id == id && it.doubt.isNotEmpty()) it.copy(doubt = emptyList()) else it } } }

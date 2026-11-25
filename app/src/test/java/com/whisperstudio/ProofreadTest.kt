@@ -24,6 +24,15 @@ class ProofreadTest {
   assertEquals(setOf(1), removed); assertEquals(setOf(1, 4), added)
   assertEquals("a x\nc d", Proofread.layout("a b\nc d", "a x c d", 2, 42))
  }
+ @Test fun quickReviewTakesOnlyTheWordsOfTheLine() {
+  // Read 0-5 s for context; the line (or the stretch the user widened it to) is 1-4 s.
+  val fresh = listOf(Cue(startMs = 0, endMs = 5000, text = "so we went home early today", words = listOf(0, 400, 600, 900, 1100, 1500, 1600, 2000, 2100, 3800, 4200, 4900)))
+  val heard = Refine.focus(fresh, 1000, 4000)!!
+  assertEquals("went home early", heard.text)
+  assertEquals(listOf(1100L, 1500L, 1600L, 2000L, 2100L, 3800L), heard.times)
+  assertEquals("so we went home early", Refine.focus(fresh, 0, 4000)!!.text)
+  assertNull(Refine.focus(fresh, 10_000, 12_000))
+ }
  @Test fun refineStretchesJoinOnlyCloseCues() {
   val cues = listOf(Cue(startMs = 1000, endMs = 3000, text = "a"), Cue(startMs = 4000, endMs = 6000, text = "b"), Cue(startMs = 30000, endMs = 32000, text = "c"))
   assertArrayEquals(longArrayOf(600, 6400, 29600, 32400), Refine.ranges(cues))

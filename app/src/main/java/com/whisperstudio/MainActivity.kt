@@ -652,7 +652,8 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
 /** [region]: [ranges] is one stretch picked on the timeline, with its own [boost] / [noise].
  * [bench]: speed test of every installed model. */
 private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
-                  region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false) {
+                  region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false,
+                  focus: String? = null, keep: LongArray? = null) {
  if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
  val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
@@ -660,6 +661,7 @@ private fun start(context: Context, permission: ActivityResultLauncher<String>?,
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
   .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
   .putExtra(TranscriptionService.EXTRA_DIAGNOSE, diagnose)
+ if (focus != null && keep != null) intent.putExtra(TranscriptionService.EXTRA_FOCUS, focus).putExtra(TranscriptionService.EXTRA_KEEP, keep)
  runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
    if (Build.VERSION.SDK_INT >= 33 &&
@@ -927,8 +929,29 @@ private class CueTimeline(private val cues: List<Cue>) {
  Column(modifier) {
   MediaPlayer(s)
   RegionBar(s)
-  if (quickCue != null) QuickReviewCard(quickCue, left = doubtfulCues.size, onAgain = { review(quickCue) }, onRight = { Sessions.confirm(quickCue.id); advance(quickCue) },
-   onEdit = { Playback.pause?.invoke(); quickEditing = quickCue }, onNext = { advance(quickCue) }, onClose = { review(null) })
+  if (quickCue != null) QuickReviewCard(s, quickCue, left = doubtfulCues.size, onAgain = { review(quickCue) }, onRight = { Sessions.confirm(quickCue.id); advance(quickCue) },
+   onEdit = { Playback.pause?.invoke(); quickEditing = quickCue }, onNext = { advance(quickCue) }, onClose = { review(null) },
+   onAsk = { model, extraBefore, extraAfter ->
+    // A second of context on each side; the seconds the user added are read and taken too.
+    val keep = longArrayOf((quickCue.startMs - extraBefore).coerceAtLeast(0), quickCue.endMs + extraAfter)
+    val read = longArrayOf((keep[0] - QuickAsk.CONTEXT_MS).coerceAtLeast(0), keep[1] + QuickAsk.CONTEXT_MS)
+    QuickAsk.state.value = QuickAsk.Ask(quickCue.id, Models.label(model))
+    Sessions.update { it.copy(options = it.options.copy(quickModel = model)) }
+    start(context, null, ranges = read, model = model, focus = quickCue.id, keep = keep) },
+   onTake = { merge ->
+    val a = QuickAsk.state.value?.takeIf { it.cueId == quickCue.id && !it.running && it.after != null }
+    val next = if (merge < 0) nextAfter(quickCue) else null
+    val ok = if (a != null) Sessions.reviewed(quickCue.id, a.before, a.after, a.start, a.end, a.times, merge)
+     else Sessions.reviewed(quickCue.id, quickCue.text, null, quickCue.startMs, quickCue.endMs, emptyList(), merge)
+    if (!ok) Toast.makeText(context, if (merge != 0) "ما فيه سطر بهالجهة" else "السطر تغيّر بعد القراءة · اسأل مرة ثانية", Toast.LENGTH_SHORT).show()
+    else {
+     QuickAsk.state.value = null
+     Toast.makeText(context, (if (merge < 0) "اندمج مع السابق" else if (merge > 0) "اندمج مع التالي" else "تم") + " · ↶ للتراجع", Toast.LENGTH_SHORT).show()
+     // Merged into the line before: this line is gone, go on to the next doubtful one.
+     if (merge < 0) review(next) else Sessions.state.value.cues.firstOrNull { it.id == quickCue.id }?.let { review(it) }
+    }
+   },
+   onKeep = { QuickAsk.state.value = null })
   androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null) {
    Column {
     PlaybackTools(s, onBurn)
@@ -968,8 +991,22 @@ private class CueTimeline(private val cues: List<Cue>) {
  }
 }
 
-/** One doubtful line under review: it plays on repeat while the user decides. */
-@Composable private fun QuickReviewCard(c: Cue, left: Int, onAgain: ()->Unit, onRight: ()->Unit, onEdit: ()->Unit, onNext: ()->Unit, onClose: ()->Unit) {
+/** One doubtful line under review: it plays on repeat while the user decides. It can be read
+ * again with a model the user picks (a second of context on each side, plus any seconds added
+ * before or after), and taken as is, or joined to the line before or after. */
+@Composable private fun QuickReviewCard(s: StudioState, c: Cue, left: Int, onAgain: ()->Unit, onRight: ()->Unit, onEdit: ()->Unit, onNext: ()->Unit, onClose: ()->Unit,
+                                        onAsk: (model: String, extraBefore: Long, extraAfter: Long)->Unit, onTake: (merge: Int)->Unit, onKeep: ()->Unit) {
+ val files by Models.files.collectAsStateWithLifecycle()
+ val ask by QuickAsk.state.collectAsStateWithLifecycle()
+ val mine = ask?.takeIf { it.cueId == c.id }
+ // Biggest first; the last one picked, else the best Turbo, else the biggest other than the run's.
+ val models = remember(files) { files.sortedByDescending { java.io.File(Models.directory, it).length() } }
+ var model by remember(files) { mutableStateOf(s.options.quickModel.takeIf { it in files } ?: Models.turbo.firstOrNull { it in files }
+  ?: models.firstOrNull { it != s.selectedModel } ?: models.firstOrNull()) }
+ var pick by remember { mutableStateOf(false) }
+ var extraBefore by remember(c.id) { mutableLongStateOf(0L) }
+ var extraAfter by remember(c.id) { mutableLongStateOf(0L) }
+ val pad = PaddingValues(horizontal = 4.dp)
  Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
   Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
    Row(verticalAlignment = Alignment.CenterVertically) {
@@ -979,14 +1016,69 @@ private class CueTimeline(private val cues: List<Cue>) {
    Text(highlightDoubt(c, Color(0xFFFFC069)), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
    Text("السطر يعيد نفسه · المسطّر هو اللي النموذج شاك فيه", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    val pad = PaddingValues(horizontal = 4.dp)
     OutlinedButton(onClick = onAgain, contentPadding = pad, modifier = Modifier.weight(0.7f)) { Text("↺") }
     Button(onClick = onRight, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("صح") }
     OutlinedButton(onClick = onEdit, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("عدّل") }
     OutlinedButton(onClick = onNext, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("التالي") }
    }
+   HorizontalDivider()
+   // Read again with another model.
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text("اسأل", style = MaterialTheme.typography.bodyMedium)
+    Box(Modifier.weight(1f)) {
+     AssistChip(onClick = { pick = true }, label = { Text((model?.let { Models.label(it) } ?: "نزّل نموذجاً") + " ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+     DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
+      models.forEach { f -> DropdownMenuItem(text = { Text(Models.label(f) + if (f == s.selectedModel) " · نموذج التفريغ" else "") }, onClick = { model = f; pick = false }) }
+     }
+    }
+    Button(enabled = model != null && !s.running, onClick = { model?.let { onAsk(it, extraBefore, extraAfter) } }) { Text("اسأل") }
+   }
+   // Seconds added on each side are read and taken too (for a word cut at the edge).
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    OutlinedButton(onClick = { extraBefore = (extraBefore + 1000).coerceAtMost(5000) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("+ ثانية قبل") }
+    Text(if (extraBefore == 0L && extraAfter == 0L) "السطر فقط" else "قبل ${extraBefore / 1000}ث · بعد ${extraAfter / 1000}ث",
+     style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clickable { extraBefore = 0L; extraAfter = 0L })
+    OutlinedButton(onClick = { extraAfter = (extraAfter + 1000).coerceAtMost(5000) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("+ ثانية بعد") }
+   }
+   if (mine != null) when {
+    // (Until the service has started; it may also not start at all, e.g. while the assistant runs.)
+    mine.running -> if (s.running) {
+     LinearProgressIndicator(progress = { s.progress / 100f }, modifier = Modifier.fillMaxWidth())
+     Text("${mine.model} يقرأ السطر…", style = MaterialTheme.typography.bodySmall)
+    }
+    mine.after != null -> {
+     Text("${mine.model} يقول:", style = MaterialTheme.typography.labelLarge)
+     Text(highlightChanges(mine.before, mine.after, MaterialTheme.colorScheme.tertiary), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
+     if (mine.start != c.startMs || mine.end != c.endMs) Text("يوسّع السطر إلى ${range(mine.start, mine.end)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Button(onClick = { onTake(0) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("خذ كلامه") }
+      OutlinedButton(onClick = onKeep, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("خلّ الأصل") }
+     }
+    }
+    else -> Text(mine.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   }
+   // Join the line (with the model's words, when taken from here) to a neighbour.
+   val withAnswer = mine != null && mine.after != null && !mine.running
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    OutlinedButton(onClick = { onTake(-1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع السابق") }
+    OutlinedButton(onClick = { onTake(1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع التالي") }
+   }
+   Text((if (withAnswer) "كلام ${mine?.model}" else "كلام السطر") + " يصير آخر السطر السابق، أو أول السطر التالي",
+    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
   }
  }
+}
+
+/** [after] with the words that differ from [before] in [color]. */
+private fun highlightChanges(before: String, after: String, color: Color) = buildAnnotatedString {
+ val added = Proofread.changed(Speakers.words(before), Speakers.words(after)).second
+ var last = 0
+ Regex("\\S+").findAll(after).forEachIndexed { index, m ->
+  append(after.substring(last, m.range.first))
+  if (index in added) withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(m.value) } else append(m.value)
+  last = m.range.last + 1
+ }
+ append(after.substring(last))
 }
 
 /** Burning on its own: any video with a ready subtitle file (e.g. translated elsewhere)

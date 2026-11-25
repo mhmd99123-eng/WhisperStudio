@@ -28,6 +28,29 @@ object Refine {
   return out.toLongArray()
  }
 
+ /** Quick review: the words a re-reading heard inside [from, to] (the line plus any seconds the
+  * user added) and their absolute start/end times; the context read around it is left out.
+  * Null when nothing was heard there. */
+ data class Heard(val text: String, val times: List<Long>)
+ fun focus(fresh: List<Cue>, from: Long, to: Long, slack: Long = 150): Heard? {
+  val heard = ArrayList<Pair<String, LongArray>>()
+  for (c in clean(fresh).sortedBy { it.startMs }) {
+   val ws = c.wordList()
+   if (ws.isEmpty()) continue
+   if (c.timed()) ws.forEachIndexed { i, w -> heard += w to longArrayOf(c.startMs + c.words[2 * i], c.startMs + c.words[2 * i + 1]) }
+   else {
+    // No word timing: spread over the cue by letters.
+    val total = ws.sumOf { it.length + 1 }.coerceAtLeast(1)
+    val span = c.endMs - c.startMs
+    var before = 0
+    for (w in ws) { val a = c.startMs + span * before / total; before += w.length + 1; heard += w to longArrayOf(a, c.startMs + span * before / total) }
+   }
+  }
+  val kept = heard.filter { (_, t) -> (t[0] + t[1]) / 2 in (from - slack)..(to + slack) }
+  if (kept.isEmpty()) return null
+  return Heard(kept.joinToString(" ") { it.first }, kept.flatMap { listOf(it.second[0], it.second[1]) })
+ }
+
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }
 

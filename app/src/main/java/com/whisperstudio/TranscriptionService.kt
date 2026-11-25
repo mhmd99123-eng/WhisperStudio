@@ -36,6 +36,9 @@ class TranscriptionService : Service() {
          * becomes a suggestion to accept or reject. */
         const val EXTRA_RANGES = "ranges"
         const val EXTRA_MODEL = "model"
+        /** Quick review: the id of the one line read again, and the stretch whose words are taken. */
+        const val EXTRA_FOCUS = "focus"
+        const val EXTRA_KEEP = "keep"
         /** Only identify speakers for the current cues (no transcription). */
         const val EXTRA_SPEAKERS = "speakers"
         /** [EXTRA_RANGES] is one stretch the user picked on the timeline because speech there
@@ -72,6 +75,8 @@ class TranscriptionService : Service() {
     private var emitted = BooleanArray(0)
     private var suggested = 0
     private var refineModel = ""
+    private var focus: String? = null
+    private var keep: LongArray? = null
     private var runStarted = 0L
     private var speakersOnly = false
     @Volatile private var speakerNote: String? = null
@@ -140,6 +145,8 @@ class TranscriptionService : Service() {
         refineRun = ranges != null
         region = refineRun && intent?.getBooleanExtra(EXTRA_REGION, false) == true
         regionBoost = intent?.getBooleanExtra(EXTRA_BOOST, true) == true
+        focus = intent?.getStringExtra(EXTRA_FOCUS)?.takeIf { refineRun && !region }
+        keep = intent?.getLongArrayExtra(EXTRA_KEEP)?.takeIf { focus != null && it.size == 2 }
         regionNoise = intent?.getIntExtra(EXTRA_NOISE, 0)?.coerceIn(0, 2) ?: 0
         speakersOnly = intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true && !autoResume
         bench = intent?.getBooleanExtra(EXTRA_BENCH, false) == true && !autoResume && !refineRun
@@ -200,6 +207,7 @@ class TranscriptionService : Service() {
                 bench -> it.copy(running = true, progress = 0, report = null, status = "اختبار السرعة · تجهيز المقطع")
                 diagnose != null -> it.copy(running = true, progress = 0, report = null, status = "تشخيص الجزء ${Srt.time(diagnose!![0])}")
                 region -> it.copy(running = true, progress = 0, report = null, status = "تفريغ الجزء ${Srt.time(ranges!![0])} · ${Models.label(modelName)}")
+                focus != null -> it.copy(running = true, progress = 0, status = "${Models.label(modelName)} يقرأ السطر")
                 ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} جزء · ${Models.label(modelName)}")
                 resumeFrom > 0 -> it.copy(running = true, progress = 0, report = null, status = (if (autoResume) "استئناف تلقائي من " else "متابعة من ") + Srt.time(resumeFrom), resumeMs = null)
                 else -> it.copy(running = true, cues = emptyList(), suggestions = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
@@ -224,6 +232,8 @@ class TranscriptionService : Service() {
                     val refine = ranges.takeIf { refineRun }
                     // Stretches that finished become suggestions (all of them when the run completed).
                     if (ranges != null) emitRefined(final = error == null && !cancelled.get())
+                    focus?.let { id -> if (error != null || cancelled.get()) QuickAsk.state.value = QuickAsk.Ask(id, refineModel, running = false,
+                        note = if (cancelled.get()) "أُلغيت القراءة" else "ما زبطت القراءة: ${error?.message.orEmpty()}") }
                     if (refine != null && !region && error == null && !cancelled.get()) rememberRefineRate(modelName, refine)
                     val smartAdded = if (smartPhase) suggested else 0
                     sampler.cancel(); MemoryWatch.sample()
@@ -247,6 +257,8 @@ class TranscriptionService : Service() {
                                 suggested > 0 -> "تفريغ الجزء جاهز · راجع الاقتراح"
                                 refined.isEmpty() -> "لم يُسمع كلام واضح في الجزء · جرّب تقوية الهمس أو نموذجاً أكبر"
                                 else -> "النتيجة مطابقة للموجود" } + " · ${elapsed()}")
+                            focus != null -> it.copy(running = false, progress = if (error == null && !cancelled.get()) 100 else it.progress, resumeMs = resume,
+                                status = QuickAsk.state.value?.takeIf { a -> a.cueId == focus }?.let { a -> a.note.ifEmpty { "رد ${a.model} جاهز في بطاقة المراجعة" } } ?: "انتهت القراءة")
                             refine != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التحسين", resumeMs = resume)
                             refine != null && error != null -> it.copy(running = false, status = "فشل التحسين: ${error.message.orEmpty()}", resumeMs = resume)
                             refine != null -> it.copy(running = false, progress = 100, resumeMs = resume,
@@ -299,6 +311,7 @@ class TranscriptionService : Service() {
      * (windows run in time order), or every stretch at the end of a completed run. */
     private fun emitRefined(final: Boolean) {
         val r = ranges ?: return
+        focus?.let { id -> if (final) finishFocus(id); return }
         val newest = refined.maxOfOrNull { it.startMs } ?: if (final) Long.MAX_VALUE else return
         val found = ArrayList<Suggestion>()
         var i = 0
@@ -747,6 +760,31 @@ class TranscriptionService : Service() {
             .setContentTitle("خلصت قائمة الانتظار")
             .setContentText("$ok جاهز" + if (failed > 0) " · $failed ما زبط" else "")
             .setContentIntent(open).setAutoCancel(true).build())
+    }
+
+    /** Quick review: the words heard inside the line (and any seconds the user added) become the
+     * answer in the review card; the second of context on each side only helps the model. */
+    private fun finishFocus(id: String) {
+        val state = Sessions.state.value
+        val sorted = state.cues.sortedBy { it.startMs }
+        val cue = sorted.firstOrNull { it.id == id }
+        fun answer(a: QuickAsk.Ask) { QuickAsk.state.value = a }
+        if (cue == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "السطر تغيّر أو انحذف")); return }
+        val k = keep ?: longArrayOf(cue.startMs, cue.endMs)
+        val heard = Refine.focus(refined, k[0], k[1])
+        if (heard == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel ما سمع كلام واضح هنا")); return }
+        if (Speakers.words(Proofread.flat(cue.text)) == Speakers.words(heard.text)) {
+            answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel قال نفس الكلام")); return
+        }
+        // Only a side the user widened may move, and never into the neighbouring line.
+        val i = sorted.indexOf(cue)
+        val previousEnd = sorted.getOrNull(i - 1)?.endMs ?: 0L
+        val nextStart = sorted.getOrNull(i + 1)?.startMs ?: Long.MAX_VALUE
+        val start = if (k[0] < cue.startMs) maxOf(minOf(previousEnd, cue.startMs), minOf(cue.startMs, heard.times.first())) else cue.startMs
+        val end = if (k[1] > cue.endMs) minOf(maxOf(nextStart, cue.endMs), maxOf(cue.endMs, heard.times.last())) else cue.endMs
+        val o = state.options
+        answer(QuickAsk.Ask(id, refineModel, running = false, before = cue.text, after = Proofread.layout(cue.text, heard.text, o.lines, o.maxChars),
+            start = start, end = maxOf(end, start + 1), times = heard.times))
     }
 
     private fun notifyMemoryStop() {

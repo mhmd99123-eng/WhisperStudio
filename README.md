@@ -210,6 +210,13 @@ account, or audio upload. Internet is used only when downloading a model.
   English 20 characters a second and 42 a line, Russian 17 and 39, most others 17 and 42) and
   marks lines longer than their language allows; "Fix timing" spreads such a line over two when
   the cue fits.
+- **v2.22 ask another model in quick review**: the review card can read the doubtful line again
+  with a model the user picks (Turbo, Small, Medium, Parakeet…; the last choice is kept), with a
+  second of context on each side that is read but not taken; "+ second before" / "+ second
+  after" widen what is taken (for a word cut at the edge), and the line may then grow into that
+  time, never into its neighbour. The answer shows in the card with the changed words marked:
+  take it, keep the original, or join the line (as answered, or as it is) to the line before
+  (its words at the end) or after (its words at the start). One undoable step each.
 
 ## Use
 
