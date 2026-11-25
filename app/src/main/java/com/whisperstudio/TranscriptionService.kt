@@ -244,8 +244,19 @@ class TranscriptionService : Service() {
                                 report = listOfNotNull(Reports.of(it.cues, lastNativeStatus), voices, speakerNote, gapNote, smartNote).joinToString("\n"))
                         }
                     }
-                    // Queue: start the next file in this same service, keeping it in the foreground.
-                    val continueQueue = refine == null && !speakersOnly && !bench && diagnose == null && error == null && !cancelled.get() && Sessions.state.value.queueActive
+                    // Queue: each file's result is kept for the list; a failed file does not stop the
+                    // others (only cancelling does); the next one starts in this same service.
+                    val queued = refine == null && !speakersOnly && !bench && diagnose == null && Sessions.state.value.queueActive
+                    if (queued) Sessions.update {
+                        val note = when {
+                            cancelled.get() -> "أُلغي"
+                            error != null && error.message.orEmpty().startsWith("No speech found") -> "ما فيه كلام"
+                            error != null -> "فشل"
+                            else -> "${it.cues.size} سطر"
+                        }
+                        it.copy(queueDone = it.queueDone + QueueDone(it.name, it.project, error == null && !cancelled.get(), note))
+                    }
+                    val continueQueue = queued && !cancelled.get()
                     try {
                         withContext(Dispatchers.IO) { Sessions.save() }
                     } finally {
@@ -254,7 +265,10 @@ class TranscriptionService : Service() {
                             wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
                             onStartCommand(Intent(this@TranscriptionService, TranscriptionService::class.java), 0, 0)
                         } else {
-                            if (Sessions.state.value.queueActive) Sessions.stopQueue()
+                            if (Sessions.state.value.queueActive) {
+                                Sessions.stopQueue()
+                                if (queued && !cancelled.get()) notifyQueueDone()
+                            }
                             finishService()
                         }
                     }
@@ -702,6 +716,19 @@ class TranscriptionService : Service() {
             .setProgress(100, progress, false)
             .addAction(0, "إلغاء", cancel)
             .build()
+    }
+
+    /** The whole queue is done: how many files worked and how many did not. */
+    private fun notifyQueueDone() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val done = Sessions.state.value.queueDone
+        val ok = done.count { it.ok }; val failed = done.size - ok
+        val open = PendingIntent.getActivity(this, 6, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        notificationManager.notify(NOTIFICATION_ID + 20, NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("خلصت قائمة الانتظار")
+            .setContentText("$ok جاهز" + if (failed > 0) " · $failed ما زبط" else "")
+            .setContentIntent(open).setAutoCancel(true).build())
     }
 
     private fun requestCancellation() {

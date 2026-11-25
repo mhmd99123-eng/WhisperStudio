@@ -177,6 +177,14 @@ account, or audio upload. Internet is used only when downloading a model.
   files (SRT/VTT) can be shared to the app: with one video they open together, alone they go
   into the open video, and the burn tab opens. A file without speech gets an Arabic message
   with what to change.
+- **v2.19 burn look, original to the trash, clearer queue**: text size on a slider (50-180 % of
+  the former middle size); "behind the text": none, outline, or a box with its transparency
+  (0-100 %), colour (black, white, navy, grey) and width (per line or the whole frame), the same
+  in the preview, the burn and the ASS export. Optional: after a burn of the whole video whose
+  result is as long as the source, the original goes to the trash (Android asks, unless the app
+  may manage media; never after a clip). "Transcribe several videos" is always on the Transcribe
+  tab; the queue shows each file done (tap to open its project), running or waiting, a failed
+  file no longer stops the rest, and a notification says when the queue is done.
 
 ## Use
 

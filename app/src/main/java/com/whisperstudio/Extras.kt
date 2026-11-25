@@ -38,13 +38,16 @@ object Exporters {
 
  /** Advanced SubStation Alpha: keeps the chosen size, outline/box and position for editors that read ASS. */
  fun ass(cues: List<Cue>, o: Options, speakers: List<Speaker>? = null, originals: Map<String, String>? = null, width: Int = 1920, height: Int = 1080): String = buildString {
-  val size = (SubtitleLook.textPx(o.burnSize, width, height)).toInt()
+  val size = (SubtitleLook.textPx(o.burnTextScale, width, height)).toInt()
+  // ASS colours are &HAABBGGRR with AA the transparency.
+  val back = String.format(Locale.US, "&H%02X%02X%02X%02X", ((1f - o.burnBoxAlpha.coerceIn(0f, 1f)) * 255).toInt(),
+   android.graphics.Color.blue(o.burnBoxColor), android.graphics.Color.green(o.burnBoxColor), android.graphics.Color.red(o.burnBoxColor))
   val border = if (o.burnBox) 3 else 1
   val outline = if (o.burnBox) (size * 0.25f).toInt() else (size * SubtitleLook.stroke).toInt().coerceAtLeast(2)
   val x = ((o.burnX + 1f) / 2f * width).toInt(); val y = (o.burnY * height).toInt()
   append("[Script Info]\nScriptType: v4.00+\nPlayResX: $width\nPlayResY: $height\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n")
   append("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-  append("Style: Default,Arial,$size,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,$border,$outline,0,5,40,40,40,1\n\n")
+  append("Style: Default,Arial,$size,&H00FFFFFF,&H00FFFFFF,&H00000000,$back,-1,0,0,0,100,100,0,0,$border,$outline,0,5,40,40,40,1\n\n")
   append("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
   fun tag(argb: Int) = "{\\c&H%02X%02X%02X&}".format(argb and 0xFF, (argb shr 8) and 0xFF, (argb shr 16) and 0xFF)
   // Text of one event: a colour per voice (line by line) when [speakers] is given, and the

@@ -57,17 +57,23 @@ import kotlin.math.min
 
 /** Everything that decides how burned subtitles look; built from [Options]. */
 data class BurnStyle(
- val size: Int = 1, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f,
+ /** Text size as a scale of the middle preset. */
+ val scale: Float = 1f, val box: Boolean = false, val x: Float = 0f, val y: Float = 0.88f,
  val font: String = "", val color: Int = android.graphics.Color.WHITE, val outline: Int = android.graphics.Color.BLACK,
  val boxAlpha: Float = 0.66f, val secondColor: Int = 0xFFFFD700.toInt(), val secondScale: Float = 0.85f,
  /** Colour of the word being spoken (0 = off). */
- val karaoke: Int = 0) {
+ val karaoke: Int = 0,
+ /** Box colour (RGB) and a box as wide as the frame. */
+ val boxColor: Int = android.graphics.Color.BLACK, val boxWide: Boolean = false) {
  companion object {
-  fun of(o: Options) = BurnStyle(o.burnSize, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale, if (o.karaoke) o.karaokeColor else 0)
+  fun of(o: Options) = BurnStyle(o.burnTextScale, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale,
+   if (o.karaoke) o.karaokeColor else 0, o.burnBoxColor, o.burnBoxWide)
  }
 }
 
-data class BurnState(val running: Boolean = false, val progress: Int = 0, val message: String = "", val output: Uri? = null, val outputName: String = "")
+data class BurnState(val running: Boolean = false, val progress: Int = 0, val message: String = "", val output: Uri? = null, val outputName: String = "",
+                     /** The original (a media uri) waiting to go to the trash after a whole burn. */
+                     val trash: String? = null)
 
 object Burns {
  private val mutable = MutableStateFlow(BurnState())
@@ -86,8 +92,10 @@ internal object BurnRequest {
 /** Shared by the burn and the preview so both produce the same picture. */
 internal object SubtitleLook {
  val sizes = floatArrayOf(0.042f, 0.052f, 0.064f)
- /** Text size in video pixels for a frame of [width]×[height]. */
- fun textPx(size: Int, width: Int, height: Int) = min(width, height) * sizes[size.coerceIn(0, 2)]
+ /** Text size in video pixels for a frame of [width]×[height]; [scale] of the middle preset. */
+ fun textPx(scale: Float, width: Int, height: Int) = min(width, height) * sizes[1] * scale.coerceIn(0.5f, 1.8f)
+ /** The box colour at its opacity. */
+ fun boxArgb(color: Int, alpha: Float) = Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
  const val maxWidth = 0.9f
  const val stroke = 0.14f
 }
@@ -162,13 +170,13 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
  private val empty = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
  private var key = ""
  private var current = empty
- private val textSize = SubtitleLook.textPx(look.size, width, height)
+ private val textSize = SubtitleLook.textPx(look.scale, width, height)
  private val face = Fonts.typeface(context, look.font)
  private val fill = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = look.color; this.textSize = this@SubtitleOverlay.textSize; typeface = face }
  private val stroke = TextPaint(fill).apply {
   color = look.outline; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
  }
- private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((look.boxAlpha * 255).toInt(), 0, 0, 0) }
+ private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SubtitleLook.boxArgb(look.boxColor, look.boxAlpha) }
  private var settings: OverlaySettings = place(1, 1)
 
  /** Centre of the text at the chosen point, kept fully inside the frame. */
@@ -223,19 +231,22 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f, 1.05f).build()
   val main = layout(text(true), fill)
   val pad = (textSize * 0.35f).toInt()
-  // Bitmap as wide as the text itself, so it can be placed anywhere.
+  // Bitmap as wide as the text itself, so it can be placed anywhere (a wide box: the whole
+  // frame width, text centred).
   var contentWidth = 0f
   for (line in 0 until main.lineCount) contentWidth = maxOf(contentWidth, main.getLineWidth(line))
-  val bitmapWidth = (contentWidth + pad * 2).toInt().coerceIn(1, width)
+  val wide = look.box && look.boxWide
+  val bitmapWidth = if (wide) width else (contentWidth + pad * 2).toInt().coerceIn(1, width)
   val bitmap = Bitmap.createBitmap(bitmapWidth, main.height + pad * 2, Bitmap.Config.ARGB_8888)
   val canvas = Canvas(bitmap)
+  if (wide) canvas.drawRect(0f, 0f, bitmapWidth.toFloat(), bitmap.height.toFloat(), boxPaint)
   canvas.translate((bitmapWidth - maxWidth) / 2f, pad.toFloat())
-  if (look.box) {
+  if (look.box && !wide) {
    for (line in 0 until main.lineCount) {
     val r = RectF(main.getLineLeft(line) - pad, main.getLineTop(line).toFloat() - pad * 0.4f, main.getLineRight(line) + pad, main.getLineBottom(line) + pad * 0.4f)
     canvas.drawRoundRect(r, pad * 0.5f, pad * 0.5f, boxPaint)
    }
-  } else if (Color.alpha(look.outline) > 0) layout(text(false), stroke).draw(canvas)
+  } else if (!look.box && Color.alpha(look.outline) > 0) layout(text(false), stroke).draw(canvas)
   main.draw(canvas)
   return bitmap
  }
@@ -414,7 +425,18 @@ class BurnService : Service() {
      val seconds = (SystemClock.elapsedRealtime() - started) / 1000
      // How many times faster than the video's own length (to compare settings).
      val speed = if (seconds > 0 && mediaMs > 0) " · أسرع من مدة الفيديو ×" + String.format(java.util.Locale.US, "%.1f", mediaMs / 1000.0 / seconds) else ""
-     Burns.update { BurnState(progress = 100, message = "تم الحرق في ${Models.duration(seconds)}$speed · Movies/WhisperStudio", outputName = target.name) }
+     // The original to the trash: only after a burn of the whole video whose result is as long
+     // as the source (the screen asks; it comes back from the trash within 30 days).
+     var trash: String? = null; var note = ""
+     if (o.burnTrashSource) {
+      val outMs = runCatching { MediaMetadataRetriever().let { r -> try { r.setDataSource(target.absolutePath); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { r.release() } } }.getOrDefault(0L)
+      when {
+       clipStart > 0 || clipEnd > 0 -> note = " · الأصل باقٍ (حُرق مقطع منه فقط)"
+       durationMs <= 0 || outMs <= 0 || kotlin.math.abs(outMs - durationMs) > maxOf(1500L, durationMs / 50) -> note = " · الأصل باقٍ (مدة الناتج تختلف عنه)"
+       else -> Shares.mediaUriOf(this@BurnService, source)?.let { trash = it.toString() } ?: run { note = " · ما قدرت أوصل للأصل في الاستوديو لنقله للسلة" }
+      }
+     }
+     Burns.update { BurnState(progress = 100, message = "تم الحرق في ${Models.duration(seconds)}$speed · Movies/WhisperStudio$note", outputName = target.name, trash = trash) }
      // A content:// address lets the user open or share the result.
      android.media.MediaScannerConnection.scanFile(this@BurnService, arrayOf(target.absolutePath), arrayOf("video/mp4")) { _, uri ->
       if (uri != null) Burns.update { it.copy(output = uri) }

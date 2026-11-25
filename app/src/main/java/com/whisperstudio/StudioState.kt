@@ -42,6 +42,12 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  val burnRes: Int = 0, val burnHevc: Boolean = false, val safeArea: Boolean = false,
  /** Burn at most 30 frames a second (a 60 fps video burns about twice as fast). */
  val burnFps30: Boolean = false,
+ /** Text size relative to the middle preset (1 = the old «متوسط»), box colour (RGB; its opacity is
+  * [burnBoxAlpha]) and a box as wide as the frame instead of one per line. */
+ val burnTextScale: Float = 1f, val burnBoxColor: Int = 0xFF000000.toInt(), val burnBoxWide: Boolean = false,
+ /** After a burn of the whole video succeeds, move the original to the trash (asks once per file
+  * unless the app may manage media). */
+ val burnTrashSource: Boolean = false,
  /** Logo / watermark: image uri, corner (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left), width share, opacity. */
  val logo: String = "", val logoCorner: Int = 0, val logoSize: Float = 0.16f, val logoAlpha: Float = 0.85f,
  /** Speakers: detect after every transcription; expected count (0 automatic); how they appear
@@ -84,8 +90,9 @@ data class StudioState(val uri: String? = null, val name: String = "لم يُخ�
  /** Summary shown after a run finishes (quality report). */
  val report: String? = null,
  val canUndo: Boolean = false, val canRedo: Boolean = false,
- /** Files to transcribe one after another; [queueActive] while the queue is being worked through. */
- val queue: List<QueueItem> = emptyList(), val queueActive: Boolean = false,
+ /** Files to transcribe one after another; [queueActive] while the queue is being worked through;
+  * [queueDone]: the files of this round that finished (in order), each with its project. */
+ val queue: List<QueueItem> = emptyList(), val queueActive: Boolean = false, val queueDone: List<QueueDone> = emptyList(),
  /** Voices of this project and who spoke when (kept so refined or edited cues can be re-assigned). */
  val speakers: List<Speaker> = emptyList(), val turns: List<Turn> = emptyList(),
  /** Assistant corrections waiting for the user's yes or no. */
@@ -266,6 +273,8 @@ object Cleanup {
 
 /** A file waiting in the transcription queue. */
 data class QueueItem(val uri: String, val name: String)
+/** A queued file that finished: its project, whether it worked, and a short note. */
+data class QueueDone(val name: String, val project: String, val ok: Boolean, val note: String)
 
 /** One transcribed file: its source, cues and resume point. */
 data class ProjectInfo(val id: String, val name: String, val uri: String, val cues: Int, val updated: Long)
@@ -306,7 +315,10 @@ object Sessions {
    d.copy(burnFont=o.optString("burnFont",d.burnFont),burnColor=o.optInt("burnColor",d.burnColor),burnOutline=o.optInt("burnOutline",d.burnOutline),
     burnBoxAlpha=o.optDouble("burnBoxAlpha",d.burnBoxAlpha.toDouble()).toFloat().coerceIn(0f,1f),secondColor=o.optInt("secondColor",d.secondColor),
     secondScale=o.optDouble("secondScale",d.secondScale.toDouble()).toFloat().coerceIn(0.5f,1.2f),burnRes=o.optInt("burnRes",0).coerceIn(0,2),
-    burnHevc=o.optBoolean("burnHevc"),burnFps30=o.optBoolean("burnFps30"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
+    burnHevc=o.optBoolean("burnHevc"),burnFps30=o.optBoolean("burnFps30"),
+    // Before 2.19 three sizes: the same size as a scale of the middle one.
+    burnTextScale=(if(o.has("burnTextScale")) o.optDouble("burnTextScale",1.0).toFloat() else SubtitleLook.sizes[o.optInt("burnSize",1).coerceIn(0,2)]/SubtitleLook.sizes[1]).coerceIn(0.5f,1.8f),
+    burnBoxColor=o.optInt("burnBoxColor",d.burnBoxColor),burnBoxWide=o.optBoolean("burnBoxWide"),burnTrashSource=o.optBoolean("burnTrashSource"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
     speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
@@ -318,7 +330,8 @@ object Sessions {
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
  private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
-  .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
+  .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
+  .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 

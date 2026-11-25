@@ -44,6 +44,15 @@ object Shares {
   return QueueItem(Uri.fromFile(copy).toString(), name)
  }
 
+ /** The gallery (MediaStore) item behind [source], to move it to the trash; null when there is
+  * none that can be named safely (a private copy, the photo picker). */
+ fun mediaUriOf(context: Context, source: Uri): Uri? {
+  if (source.scheme != "content") return null
+  if (source.authority == "media") return source.takeUnless { it.path.orEmpty().contains("/picker") }
+  mediaStoreUri(source)?.let { return it }
+  return if (android.provider.DocumentsContract.isDocumentUri(context, source)) runCatching { android.provider.MediaStore.getMediaUri(context, source) }.getOrNull() else null
+ }
+
  private fun mediaStoreUri(uri: Uri): Uri? {
   if (uri.authority == "media") return uri
   // e.g. content://com.google.android.apps.photos.contentprovider/0/1/content%3A%2F%2Fmedia%2Fexternal%2Fvideo%2Fmedia%2F42/ORIGINAL/NONE/…

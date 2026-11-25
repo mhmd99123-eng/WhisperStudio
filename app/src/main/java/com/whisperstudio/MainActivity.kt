@@ -254,6 +254,19 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  // A subtitle file shared to the app opens the burn screen.
  val burnRequest by Navigation.burn.collectAsStateWithLifecycle()
  LaunchedEffect(burnRequest) { if (burnRequest > 0) tab = Tab.Burn }
+ // After a whole burn: the original goes to the trash once the user allows it (Android asks,
+ // unless the app may manage media).
+ val studioContext = LocalContext.current
+ val trashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+  val moved = r.resultCode == android.app.Activity.RESULT_OK
+  Burns.update { it.copy(trash = null, message = it.message + if (moved) " · نُقل الأصل لسلة المحذوفات" else " · الأصل باقٍ") }
+ }
+ LaunchedEffect(burn.trash) {
+  val uri = burn.trash ?: return@LaunchedEffect
+  runCatching { MediaStore.createTrashRequest(studioContext.contentResolver, listOf(Uri.parse(uri)), true) }
+   .onSuccess { trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(it.intentSender).build()) }
+   .onFailure { Burns.update { b -> b.copy(trash = null, message = b.message + " · تعذّر نقل الأصل للسلة") } }
+ }
  var help by rememberSaveable { mutableStateOf(false) }
  val busy = s.running || burn.running
  // Left alone during a job: keep the screen from timing out and, after 30 s
@@ -361,34 +374,44 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
     }
     TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("المشاريع") }
-    if(s.queue.isEmpty() && !s.queueActive) TextButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) }) { Text("قائمة") }
     FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "ملف جديد") }
     // Close: nothing open (the player too); the project stays in «المشاريع».
     if(s.uri!=null) IconButton(enabled=!s.running,onClick={ if(!Sessions.closeProject()) Toast.makeText(context,"انتظر انتهاء العمل الجاري",Toast.LENGTH_SHORT).show() }) {
      Icon(Icons.Filled.Close,contentDescription="إغلاق المشروع") }
    }
   }
+  // Several files at once: picked here, transcribed one after another.
+  val queueShown = s.queue.isNotEmpty() || s.queueActive || s.queueDone.isNotEmpty()
+  if(!queueShown) OutlinedButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) },modifier=Modifier.fillMaxWidth()) { Text("تفريغ عدة فيديوهات") }
   // Current setup, one tap to change it
   Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.fillMaxWidth()) {
    AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.shortLabel(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis,style=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))},modifier=Modifier.weight(1.5f))
    AssistChip(onClick=onSettings,label={Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else ""),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1f))
    AssistChip(onClick=onSettings,label={Text(qualityName(s.options.quality),maxLines=1)},modifier=Modifier.weight(.8f))
   }
-  // Queue: several files transcribed one after another (each becomes a project).
-  if(s.queue.isNotEmpty() || s.queueActive) Card(Modifier.fillMaxWidth()) {
-   Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+  // Queue: several files transcribed one after another (each becomes a project), with the state
+  // of each: done (tap to open), the one running, the ones waiting.
+  if(queueShown) Card(Modifier.fillMaxWidth()) {
+   Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
     Row(verticalAlignment=Alignment.CenterVertically) {
-     Text("قائمة الانتظار · ${s.queue.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+     Text("قائمة الانتظار",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
      TextButton(onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) }) { Text("+ ملفات") }
     }
-    s.queue.take(4).forEachIndexed { i, item -> Row(verticalAlignment=Alignment.CenterVertically) {
-     Text("${i+1}. ${item.name}",maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
-     if(!s.queueActive || i>0) TextButton(onClick={ Sessions.dequeue(i) }) { Text("إزالة") }
+    s.queueDone.forEach { d -> Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable(enabled=!s.running && d.ok) { Sessions.openProject(d.project) }) {
+     Text((if(d.ok) "✓ " else "✗ ")+d.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f).padding(vertical=6.dp))
+     Text(d.note+(if(d.ok) " · افتح" else ""),style=MaterialTheme.typography.labelSmall,color=if(d.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
     } }
-    if(s.queue.size>4) Hint("و${s.queue.size-4} ملفات أخرى")
+    if(s.queueActive && s.running) Text("🔄 "+s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=6.dp))
+    s.queue.forEachIndexed { i, item -> Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("⏳ "+item.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
+     TextButton(onClick={ Sessions.dequeue(i) }) { Text("إزالة") }
+    } }
     if(s.queueActive) OutlinedButton(onClick={ Sessions.stopQueue() },modifier=Modifier.fillMaxWidth()) { Text("إيقاف القائمة بعد الملف الحالي") }
-    else Button(enabled=!s.running && s.selectedModel.isNotBlank() && s.queue.isNotEmpty(),onClick={ if(Sessions.nextFromQueue()!=null) start(context,permission) },modifier=Modifier.fillMaxWidth()) { Text("ابدأ القائمة") }
-    Hint("كل ملف يُفرَّغ بالإعدادات الحالية ويُحفظ مشروعاً مستقلاً. يمكنك مشاركة فيديوهات من المعرض إلى التطبيق مباشرة.")
+    else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+     Button(enabled=!s.running && s.selectedModel.isNotBlank() && s.queue.isNotEmpty(),onClick={ Sessions.update { it.copy(queueDone=emptyList()) }; if(Sessions.nextFromQueue()!=null) start(context,permission) },modifier=Modifier.weight(1f)) { Text("ابدأ القائمة") }
+     if(s.queueDone.isNotEmpty()) OutlinedButton(onClick={ Sessions.update { it.copy(queueDone=emptyList()) } }) { Text("مسح النتائج") }
+    }
+    Hint("كل فيديو يتفرّغ بالإعدادات الحالية ويتحفظ مشروع لحاله، حتى والشاشة مطفية. اضغط على اللي خلص يفتح مشروعه. وتقدر تشارك عدة فيديوهات من الاستوديو للتطبيق.")
    }
   }
   if(job.running) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
@@ -1285,17 +1308,36 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      (listOf(0xFFFFD54F.toInt(),0xFF4DD0E1.toInt(),0xFF7CFC9A.toInt(),0xFFFF8A80.toInt()) + palette.take(1)).forEach { c -> ColorDot(c, o.karaokeColor==c) { set { it.copy(karaokeColor=c) } } }
     }
     if(s.speakers.isNotEmpty()) Toggle("لون لكل متحدث","يُلوَّن كلام كل متحدث بلونه (من «المتحدثون» في تبويب التفريغ).",o.speakerColors,!burn.running) { v -> set { it.copy(speakerColors=v) } }
-    if(!o.burnBox) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-     Text("الحدود",style=MaterialTheme.typography.bodySmall)
-     listOf(0xFF000000.toInt(),0xFF0D1B3D.toInt(),0xFF3D0D0D.toInt(),0).forEach { c -> ColorDot(c, o.burnOutline==c) { set { it.copy(burnOutline=c) } } }
-    } else Row(verticalAlignment=Alignment.CenterVertically) {
-     Text("شفافية الصندوق",style=MaterialTheme.typography.bodySmall)
-     Slider(value=o.burnBoxAlpha,onValueChange={ v -> set { it.copy(burnBoxAlpha=v) } },valueRange=0.2f..1f,modifier=Modifier.weight(1f))
+    // Any text size, as a share of the middle one.
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("حجم الخط ${(o.burnTextScale*100+0.5f).toInt()}%",style=MaterialTheme.typography.bodySmall,modifier=Modifier.width(112.dp))
+     Slider(value=o.burnTextScale,onValueChange={ v -> set { it.copy(burnTextScale=v) } },valueRange=0.5f..1.8f,enabled=!burn.running,modifier=Modifier.weight(1f))
     }
+    // Behind the text: nothing, an outline, or a box (its transparency, colour and width).
+    Text("خلف النص",style=MaterialTheme.typography.bodyMedium)
+    val back = when { o.burnBox -> 2; android.graphics.Color.alpha(o.burnOutline) > 0 -> 1; else -> 0 }
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-     listOf("صغير","متوسط","كبير").forEachIndexed { i, label -> FilterChip(selected=o.burnSize==i,enabled=!burn.running,onClick={ set { it.copy(burnSize=i) } },label={Text(label)}) }
-     FilterChip(selected=!o.burnBox,enabled=!burn.running,onClick={ set { it.copy(burnBox=false) } },label={Text("حدود")})
-     FilterChip(selected=o.burnBox,enabled=!burn.running,onClick={ set { it.copy(burnBox=true) } },label={Text("صندوق")})
+     FilterChip(selected=back==0,enabled=!burn.running,onClick={ set { it.copy(burnBox=false,burnOutline=0) } },label={Text("بدون")})
+     FilterChip(selected=back==1,enabled=!burn.running,onClick={ set { it.copy(burnBox=false,burnOutline=if(android.graphics.Color.alpha(it.burnOutline)>0) it.burnOutline else 0xFF000000.toInt()) } },label={Text("حدود")})
+     FilterChip(selected=back==2,enabled=!burn.running,onClick={ set { it.copy(burnBox=true) } },label={Text("صندوق")})
+    }
+    if(back==1) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     Text("لون الحدود",style=MaterialTheme.typography.bodySmall)
+     listOf(0xFF000000.toInt(),0xFF0D1B3D.toInt(),0xFF3D0D0D.toInt()).forEach { c -> ColorDot(c, o.burnOutline==c) { set { it.copy(burnOutline=c) } } }
+    }
+    if(back==2) {
+     Row(verticalAlignment=Alignment.CenterVertically) {
+      Text("الشفافية ${((1f-o.burnBoxAlpha)*100+0.5f).toInt()}%",style=MaterialTheme.typography.bodySmall,modifier=Modifier.width(112.dp))
+      Slider(value=1f-o.burnBoxAlpha,onValueChange={ v -> set { it.copy(burnBoxAlpha=1f-v) } },valueRange=0f..1f,enabled=!burn.running,modifier=Modifier.weight(1f))
+     }
+     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+      Text("لون الصندوق",style=MaterialTheme.typography.bodySmall)
+      listOf(0xFF000000.toInt(),0xFFFFFFFF.toInt(),0xFF0D1B3D.toInt(),0xFF3A3A3A.toInt()).forEach { c -> ColorDot(c, o.burnBoxColor==c) { set { it.copy(burnBoxColor=c) } } }
+     }
+     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+      FilterChip(selected=!o.burnBoxWide,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=false) } },label={Text("لكل سطر")})
+      FilterChip(selected=o.burnBoxWide,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=true) } },label={Text("بعرض الشاشة")})
+     }
     }
     Text("المكان: اسحب الترجمة على الفيديو، أو اختر:",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -1320,6 +1362,10 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      listOf(0 to "الدقة الأصلية",1 to "1080p",2 to "720p").forEach { (r,label) -> FilterChip(selected=o.burnRes==r,enabled=!burn.running,onClick={ set { it.copy(burnRes=r) } },label={Text(label)}) }
      FilterChip(selected=o.burnHevc,enabled=!burn.running,onClick={ set { it.copy(burnHevc=!it.burnHevc) } },label={Text("HEVC · حجم أصغر")})
      FilterChip(selected=o.burnFps30,enabled=!burn.running,onClick={ set { it.copy(burnFps30=!it.burnFps30) } },label={Text("30 إطار · أسرع")})
+    }
+    Toggle("انقل الفيديو الأصلي لسلة المحذوفات بعد الحرق","بعد حرق الفيديو كامل بنجاح فقط، ومدة الناتج نفس الأصل. ترجعه من سلة المحذوفات خلال 30 يوم. ما يلمس الأصل إذا حرقت مقطع منه.",o.burnTrashSource,!burn.running) { v -> set { it.copy(burnTrashSource=v) } }
+    if(o.burnTrashSource && !MediaStore.canManageMedia(context)) TextButton(onClick={ runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA,Uri.parse("package:${context.packageName}"))) } }) {
+     Text("بدون سؤال كل مرة: اسمح بـ«إدارة الوسائط»")
     }
     Hint("السرعة: «30 إطار» يخلّي فيديو الـ60 إطار ينحرق أسرع تقريباً الضعف (فيديو 30 أو 24 إطار ما يتغير). والدقة الأقل أسرع بعد: 4K ياخذ تقريباً 4 أضعاف وقت 1080p.")
     Text("الجودة",style=MaterialTheme.typography.bodyMedium)
@@ -1494,7 +1540,8 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  val left = (boxWidth - rectW) / 2f; val top = (boxHeight - rectH) / 2f
  val density = androidx.compose.ui.platform.LocalDensity.current
  // The burn sizes text from the smaller video side; do the same on screen.
- val px = minOf(rectW, rectH) * SubtitleLook.sizes[o.burnSize.coerceIn(0, 2)]
+ val px = minOf(rectW, rectH) * SubtitleLook.sizes[1] * o.burnTextScale.coerceIn(0.5f, 1.8f)
+ val wide = o.burnBox && o.burnBoxWide
  val size = with(density) { px.toSp() }
  val base = MaterialTheme.typography.bodyLarge.copy(fontSize = size, lineHeight = size * 1.2f, fontFamily = family, textDirection = TextDirection.Content, textAlign = TextAlign.Center)
  // Same text as the burn: first track, then the second track in its colour and size.
@@ -1515,7 +1562,9 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  val latest by rememberUpdatedState(o)
  Box(Modifier
   .layout { measurable, constraints ->
-   val placeable = measurable.measure(androidx.compose.ui.unit.Constraints(maxWidth = (rectW * SubtitleLook.maxWidth).toInt().coerceAtLeast(1)))
+   // A wide box spans the whole frame, text centred.
+   val placeable = measurable.measure(if (wide) androidx.compose.ui.unit.Constraints.fixedWidth(rectW.toInt().coerceAtLeast(1))
+    else androidx.compose.ui.unit.Constraints(maxWidth = (rectW * SubtitleLook.maxWidth).toInt().coerceAtLeast(1)))
    val cx = left + (o.burnX + 1f) / 2f * rectW
    val cy = top + o.burnY * rectH
    val x = (cx - placeable.width / 2f).coerceIn(left, (left + rectW - placeable.width).coerceAtLeast(left))
@@ -1531,9 +1580,10 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
      burnY = (current.burnY + drag.y / rectH).coerceIn(0f, 1f))) }
    }
   } else Modifier)
-  .then(if (o.burnBox) Modifier.background(Color.Black.copy(alpha = o.burnBoxAlpha), RoundedCornerShape(6.dp)) else Modifier)
+  .then(if (o.burnBox) Modifier.background(Color(SubtitleLook.boxArgb(o.burnBoxColor, o.burnBoxAlpha)), if (wide) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)) else Modifier)
   .then(if (draggable) Modifier.border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(6.dp)) else Modifier)
-  .padding(horizontal = with(density) { (px * 0.35f).toDp() }, vertical = with(density) { (px * 0.15f).toDp() })
+  .padding(horizontal = with(density) { (px * 0.35f).toDp() }, vertical = with(density) { (px * 0.15f).toDp() }),
+  contentAlignment = Alignment.Center
  ) {
   if (joined.isNotBlank() && !o.burnBox && android.graphics.Color.alpha(o.burnOutline) > 0)
    Text(styled(false), color = Color(o.burnOutline), style = base.copy(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
