@@ -172,8 +172,11 @@ account, or audio upload. Internet is used only when downloading a model.
   earlier builds. Whisper Small is no longer inside the APK (624 -> about 140 MB, and no second
   488 MB copy on the phone); it downloads from the Models tab like the other models. A filler
   sound ("eh", "uh") heard only by the second pass needs 80 % confidence (a breath before a
-  sentence was written as "Eh" over the next cue). A file without speech gets an Arabic
-  message with what to change.
+  sentence was written as "Eh" over the next cue; engine check: two such "uh" gone, music under
+  talk with all four whisper settings 4.4 -> 4.0 % WER, everything else identical). Subtitle
+  files (SRT/VTT) can be shared to the app: with one video they open together, alone they go
+  into the open video, and the burn tab opens. A file without speech gets an Arabic message
+  with what to change.
 
 ## Use
 
