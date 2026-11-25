@@ -158,6 +158,15 @@ account, or audio upload. Internet is used only when downloading a model.
   (engine flag 64, `smart-check.yml`). Replacing the cues around them took music under talk
   from 3.6 to 75.2 % WER; adding only new words Turbo was at least 70 % sure of still gave
   32.4 % (72 false words) and helped no recording, so it stays a measurement tool.
+- **v2.17 faster burn-in**: the decoder is asked for its highest operating rate (Media3
+  leaves it unset; the encoder already runs flat out), with one retry without it if a decoder
+  refuses; an optional 30 fps cap drops frames before every other step (a 60 fps video burns
+  about twice as fast, 24/30 fps keep every frame); the finished message gives the speed as a
+  multiple of the video's length. One APK build per push. Measured and kept out: whisper.cpp
+  v1.9.6 (identical except whispers in a room, 8.0 -> 8.9 % WER) and Silero VAD 6.3 (music
+  under talk 3.6 -> 2.4 %, but whispers in a room 9.8 -> 12.9 % and whispers 8.3 -> 9.0 %);
+  `vad-check.yml` converts and compares any Silero version, and the engine check builds each
+  side with the whisper.cpp it pins.
 
 ## Use
 

@@ -40,8 +40,10 @@ if(WHISPER_VULKAN)
  find_program(HOST_GLSLC glslc HINTS "${ANDROID_NDK}/shader-tools/linux-x86_64" "${ANDROID_NDK}/shader-tools/darwin-x86_64" NO_CMAKE_FIND_ROOT_PATH REQUIRED)
  set(Vulkan_GLSLC_EXECUTABLE "${HOST_GLSLC}" CACHE FILEPATH "" FORCE)
 endif()
-# whisper.cpp v1.9.6: also builds the Parakeet (NVIDIA TDT) engine used for Parakeet models.
-FetchContent_Declare(whisper GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git GIT_TAG 96ec4d9823e9d0211944172da35f9f29134af990)
+# whisper.cpp v1.9.5: also builds the Parakeet (NVIDIA TDT) engine used for Parakeet models.
+# (v1.9.6 was measured with the engine check: the same everywhere except whispers in a room,
+# 8.0 -> 8.9 % WER with Parakeet Ultra, so it stays on v1.9.5.)
+FetchContent_Declare(whisper GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git GIT_TAG d1be6fde11ac6e0407606b4e42fe72d34add8037)
 FetchContent_GetProperties(whisper)
 if(NOT whisper_POPULATED)
  FetchContent_Populate(whisper)
