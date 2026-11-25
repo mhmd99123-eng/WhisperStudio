@@ -71,7 +71,9 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Gap fill (Parakeet): after the run, speech that got no words is read again on its own (a
   * quiet voice raised like the whisper boost) and the words found there come back as
   * suggestions. For videos that mix two languages or have quiet voices. */
- val gapFill: Boolean = false) {
+ val gapFill: Boolean = false,
+ /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
+ val netflixLines: Boolean = false) {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
   * (the AI filter cleans the audio beforehand). */
@@ -161,7 +163,7 @@ object Srt {
  /** Re-lays out an already transcribed cue: at most [lines] lines of [maxChars]
   * letters per cue, balanced lines, breaks preferred at punctuation, no lone last
   * word. Time is shared by letter count. Cues that already fit are returned as is. */
- fun split(cue: Cue, maxChars: Int, lines: Int = 1): List<Cue> {
+ fun split(cue: Cue, maxChars: Int, lines: Int = 1, rules: Boolean = false): List<Cue> {
   val words = cue.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
   val total = letters(words.joinToString(" "))
   val capacity = maxChars * lines.coerceIn(1, 2)
@@ -192,7 +194,7 @@ object Srt {
     val end = if (index == bounds.lastIndex) cue.endMs else maxOf(start + 1, cue.startMs + cue.words[2 * (b - 1) + 1])
     previousEnd = end
     val group = groups[index]
-    cue.slice(a, b, if (lines >= 2) twoLines(group, maxChars) else group.joinToString(" "), start, end)
+    cue.slice(a, b, if (lines >= 2) twoLines(group, maxChars, rules, cue.lang) else group.joinToString(" "), start, end)
    }
   }
   val span = cue.endMs - cue.startMs
@@ -202,12 +204,13 @@ object Srt {
    val flat = group.joinToString(" ")
    before += letters(flat) + 1
    val end = if (index == groups.lastIndex) cue.endMs else cue.startMs + span * before / (total + 1)
-   cue.slice(bounds[index].first, bounds[index].second, if (lines >= 2) twoLines(group, maxChars) else flat, start, maxOf(end, start + 1)).also { start = it.endMs }
+   cue.slice(bounds[index].first, bounds[index].second, if (lines >= 2) twoLines(group, maxChars, rules, cue.lang) else flat, start, maxOf(end, start + 1)).also { start = it.endMs }
   }
  }
 
- /** Balanced break into two lines when one line is too long. */
- fun twoLines(words: List<String>, maxChars: Int): String {
+ /** Balanced break into two lines when one line is too long; with [rules], also the Netflix
+  * line-break rules ([LineBreaks]). */
+ fun twoLines(words: List<String>, maxChars: Int, rules: Boolean = false, lang: String = ""): String {
   val flat = words.joinToString(" ")
   if (letters(flat) <= maxChars || words.size < 2) return flat
   val total = letters(flat)
@@ -220,13 +223,17 @@ object Srt {
    if (right > maxChars) cost += 1000.0 * (right - maxChars)
    if (clauseEnd.containsMatchIn(words[k])) cost -= 12.0
    if (k == 0 || k == words.size - 2) cost += 25.0
+   if (rules) cost += LineBreaks.cost(words, k, left, right, lang)
    if (cost < bestCost) { bestCost = cost; bestCut = k + 1 }
   }
   return words.subList(0, bestCut).joinToString(" ") + "\n" + words.subList(bestCut, words.size).joinToString(" ")
  }
 }
 
-class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this); BurnStyles.init(this) } }
+class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this); BurnStyles.init(this)
+ // The previous process was closed by Android 17 over its memory limit: say so, and do not resume on its own.
+ if (MemoryWatch.newLimiterExit(this) != null) { MemoryWatch.closedForMemory = true; Sessions.update { it.copy(running = false, status = MemoryWatch.CLOSED_MESSAGE) } }
+} }
 /** Clean-up applied to new cues: filler sounds, digit style and user rules. */
 object Cleanup {
  private val fillerWords = setOf(
@@ -324,11 +331,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),netflixLines=o.optBoolean("netflixLines"))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("netflixLines",o.netflixLines).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
@@ -403,16 +410,27 @@ object Sessions {
  fun replaceCues(cues: List<Cue>, status: String) { edit { cues.filter(Srt::validate).sortedBy(Cue::startMs) }; update { it.copy(resumeMs=null, status=status) } }
  /** Readability timing fix (one undoable step; words untouched); returns what changed. */
  fun fixReadability(maxChars: Int, lines: Int): Readability.Plan {
-  var plan = Readability.Plan(emptyList(), 0, 0, 0)
-  edit { list -> Readability.fix(list, maxChars, lines).also { plan = it }.cues }
+  var plan = Readability.Plan(emptyList(), 0, 0, 0, 0)
+  val o = state.value.options
+  edit { list -> Readability.fix(list, maxChars, lines, Readability.language(o), o.netflixLines).also { plan = it }.cues }
   return plan
+ }
+ /** The Netflix line-break rules on the existing cues (one undoable step); returns how many
+  * cues got a different break. Two voices in one cue keep their lines. */
+ fun rebreakLines(maxChars: Int): Int {
+  var changed = 0
+  edit { list -> list.map { c ->
+   if (c.turn > 0 || c.overlap) c else LineBreaks.rebreak(c.text, maxChars, c.lang).let { t -> if (t != c.text) { changed++; c.copy(text = t) } else c }
+  } }
+  return changed
  }
  /** The doubt marks of [id] cleared: its words were heard and are right. */
  fun confirm(id: String) { edit { list -> list.map { if (it.id == id && it.doubt.isNotEmpty()) it.copy(doubt = emptyList()) else it } } }
  /** Splits every over-long cue; returns how many cues were added. */
  fun splitLong(maxChars: Int, lines: Int): Int {
   var added = 0
-  edit { list -> list.flatMap { c -> Srt.split(c, maxChars, lines).also { added += it.size - 1 } } }
+  val rules = state.value.options.netflixLines
+  edit { list -> list.flatMap { c -> Srt.split(c, maxChars, lines, rules).also { added += it.size - 1 } } }
   return added
  }
  fun delete(id: String) { edit { it.filterNot { c -> c.id==id } } }
@@ -451,7 +469,7 @@ object Sessions {
    if(c.id!=id || w.size<2 || ms<=c.startMs+100 || ms>=c.endMs-100) return@flatMap listOf(c)
    val k=if(c.timed()) (1 until w.size).minByOrNull { kotlin.math.abs(c.startMs+c.words[2*it]-ms) }!!
     else { val total=w.sumOf { it.length+1 }.toDouble(); var acc=0; (1 until w.size).minByOrNull { i -> acc=w.take(i).sumOf { it.length+1 }; kotlin.math.abs(acc/total-(ms-c.startMs).toDouble()/(c.endMs-c.startMs)) }!! }
-   fun lay(part: List<String>) = if(o.lines>=2 && o.maxChars>0) Srt.twoLines(part,o.maxChars) else part.joinToString(" ")
+   fun lay(part: List<String>) = if(o.lines>=2 && o.maxChars>0) Srt.twoLines(part,o.maxChars,o.netflixLines,c.lang) else part.joinToString(" ")
    done=true
    listOf(c.slice(0,k,lay(w.subList(0,k)),c.startMs,ms), c.slice(k,w.size,lay(w.subList(k,w.size)),ms,c.endMs))
   } }

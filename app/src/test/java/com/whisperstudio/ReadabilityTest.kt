@@ -70,6 +70,35 @@ class ReadabilityTest {
   assertNull(Readability.halves(cue(0, 9000, "word")))
  }
 
+ @Test fun limitsFollowTheLanguage() {
+  // 35 letters in 2 s: 17.5 a second, fine in English (20), fast in Russian (17).
+  val text = "абвгд ".repeat(6).trim()
+  val ru = Cue(startMs = 0, endMs = 2000, text = text, lang = "ru")
+  val unknown = Cue(startMs = 5000, endMs = 7000, text = text)
+  assertTrue(Readability.Issue.FAST in Readability.issues(listOf(ru))[ru.id]!!)
+  assertNull(Readability.issues(listOf(unknown))[unknown.id])
+  assertTrue(Readability.Issue.FAST in Readability.issues(listOf(unknown), lang = "ru")[unknown.id]!!)
+  // 40 letters on a line: over Russian's 39 with the standard setting, fine when the user chose 60.
+  val line = Cue(startMs = 0, endMs = 4000, text = "а".repeat(40), lang = "ru")
+  assertEquals(setOf(Readability.Issue.LINE), Readability.issues(listOf(line), 42)[line.id])
+  assertNull(Readability.issues(listOf(line), 60)[line.id])
+  assertNull(Readability.issues(listOf(line.copy(lang = "en")), 42)[line.id])
+  assertNull(Readability.issues(listOf(line), 0)[line.id])
+ }
+
+ @Test fun longLineSpreadsOverTwo() {
+  val c = cue(0, 6000, "This is a rather long single line that will not fit on one")
+  val plan = Readability.fix(listOf(c), 42, 2)
+  assertEquals(1, plan.reflowed)
+  val laid = plan.cues[0].text
+  assertEquals(2, laid.split('\n').size)
+  assertTrue(laid.split('\n').all { it.length <= 42 })
+  assertEquals(Speakers.words(c.text), Speakers.words(laid))
+  assertEquals(c.startMs, plan.cues[0].startMs); assertEquals(c.endMs, plan.cues[0].endMs)
+  // One line a cue: left to «ترتيب الجمل الطويلة».
+  assertEquals(0, Readability.fix(listOf(c), 42, 1).reflowed)
+ }
+
  @Test fun summaryLine() {
   assertEquals("", Readability.summary(emptyList()))
   assertEquals("سهولة القراءة: ممتازة", Readability.summary(listOf(cue(0, 2000, "سطر مريح"))))

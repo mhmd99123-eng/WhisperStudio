@@ -578,7 +578,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   val doubtful = s.cues.count { it.doubt.isNotEmpty() }
   val overlapping = s.cues.count { it.overlap }
   val fixedCount = s.cues.count { it.ai }
-  val hardToRead = remember(s.cues) { Readability.issues(s.cues).size }
+  val hardToRead = remember(s.cues, s.options.maxChars, s.options.language) { Readability.issues(s.cues, s.options.maxChars, Readability.language(s.options)).size }
   if(doubtful>0 || overlapping>0 || fixedCount>0 || hardToRead>0 || s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
    if(s.suggestions.isNotEmpty()) AssistChip(onClick={ suggestionsDialog=true },label={Text("اقتراحات · ${s.suggestions.size}")})
    if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) { overlaps=false; corrected=false; reading=false } },label={Text("مراجعة · $doubtful")})
@@ -600,7 +600,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    val doubtfulCues = s.cues.filter { it.doubt.isNotEmpty() }
    if(doubtfulCues.isNotEmpty()) OutlinedButton(onClick={ refineFor=doubtfulCues },modifier=Modifier.fillMaxWidth()) { Text("تحسين المشكوك فيها بنموذج أكبر (${doubtfulCues.size})") }
   }
-  if(reading && !s.running && hardToRead>0) OutlinedButton(onClick={ readingFix=Readability.fix(s.cues,limit,lines) },modifier=Modifier.fillMaxWidth()) { Text("إصلاح التوقيت ($hardToRead)") }
+  if(reading && !s.running && hardToRead>0) OutlinedButton(onClick={ readingFix=Readability.fix(s.cues,s.options.maxChars,lines,Readability.language(s.options),s.options.netflixLines) },modifier=Modifier.fillMaxWidth()) { Text("إصلاح التوقيت ($hardToRead)") }
   readingFix?.let { plan -> AlertDialog(onDismissRequest={readingFix=null},title={Text("إصلاح توقيت القراءة")},
    text={ Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
     if(plan.changes==0) Text("ما فيه شي يمديني أصلحه تلقائياً: المشاكل الباقية تحتاج تعديل يدوي (مثلاً كلام سريع ما بعده صمت).")
@@ -608,11 +608,12 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      if(plan.extended>0) Text("• ${plan.extended} سطر قصير أو سريع يبقى أطول على الشاشة (في الصمت اللي بعده فقط)")
      if(plan.gapped>0) Text("• ${plan.gapped} سطر لاصق باللي بعده ينفصل عنه بفاصل صغير")
      if(plan.split>0) Text("• ${plan.split} سطر أطول من 7 ثوانٍ ينقسم عند أقرب وقفة")
+     if(plan.reflowed>0) Text("• ${plan.reflowed} سطر أطول من حد لغته يتوزع على سطرين")
      Text("الكلمات ما تتغير، والتوقيت فقط. تقدر تتراجع بـ ↶.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
    } },
-   confirmButton={ if(plan.changes>0) TextButton(onClick={ readingFix=null; Sessions.fixReadability(limit,lines)
-    val left=Readability.issues(Sessions.state.value.cues).size
+   confirmButton={ if(plan.changes>0) TextButton(onClick={ readingFix=null; Sessions.fixReadability(s.options.maxChars,lines)
+    val left=Readability.issues(Sessions.state.value.cues,s.options.maxChars,Readability.language(s.options)).size
     Toast.makeText(context,"أُصلح التوقيت"+(if(left>0) " · باقي $left تحتاج نظرة" else "")+" · ↶ للتراجع",Toast.LENGTH_SHORT).show() }) { Text("إصلاح") } },
    dismissButton={ TextButton(onClick={readingFix=null}) { Text(if(plan.changes>0) "إلغاء" else "حسناً") } }) }
   if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit,lines); Toast.makeText(context,"أُعيد ترتيب الأسطر · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
@@ -1716,7 +1717,7 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
  // Readability problems are listed (and explained on each line) only with their filter on.
- val readIssues = remember(s.cues, readingOnly) { if (readingOnly) Readability.issues(s.cues) else emptyMap() }
+ val readIssues = remember(s.cues, readingOnly, s.options.maxChars, s.options.language) { if (readingOnly) Readability.issues(s.cues, s.options.maxChars, Readability.language(s.options)) else emptyMap() }
  val shown = remember(s.cues, query, reviewOnly, overlapOnly, aiOnly, readIssues) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) && (!aiOnly || it.value.ai) && (!readingOnly || it.value.id in readIssues) } }
  val severalLanguages = remember(s.cues) { s.cues.mapTo(HashSet()) { it.lang }.count { it.isNotEmpty() } > 1 }
  val doubtColor = Color(0xFFFFC069)
@@ -2197,6 +2198,11 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     FilterChip(selected=o.lines==1,onClick={set { it.copy(lines=1) }},enabled=enabled,label={Text("سطر واحد")})
    }
    Hint("سطران: الجملة المتصلة تبقى في مقطع واحد حتى سطرين، ولا تُقسم إلا عند نهاية جملة أو فاصلة أو توقف.")
+   Toggle("تقسيم السطرين بقواعد Netflix","السطر الأطول تحت، وما يبقى فوق كلمة أو كلمتين لحالهم، والقسمة بعد علامات الترقيم أو قبل and/but/of/to…، وما تفصل the عن الاسم ولا I عن الفعل ولا الاسم الأول عن الأخير (القواعد اللغوية للإنجليزي). يتغير مكان كسر السطر فقط، مو الكلمات ولا التوقيت. يطبَّق على التفريغات الجديدة.",
+    o.netflixLines,enabled && o.lines==2) { v -> set { it.copy(netflixLines=v) } }
+   if(o.netflixLines && o.lines==2 && o.maxChars>0 && s.cues.isNotEmpty()) OutlinedButton(enabled=enabled,onClick={
+    val n=Sessions.rebreakLines(o.maxChars)
+    Toast.makeText(context,if(n>0) "تغيّر مكان الكسر في $n مقطع · ↶ للتراجع" else "كل الأسطر مقسومة صح",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) { Text("طبّقها على التفريغ الحالي") }
    Toggle("مرور ثانٍ للأصوات الفائتة","بعد التفريغ يعود للأماكن التي فيها صوت يشبه الكلام ولم يُكتب لها شيء، ويعيد تفريغها بعد رفع الصوت. يضيف وقتاً قليلاً.",o.secondPass,enabled && o.vad) { v -> set { it.copy(secondPass=v) } }
   }
   Section("المتحدثون") {

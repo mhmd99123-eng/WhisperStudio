@@ -196,6 +196,20 @@ account, or audio upload. Internet is used only when downloading a model.
   on the Watch tab plays each doubtful line on repeat with Right / Edit / Next. Burn looks can
   be saved under a name and applied in one tap. A notification says when a transcription ends
   (when the app is not on screen) and opens the Watch tab.
+- **v2.21 Android 17 memory, Netflix line breaks, reading limits per language**: Android 17 gives
+  each app a memory limit from the phone's RAM, lower when the app is not on screen (on an 8 GB
+  phone 3 GB, slowed down from about 90 %). The report now gives the most memory a transcription
+  used (private memory plus swap, what the limit counts; mapped model and audio files are not)
+  against that limit, or says the limit is off when the system shows it; if Android closed the app
+  over the limit, it says so and does not restart the run in the background into the same wall.
+  Optional Netflix line breaks for two-line cues: the longer line at the bottom, no one or two
+  words alone on top, and in English a break after punctuation or before a conjunction or
+  preposition, never after an article, a subject pronoun, an auxiliary or a preposition, nor
+  inside a name; only the place of the break changes (new transcriptions, or "apply to the
+  current transcript", undoable). The readability check follows each cue's language (Netflix:
+  English 20 characters a second and 42 a line, Russian 17 and 39, most others 17 and 42) and
+  marks lines longer than their language allows; "Fix timing" spreads such a line over two when
+  the cue fits.
 
 ## Use
 

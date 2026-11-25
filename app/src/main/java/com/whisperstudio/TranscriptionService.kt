@@ -121,6 +121,13 @@ class TranscriptionService : Service() {
         // so a file that crashes the engine cannot loop forever).
         val prefs = getSharedPreferences("service", MODE_PRIVATE)
         val autoResume = intent == null
+        // Android 17 closed the app over its memory limit: starting again in the background
+        // would hit the same limit, so stop and say so (the user resumes with the app open).
+        if (autoResume && MemoryWatch.closedForMemory) {
+            MemoryWatch.closedForMemory = false
+            notifyMemoryStop()
+            stopSelf(); return START_NOT_STICKY
+        }
         if (autoResume) {
             val attempts = prefs.getInt("auto_resume", 0)
             if (Sessions.state.value.resumeMs == null || attempts >= 3) { stopSelf(); return START_NOT_STICKY }
@@ -198,6 +205,9 @@ class TranscriptionService : Service() {
                 else -> it.copy(running = true, cues = emptyList(), suggestions = emptyList(), progress = 0, report = null, status = "تجهيز الصوت", resumeMs = null)
             }
         }
+        // Memory the run really uses (what Android 17's limit counts), sampled every 2 s.
+        MemoryWatch.reset()
+        val sampler = scope.launch(Dispatchers.IO) { while (true) { MemoryWatch.sample(); kotlinx.coroutines.delay(2000) } }
         worker = scope.launch {
             var failure: Exception? = null
             try {
@@ -216,6 +226,8 @@ class TranscriptionService : Service() {
                     if (ranges != null) emitRefined(final = error == null && !cancelled.get())
                     if (refine != null && !region && error == null && !cancelled.get()) rememberRefineRate(modelName, refine)
                     val smartAdded = if (smartPhase) suggested else 0
+                    sampler.cancel(); MemoryWatch.sample()
+                    val memoryNote = MemoryWatch.reportLine(this@TranscriptionService)
                     Sessions.update {
                         val resume = when { refine != null || bench || diagnose != null -> previousResume; mainDone -> null; else -> it.cues.lastOrNull()?.endMs }
                         val voices = Speakers.summary(it.cues, it.speakers)
@@ -244,7 +256,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus), voices, speakerNote, gapNote, smartNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), voices, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -600,7 +612,8 @@ class TranscriptionService : Service() {
                     override fun onSegment(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val start = clipStart + offsetMs; val end = clipEnd + offsetMs
                         val raw = utf8.toString(Charsets.UTF_8).trim()
-                        val text = Cleanup.apply(raw, settings)
+                        // Netflix line-break rules (optional): only where a two-line cue breaks moves.
+                        val text = Cleanup.apply(raw, settings).let { if (settings.netflixLines && settings.lines >= 2) LineBreaks.rebreak(it, settings.maxChars, language) else it }
                         if (text.isBlank()) return
                         // Each remaining word's source word (removed filler sounds take only their own
                         // timing and marks with them); null when a rule changed the word count.
@@ -733,6 +746,17 @@ class TranscriptionService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("خلصت قائمة الانتظار")
             .setContentText("$ok جاهز" + if (failed > 0) " · $failed ما زبط" else "")
+            .setContentIntent(open).setAutoCancel(true).build())
+    }
+
+    private fun notifyMemoryStop() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val open = PendingIntent.getActivity(this, 8, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        notificationManager.notify(NOTIFICATION_ID + 22, NotificationCompat.Builder(this, DONE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("وقف التفريغ · الذاكرة")
+            .setContentText("تعدّى حد أندرويد للذاكرة · افتح التطبيق واضغط «متابعة»")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(MemoryWatch.CLOSED_MESSAGE))
             .setContentIntent(open).setAutoCancel(true).build())
     }
 

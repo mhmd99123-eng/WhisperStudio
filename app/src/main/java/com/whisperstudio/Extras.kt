@@ -11,7 +11,7 @@ import java.util.Locale
 
 /** Quality report shown when a run finishes: what may need attention, and what to try. */
 object Reports {
- fun of(cues: List<Cue>, nativeStatus: String): String {
+ fun of(cues: List<Cue>, nativeStatus: String, o: Options? = null): String {
   if (cues.isEmpty()) return "لم تُكتب أي مقاطع. ارفع الحساسية أو اختر «همس» في تحسين الصوت."
   val words = cues.sumOf { it.text.split(Regex("\\s+")).count(String::isNotBlank) }
   val doubtful = cues.sumOf { it.doubt.size }
@@ -28,7 +28,7 @@ object Reports {
     share >= 4 -> append("\nنتيجة جيدة. راجع المقاطع المعلَّمة بزر «مراجعة»، أو حسّنها بنموذج أكبر.")
     else -> append("\nنتيجة ممتازة.")
    }
-   append("\n").append(Readability.summary(cues))
+   append("\n").append(Readability.summary(cues, o?.maxChars ?: 0, o?.let(Readability::language).orEmpty()))
   }
  }
 }
