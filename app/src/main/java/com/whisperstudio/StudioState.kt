@@ -232,7 +232,7 @@ object Srt {
  }
 }
 
-class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this); BurnStyles.init(this)
+class StudioApp : Application() { override fun onCreate() { super.onCreate(); CrashLog.install(this); Sessions.init(this); Models.init(this); BurnStyles.init(this)
  // The previous process was closed by Android 17 over its memory limit: say so, and do not resume on its own.
  if (MemoryWatch.newLimiterExit(this) != null) { MemoryWatch.closedForMemory = true; Sessions.update { it.copy(running = false, status = MemoryWatch.CLOSED_MESSAGE) } }
 } }

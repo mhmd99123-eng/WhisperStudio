@@ -264,6 +264,22 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  val burn by Burns.state.collectAsStateWithLifecycle()
  val performance by Performance.on.collectAsStateWithLifecycle()
  var tab by rememberSaveable { mutableStateOf(Tab.Transcribe) }
+ // The app crashed last time: show what happened, to copy and send.
+ val crashContext = LocalContext.current
+ var crash by remember { mutableStateOf(CrashLog.take(crashContext)) }
+ crash?.let { report -> AlertDialog(onDismissRequest = { crash = null }, title = { Text("التطبيق طاح آخر مرة") },
+  text = { Column {
+   Text("انسخ التقرير وأرسله، عشان أعرف وين الخلل بالضبط.", style = MaterialTheme.typography.bodySmall)
+   Spacer(Modifier.height(8.dp))
+   Box(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+     Text(report, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace))
+    }
+   }
+  } },
+  confirmButton = { TextButton(onClick = { (crashContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Crash", report))
+   Toast.makeText(crashContext, "نُسخ التقرير", Toast.LENGTH_SHORT).show() }) { Text("نسخ") } },
+  dismissButton = { TextButton(onClick = { crash = null }) { Text("تم") } }) }
  // A subtitle file shared to the app opens the burn screen.
  val burnRequest by Navigation.burn.collectAsStateWithLifecycle()
  LaunchedEffect(burnRequest) { if (burnRequest > 0) tab = Tab.Burn }
@@ -1006,9 +1022,12 @@ private class CueTimeline(private val cues: List<Cue>) {
  var pick by remember { mutableStateOf(false) }
  var extraBefore by remember(c.id) { mutableLongStateOf(0L) }
  var extraAfter by remember(c.id) { mutableLongStateOf(0L) }
+ var more by rememberSaveable { mutableStateOf(false) }
  val pad = PaddingValues(horizontal = 4.dp)
+ // At most about two fifths of the screen, scrolling inside, so the player and the list keep room.
+ val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.42f).dp
  Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
    Row(verticalAlignment = Alignment.CenterVertically) {
     Text("مراجعة سريعة · باقي $left · ${range(c.startMs, c.endMs)}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
     TextButton(onClick = onClose) { Text("إنهاء") }
@@ -1033,8 +1052,11 @@ private class CueTimeline(private val cues: List<Cue>) {
     }
     Button(enabled = model != null && !s.running, onClick = { model?.let { onAsk(it, extraBefore, extraAfter) } }) { Text("اسأل") }
    }
+   TextButton(onClick = { more = !more }, contentPadding = pad) {
+    Text((if (more) "إخفاء التوسيع والدمج ▴" else "توسيع ودمج ▾") + if (extraBefore + extraAfter > 0) " · قبل ${extraBefore / 1000}ث · بعد ${extraAfter / 1000}ث" else "")
+   }
    // Seconds added on each side are read and taken too (for a word cut at the edge).
-   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+   if (more) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
     OutlinedButton(onClick = { extraBefore = (extraBefore + 1000).coerceAtMost(5000) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("+ ثانية قبل") }
     Text(if (extraBefore == 0L && extraAfter == 0L) "السطر فقط" else "قبل ${extraBefore / 1000}ث · بعد ${extraAfter / 1000}ث",
      style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clickable { extraBefore = 0L; extraAfter = 0L })
@@ -1059,12 +1081,14 @@ private class CueTimeline(private val cues: List<Cue>) {
    }
    // Join the line (with the model's words, when taken from here) to a neighbour.
    val withAnswer = mine != null && mine.after != null && !mine.running
-   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    OutlinedButton(onClick = { onTake(-1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع السابق") }
-    OutlinedButton(onClick = { onTake(1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع التالي") }
+   if (more) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+     OutlinedButton(onClick = { onTake(-1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع السابق") }
+     OutlinedButton(onClick = { onTake(1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع التالي") }
+    }
+    Text((if (withAnswer) "كلام ${mine?.model}" else "كلام السطر") + " يصير آخر السطر السابق، أو أول السطر التالي",
+     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
    }
-   Text((if (withAnswer) "كلام ${mine?.model}" else "كلام السطر") + " يصير آخر السطر السابق، أو أول السطر التالي",
-    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
   }
  }
 }
@@ -1817,13 +1841,13 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  var seen by remember { mutableIntStateOf(s.cues.size) }
  LaunchedEffect(s.cues.size) {
   val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-  if (s.running && query.isEmpty() && s.cues.isNotEmpty() && lastVisible >= seen - 2) list.animateScrollToItem(s.cues.lastIndex)
+  if (s.running && query.isEmpty() && s.cues.isNotEmpty() && lastVisible >= seen - 2) followTo(list, s.cues.lastIndex)
   seen = s.cues.size
  }
  if (follow) {
   val timeline = remember(s.cues) { CueTimeline(s.cues) }
   val active by remember(timeline) { derivedStateOf { timeline.indexAt(position.value) } }
-  LaunchedEffect(active) { if (active >= 0 && !list.isScrollInProgress) list.animateScrollToItem((active - 1).coerceAtLeast(0)) }
+  LaunchedEffect(active) { if (active >= 0 && !list.isScrollInProgress) followTo(list, (active - 1).coerceAtLeast(0)) }
  }
  if(s.cues.isEmpty()) Box(modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
   Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "ستظهر الترجمة هنا بعد التفريغ.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1856,6 +1880,12 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  }
  editing?.let { c -> CueEditor(c,s.speakers,onDismiss={editing=null},onSave={Sessions.edit(it);editing=null},onDelete={Sessions.delete(c.id);editing=null},onMerge={Sessions.merge(c.id);editing=null},canMerge=s.cues.lastOrNull()?.id!=c.id,
   onRefine=onRefine?.let { f -> { editing=null; f(c) } }) }
+}
+/** Scrolls the list to [index] (kept inside the list); a list with no room to scroll is left as it is. */
+private suspend fun followTo(list: androidx.compose.foundation.lazy.LazyListState, index: Int) {
+ val count = list.layoutInfo.totalItemsCount
+ if (count == 0 || list.layoutInfo.viewportSize.height <= 0) return
+ try { list.animateScrollToItem(index.coerceIn(0, count - 1)) } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e }
 }
 private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val doubt = c.doubt.toHashSet()

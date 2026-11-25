@@ -217,6 +217,10 @@ account, or audio upload. Internet is used only when downloading a model.
   time, never into its neighbour. The answer shows in the card with the changed words marked:
   take it, keep the original, or join the line (as answered, or as it is) to the line before
   (its words at the end) or after (its words at the start). One undoable step each.
+- **v2.23 crash report, safer quick review**: when the app crashes (or Android closes it for not
+  responding), the report is kept and shown at the next start to copy and send. The quick-review
+  card takes at most about two fifths of the screen and scrolls inside, widening and merging sit
+  behind "توسيع ودمج", and the transcript list no longer scrolls itself when it has no room.
 
 ## Use
 
