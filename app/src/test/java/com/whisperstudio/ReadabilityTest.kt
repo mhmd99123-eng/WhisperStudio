@@ -1,0 +1,78 @@
+package com.whisperstudio
+import org.junit.Assert.*
+import org.junit.Test
+
+class ReadabilityTest {
+ private fun cue(start: Long, end: Long, text: String, words: List<Int> = emptyList(), doubt: List<Int> = emptyList()) =
+  Cue(startMs = start, endMs = end, text = text, words = words, doubt = doubt)
+
+ @Test fun findsEachKindOfProblem() {
+  val short = cue(0, 400, "نعم")
+  val fast = cue(2000, 3000, "هذه جملة طويلة جداً تقال بسرعة كبيرة")
+  val tight = cue(5000, 7000, "أول")
+  val next = cue(7020, 9000, "ثاني")
+  val long = cue(10_000, 18_000, "كلام كثير يستمر طويلاً على الشاشة")
+  val fine = cue(20_000, 22_000, "سطر مريح")
+  val found = Readability.issues(listOf(short, fast, tight, next, long, fine))
+  assertEquals(setOf(Readability.Issue.SHORT), found[short.id])
+  assertTrue(Readability.Issue.FAST in found[fast.id]!!)
+  assertEquals(setOf(Readability.Issue.TIGHT), found[tight.id])
+  assertEquals(setOf(Readability.Issue.LONG), found[long.id])
+  assertNull(found[fine.id]); assertNull(found[next.id])
+ }
+
+ @Test fun twoVoicesAtOnceAreNotTight() {
+  val a = cue(0, 4000, "صوت أول"); val b = cue(2000, 5000, "صوت ثاني")
+  assertTrue(Readability.issues(listOf(a, b)).isEmpty())
+  assertEquals(listOf(a, b), Readability.fix(listOf(a, b)).cues)
+ }
+
+ @Test fun shortLinesStayLongerButNeverReachTheNext() {
+  val a = cue(0, 400, "نعم"); val b = cue(600, 2000, "ثم ماذا")
+  val plan = Readability.fix(listOf(a, b))
+  assertEquals(600 - Readability.GAP_MS, plan.cues[0].endMs)
+  assertEquals(a.text, plan.cues[0].text)
+  val alone = Readability.fix(listOf(cue(0, 400, "نعم"), cue(5000, 6000, "بعد")))
+  assertEquals(Readability.MIN_MS, alone.cues[0].endMs)
+  assertEquals(1, alone.extended)
+ }
+
+ @Test fun touchingLinesGetTheGap() {
+  val plan = Readability.fix(listOf(cue(0, 2000, "أول سطر"), cue(2010, 4000, "ثاني سطر")))
+  assertEquals(2010 - Readability.GAP_MS, plan.cues[0].endMs)
+  assertEquals(1, plan.gapped)
+  assertTrue(Readability.issues(plan.cues).isEmpty())
+ }
+
+ @Test fun longLinesSplitAtThePauseKeepingEveryWord() {
+  // Six words; a clear pause between the third and fourth.
+  val words = listOf(0, 800, 900, 1700, 1800, 3000, 4500, 5300, 5400, 6300, 6400, 7900)
+  val c = cue(10_000, 18_000, "one two three four five six", words, doubt = listOf(1, 4))
+  val plan = Readability.fix(listOf(c))
+  assertEquals(1, plan.split)
+  val (a, b) = plan.cues
+  assertEquals("one two three", a.text); assertEquals("four five six", b.text)
+  assertEquals(13_000L, a.endMs); assertEquals(14_500L, b.startMs); assertEquals(18_000L, b.endMs)
+  assertEquals(listOf(1), a.doubt); assertEquals(listOf(1), b.doubt)
+  assertEquals(listOf(0, 800, 900, 1700, 1800, 3000), a.words)
+  assertEquals(listOf(0, 800, 900, 1800, 1900, 3400), b.words)
+  assertNotEquals(a.id, b.id)
+ }
+
+ @Test fun splitWithoutTimingAndVoices() {
+  val c = Cue(startMs = 0, endMs = 9000, text = "aa bb cc dd", speaker = 1, speaker2 = 2, turn = 3)
+  val (a, b) = Readability.halves(c)!!
+  assertEquals("aa bb", a.text); assertEquals("cc dd", b.text)
+  assertEquals(0, a.turn); assertEquals(1, a.speaker)
+  assertEquals(1, b.turn); assertEquals(2, b.speaker2); assertEquals(1, b.speaker)
+  // An assistant correction is left whole, and so is a single word.
+  assertNull(Readability.halves(c.copy(before = "x")))
+  assertNull(Readability.halves(cue(0, 9000, "word")))
+ }
+
+ @Test fun summaryLine() {
+  assertEquals("", Readability.summary(emptyList()))
+  assertEquals("سهولة القراءة: ممتازة", Readability.summary(listOf(cue(0, 2000, "سطر مريح"))))
+  assertTrue(Readability.summary(listOf(cue(0, 300, "x"))).contains("قصير 1"))
+ }
+}

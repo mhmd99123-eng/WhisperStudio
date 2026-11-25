@@ -51,6 +51,7 @@ class TranscriptionService : Service() {
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
         private const val CHANNEL = "transcription"
+        private const val DONE_CHANNEL = "transcription_done"
         private const val NOTIFICATION_ID = 1
         private val engineLock = Mutex()
         private val engineCancellationLock = Any()
@@ -104,6 +105,8 @@ class TranscriptionService : Service() {
         notificationManager.createNotificationChannel(
             NotificationChannel(CHANNEL, "التفريغ", NotificationManager.IMPORTANCE_LOW)
         )
+        // Finished jobs get their own channel with a sound (the progress one stays quiet).
+        notificationManager.createNotificationChannel(NotificationChannel(DONE_CHANNEL, "انتهاء التفريغ", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -257,6 +260,8 @@ class TranscriptionService : Service() {
                         it.copy(queueDone = it.queueDone + QueueDone(it.name, it.project, error == null && !cancelled.get(), note))
                     }
                     val continueQueue = queued && !cancelled.get()
+                    // A single full transcription that ended on its own: say so (the user may be away).
+                    if (!queued && refine == null && !region && !speakersOnly && !bench && diagnose == null && !cancelled.get()) notifyDone(error)
                     try {
                         withContext(Dispatchers.IO) { Sessions.save() }
                     } finally {
@@ -724,10 +729,25 @@ class TranscriptionService : Service() {
         val done = Sessions.state.value.queueDone
         val ok = done.count { it.ok }; val failed = done.size - ok
         val open = PendingIntent.getActivity(this, 6, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        notificationManager.notify(NOTIFICATION_ID + 20, NotificationCompat.Builder(this, CHANNEL)
+        notificationManager.notify(NOTIFICATION_ID + 20, NotificationCompat.Builder(this, DONE_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("خلصت قائمة الانتظار")
             .setContentText("$ok جاهز" + if (failed > 0) " · $failed ما زبط" else "")
+            .setContentIntent(open).setAutoCancel(true).build())
+    }
+
+    private fun notifyDone(error: Throwable?) {
+        if (Navigation.onScreen) return
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val s = Sessions.state.value
+        val noSpeech = error != null && error.message.orEmpty().startsWith("No speech found")
+        val open = PendingIntent.getActivity(this, 7, Intent(this, MainActivity::class.java).putExtra(Navigation.OPEN_WATCH, error == null)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val doubtful = s.cues.count { it.doubt.isNotEmpty() }
+        notificationManager.notify(NOTIFICATION_ID + 21, NotificationCompat.Builder(this, DONE_CHANNEL)
+            .setSmallIcon(if (error == null) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
+            .setContentTitle(when { error == null -> "خلص التفريغ · راجع"; noSpeech -> "ما لقيت كلام في الملف"; else -> "ما زبط التفريغ" })
+            .setContentText(s.name + if (error == null) " · ${s.cues.size} سطر" + (if (doubtful > 0) " · $doubtful للمراجعة" else "") else "")
             .setContentIntent(open).setAutoCancel(true).build())
     }
 

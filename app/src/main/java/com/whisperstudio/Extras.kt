@@ -28,6 +28,7 @@ object Reports {
     share >= 4 -> append("\nنتيجة جيدة. راجع المقاطع المعلَّمة بزر «مراجعة»، أو حسّنها بنموذج أكبر.")
     else -> append("\nنتيجة ممتازة.")
    }
+   append("\n").append(Readability.summary(cues))
   }
  }
 }

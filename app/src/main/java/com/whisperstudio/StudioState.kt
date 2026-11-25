@@ -226,7 +226,7 @@ object Srt {
  }
 }
 
-class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this) } }
+class StudioApp : Application() { override fun onCreate() { super.onCreate(); Sessions.init(this); Models.init(this); BurnStyles.init(this) } }
 /** Clean-up applied to new cues: filler sounds, digit style and user rules. */
 object Cleanup {
  private val fillerWords = setOf(
@@ -401,6 +401,14 @@ object Sessions {
  }
  /** Replaces the cues with subtitles imported from a file (e.g. a translation). */
  fun replaceCues(cues: List<Cue>, status: String) { edit { cues.filter(Srt::validate).sortedBy(Cue::startMs) }; update { it.copy(resumeMs=null, status=status) } }
+ /** Readability timing fix (one undoable step; words untouched); returns what changed. */
+ fun fixReadability(maxChars: Int, lines: Int): Readability.Plan {
+  var plan = Readability.Plan(emptyList(), 0, 0, 0)
+  edit { list -> Readability.fix(list, maxChars, lines).also { plan = it }.cues }
+  return plan
+ }
+ /** The doubt marks of [id] cleared: its words were heard and are right. */
+ fun confirm(id: String) { edit { list -> list.map { if (it.id == id && it.doubt.isNotEmpty()) it.copy(doubt = emptyList()) else it } } }
  /** Splits every over-long cue; returns how many cues were added. */
  fun splitLong(maxChars: Int, lines: Int): Int {
   var added = 0

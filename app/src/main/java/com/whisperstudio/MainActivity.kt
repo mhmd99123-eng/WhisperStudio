@@ -75,6 +75,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.*
+import kotlin.math.roundToInt
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -82,7 +83,12 @@ class MainActivity: ComponentActivity() {
  private val mediaPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { pendingShare?.let { receive(it) }; pendingShare = null }
  private var pendingShare: Intent? = null
 
- override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShare(intent) }
+ override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openRequested(intent); handleShare(intent) }
+ override fun onStart() { super.onStart(); Navigation.onScreen = true }
+ override fun onStop() { Navigation.onScreen = false; super.onStop() }
+ private fun openRequested(intent: Intent?) {
+  if (intent?.getBooleanExtra(Navigation.OPEN_WATCH, false) == true) { Navigation.watch.value++; intent.removeExtra(Navigation.OPEN_WATCH) }
+ }
 
  /** Files shared to the app: one opens as a new project, several go to the queue. */
  private fun handleShare(intent: Intent?) {
@@ -150,7 +156,7 @@ class MainActivity: ComponentActivity() {
 
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
-  if (savedInstanceState == null) handleShare(intent)
+  if (savedInstanceState == null) { openRequested(intent); handleShare(intent) }
   setContent {
    MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF9EBBFF),secondary=Color(0xFF83D4BC),background=Color(0xFF10131C),surface=Color(0xFF181D29),surfaceVariant=Color(0xFF222838))) {
     // The interface is Arabic; keep it right-to-left even on an English system locale.
@@ -161,7 +167,14 @@ class MainActivity: ComponentActivity() {
 }
 
 /** Requests from outside the screens (a shared subtitle file): each increment opens the burn tab. */
-internal object Navigation { val burn = kotlinx.coroutines.flow.MutableStateFlow(0) }
+internal object Navigation {
+ val burn = kotlinx.coroutines.flow.MutableStateFlow(0)
+ /** The "transcription finished" notification was tapped: open the Watch tab to review. */
+ val watch = kotlinx.coroutines.flow.MutableStateFlow(0)
+ const val OPEN_WATCH = "openWatch"
+ /** The app is on screen (no need to notify what the user can see). */
+ @Volatile var onScreen = false
+}
 
 private enum class Tab(val label: String) { Transcribe("تفريغ"), Watch("مشاهدة"), Burn("حرق"), Models("النماذج"), Settings("الإعدادات") }
 
@@ -174,28 +187,28 @@ private val languages = listOf(
  "so" to "Soomaali", "tl" to "Tagalog", "vi" to "Tiếng Việt", "th" to "ไทย", "az" to "Azərbaycan", "kk" to "Қазақ", "uz" to "Oʻzbek"
 )
 private fun languageName(code: String) = languages.firstOrNull { it.first == code }?.second ?: code
-/** One-tap setups: model preference, mode and audio preparation together. */
-/** [smart] / [keepAll] null leave that choice as it is. Sensitivity 3 is "very high". */
-private class Preset(val name: String, val note: String, val models: List<String>, val quality: Int, val noise: Int, val boost: Boolean, val sensitivity: Int, val smart: Boolean? = null, val keepAll: Boolean? = null)
-private val smallModels = listOf("ggml-small-q8_0.bin","ggml-small-q5_1.bin","ggml-small.bin","ggml-base-q8_0.bin","ggml-base-q5_1.bin")
+/** One-tap setups, from measurements on the regression scenarios (talk, whispers, quiet voice,
+ * music under talk, overlapping voices, whispers in a room): Parakeet Ultra at medium
+ * sensitivity was best overall; the whisper boost helps only whispers and rooms; gap fill,
+ * "skip nothing" and higher sensitivity gave no gain and worse timing. Smart transcription
+ * re-reads the doubtful lines with Turbo as suggestions to listen to before accepting. */
+private class Preset(val name: String, val note: String, val boost: Boolean, val smart: Boolean)
+/** Ultra first, then the other Parakeet, then Turbo for when neither is installed. */
+private val presetModels = listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin") + Models.turbo
 private val presets = listOf(
- Preset("سريع","أسرع نتيجة بجودة جيدة",smallModels,0,0,false,1,keepAll=false),
- Preset("جودة عالية","أدق نموذج متاح · متوازن",listOf("ggml-large-v3-turbo-q8_0.bin","ggml-large-v3-turbo-q5_0.bin","ggml-large-v3-q5_0.bin","ggml-medium-q8_0.bin","ggml-small.bin","ggml-small-q8_0.bin"),1,0,false,1),
- Preset("تفريغ ذكي","Small للملف كله، وTurbo يعيد المشكوك فيه كاقتراحات",smallModels,1,0,false,1,smart=true),
- Preset("همس وأصوات واطية","تقوية الهمس + حساسية عالية + مرور ثانٍ",listOf(),1,0,true,2),
- Preset("ضوضاء","إزالة الضوضاء الثابتة + مرور ثانٍ",listOf(),1,1,false,1),
- Preset("همس مع ضوضاء","إزالة الضوضاء ثم تقوية الهمس + مرور ثانٍ",listOf(),1,1,true,2),
- Preset("موسيقى وضوضاء قوية","تنقية بالذكاء الاصطناعي + مرور ثانٍ",listOf(),1,2,false,1),
- Preset("الحالات الصعبة","همس + ضوضاء + حساسية عالية جداً + تفريغ ذكي",smallModels,1,1,true,3,smart=true),
- Preset("لا يفوّت شيئاً","يفرّغ حتى ما ظنه Silero صمتاً، والتوقيت مضبوط · أبطأ",listOf(),1,0,true,3,keepAll=true),
+ Preset("فيلم عادي","Ultra · حساسية متوسطة · الأفضل لأغلب الفيديوهات",boost=false,smart=false),
+ Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس · للهمس والغرف فقط",boost=true,smart=false),
+ Preset("تفريغ ذكي","Ultra للملف كله، وTurbo يعيد قراءة المشكوك فيه كاقتراحات تسمعها قبل القبول",boost=false,smart=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
 private fun applyPreset(p: Preset): String? {
  val installed = Models.files.value
- val model = p.models.firstOrNull { it in installed }
- Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = p.quality, noise = p.noise, boost = p.boost, sensitivity = p.sensitivity, secondPass = true, vad = true, smart = p.smart ?: s.options.smart, keepAll = p.keepAll ?: s.options.keepAll)) }
- if (p.smart == true && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
- return p.models.firstOrNull()?.takeIf { it !in installed && p.models.indexOf(model ?: "") != 0 }?.let { Models.label(it) }
+ val model = presetModels.firstOrNull { it in installed }
+ Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = 1, noise = 0, boost = p.boost, sensitivity = 1,
+  secondPass = true, vad = true, keepAll = false, gapFill = false, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
+ if (presetModels.first() !in installed) return Models.label(presetModels.first())
+ if (p.smart && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
+ return null
 }
 /** Noise handling choices; the whisper boost combines with any of them. */
 private val noiseChoices = listOf("بدون", "عادي", "ذكاء اصطناعي")
@@ -254,6 +267,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  // A subtitle file shared to the app opens the burn screen.
  val burnRequest by Navigation.burn.collectAsStateWithLifecycle()
  LaunchedEffect(burnRequest) { if (burnRequest > 0) tab = Tab.Burn }
+ val watchRequest by Navigation.watch.collectAsStateWithLifecycle()
+ LaunchedEffect(watchRequest) { if (watchRequest > 0) { tab = Tab.Watch; Navigation.watch.value = 0 } }
  // After a whole burn: the original goes to the trash once the user allows it (Android asks,
  // unless the app may manage media).
  val studioContext = LocalContext.current
@@ -510,6 +525,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   var reviewing by rememberSaveable { mutableStateOf(false) }
   var overlaps by rememberSaveable { mutableStateOf(false) }
   var corrected by rememberSaveable { mutableStateOf(false) }
+  var reading by rememberSaveable { mutableStateOf(false) }
+  var readingFix by remember { mutableStateOf<Readability.Plan?>(null) }
   var assistantDialog by remember { mutableStateOf(false) }
   var notesDialog by remember { mutableStateOf(false) }
   val assistant by Assistant.state.collectAsStateWithLifecycle()
@@ -561,11 +578,13 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   val doubtful = s.cues.count { it.doubt.isNotEmpty() }
   val overlapping = s.cues.count { it.overlap }
   val fixedCount = s.cues.count { it.ai }
-  if(doubtful>0 || overlapping>0 || fixedCount>0 || s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+  val hardToRead = remember(s.cues) { Readability.issues(s.cues).size }
+  if(doubtful>0 || overlapping>0 || fixedCount>0 || hardToRead>0 || s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
    if(s.suggestions.isNotEmpty()) AssistChip(onClick={ suggestionsDialog=true },label={Text("اقتراحات · ${s.suggestions.size}")})
-   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) { overlaps=false; corrected=false } },label={Text("مراجعة · $doubtful")})
-   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) { reviewing=false; corrected=false } },label={Text("تداخل · $overlapping")})
-   if(fixedCount>0 || corrected) FilterChip(selected=corrected,onClick={corrected=!corrected; if(corrected) { reviewing=false; overlaps=false } },label={Text("مصحّح · $fixedCount")})
+   if(doubtful>0 || reviewing) FilterChip(selected=reviewing,onClick={reviewing=!reviewing; if(reviewing) { overlaps=false; corrected=false; reading=false } },label={Text("مراجعة · $doubtful")})
+   if(overlapping>0 || overlaps) FilterChip(selected=overlaps,onClick={overlaps=!overlaps; if(overlaps) { reviewing=false; corrected=false; reading=false } },label={Text("تداخل · $overlapping")})
+   if(fixedCount>0 || corrected) FilterChip(selected=corrected,onClick={corrected=!corrected; if(corrected) { reviewing=false; overlaps=false; reading=false } },label={Text("مصحّح · $fixedCount")})
+   if(hardToRead>0 || reading) FilterChip(selected=reading,onClick={reading=!reading; if(reading) { reviewing=false; overlaps=false; corrected=false } },label={Text("قراءة · $hardToRead")})
   }
   if(s.speakers.isNotEmpty() && s.cues.isNotEmpty()) SpeakerBar(s) { speakersDialog=true }
   if(searching) {
@@ -581,11 +600,26 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    val doubtfulCues = s.cues.filter { it.doubt.isNotEmpty() }
    if(doubtfulCues.isNotEmpty()) OutlinedButton(onClick={ refineFor=doubtfulCues },modifier=Modifier.fillMaxWidth()) { Text("تحسين المشكوك فيها بنموذج أكبر (${doubtfulCues.size})") }
   }
+  if(reading && !s.running && hardToRead>0) OutlinedButton(onClick={ readingFix=Readability.fix(s.cues,limit,lines) },modifier=Modifier.fillMaxWidth()) { Text("إصلاح التوقيت ($hardToRead)") }
+  readingFix?.let { plan -> AlertDialog(onDismissRequest={readingFix=null},title={Text("إصلاح توقيت القراءة")},
+   text={ Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    if(plan.changes==0) Text("ما فيه شي يمديني أصلحه تلقائياً: المشاكل الباقية تحتاج تعديل يدوي (مثلاً كلام سريع ما بعده صمت).")
+    else {
+     if(plan.extended>0) Text("• ${plan.extended} سطر قصير أو سريع يبقى أطول على الشاشة (في الصمت اللي بعده فقط)")
+     if(plan.gapped>0) Text("• ${plan.gapped} سطر لاصق باللي بعده ينفصل عنه بفاصل صغير")
+     if(plan.split>0) Text("• ${plan.split} سطر أطول من 7 ثوانٍ ينقسم عند أقرب وقفة")
+     Text("الكلمات ما تتغير، والتوقيت فقط. تقدر تتراجع بـ ↶.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+   } },
+   confirmButton={ if(plan.changes>0) TextButton(onClick={ readingFix=null; Sessions.fixReadability(limit,lines)
+    val left=Readability.issues(Sessions.state.value.cues).size
+    Toast.makeText(context,"أُصلح التوقيت"+(if(left>0) " · باقي $left تحتاج نظرة" else "")+" · ↶ للتراجع",Toast.LENGTH_SHORT).show() }) { Text("إصلاح") } },
+   dismissButton={ TextButton(onClick={readingFix=null}) { Text(if(plan.changes>0) "إلغاء" else "حسناً") } }) }
   if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit,lines); Toast.makeText(context,"أُعيد ترتيب الأسطر · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
    Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
   if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,aiOnly=corrected,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
+  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,aiOnly=corrected,readingOnly=reading,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  if(showProjects) ProjectsDialog(s,onDismiss={showProjects=false},onNew={ showProjects=false; picker.launch(arrayOf("video/*","audio/*")) })
@@ -808,6 +842,11 @@ private object Playback {
  /** Waveform timeline under the player. */
  val timeline = kotlinx.coroutines.flow.MutableStateFlow(true)
  var seek: ((Long) -> Unit)? = null
+ /** Seek and play. */
+ var playAt: ((Long) -> Unit)? = null
+ var pause: (() -> Unit)? = null
+ /** Quick review: this stretch (start, end ms) plays over and over. */
+ val hold = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, Long>?>(null)
  /** Requested from another tab before the player exists. */
  var pendingSeek: Long? = null
  /** Stretch picked to transcribe on its own (start, end ms). */
@@ -862,10 +901,34 @@ private class CueTimeline(private val cues: List<Cue>) {
  var tools by rememberSaveable { mutableStateOf(true) }
  var suggestionsDialog by remember { mutableStateOf(false) }
  if (suggestionsDialog) SuggestionsDialog(s, onDismiss = { suggestionsDialog = false }, onPlay = { suggestionsDialog = false; Playback.seek?.invoke(it) })
+ // Quick review: each doubtful line in turn, on repeat, to confirm, fix or skip.
+ var quickId by remember { mutableStateOf<String?>(null) }
+ val doubtfulCues = remember(s.cues) { s.cues.filter { it.doubt.isNotEmpty() } }
+ val quickCue = quickId?.let { id -> s.cues.firstOrNull { it.id == id } }
+ val context = LocalContext.current
+ fun review(c: Cue?) {
+  quickId = c?.id
+  if (c == null) { Playback.hold.value = null; Playback.pause?.invoke(); return }
+  val from = (c.startMs - 200).coerceAtLeast(0)
+  Playback.hold.value = from to c.endMs + 200
+  Playback.playAt?.invoke(from)
+ }
+ fun nextAfter(c: Cue) = doubtfulCues.firstOrNull { it.id != c.id && (it.startMs > c.startMs || (it.startMs == c.startMs && s.cues.indexOf(it) > s.cues.indexOf(c))) }
+ fun advance(c: Cue) { val next = nextAfter(c); review(next); if (next == null) Toast.makeText(context, "خلصت المراجعة السريعة", Toast.LENGTH_SHORT).show() }
+ // The line went away (deleted, undone, a new transcription): stop.
+ LaunchedEffect(quickId, quickCue == null) { if (quickId != null && quickCue == null) { Playback.hold.value = null; quickId = null } }
+ DisposableEffect(Unit) { onDispose { Playback.hold.value = null } }
+ var quickEditing by remember { mutableStateOf<Cue?>(null) }
+ quickEditing?.let { c -> CueEditor(c,s.speakers,onDismiss={ quickEditing=null; review(c) },
+  // Saved: the line was looked at, so its doubt marks go (one undo step); it plays again to check.
+  onSave={ val r=it.copy(doubt=emptyList()); Sessions.edit(r); quickEditing=null; review(r) },
+  onDelete={ val next=nextAfter(c); Sessions.delete(c.id); quickEditing=null; review(next) },onMerge={Sessions.merge(c.id);quickEditing=null},canMerge=s.cues.lastOrNull()?.id!=c.id) }
  Column(modifier) {
   MediaPlayer(s)
   RegionBar(s)
-  androidx.compose.animation.AnimatedVisibility(visible=tools) {
+  if (quickCue != null) QuickReviewCard(quickCue, left = doubtfulCues.size, onAgain = { review(quickCue) }, onRight = { Sessions.confirm(quickCue.id); advance(quickCue) },
+   onEdit = { Playback.pause?.invoke(); quickEditing = quickCue }, onNext = { advance(quickCue) }, onClose = { review(null) })
+  androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null) {
    Column {
     PlaybackTools(s, onBurn)
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
@@ -877,6 +940,8 @@ private class CueTimeline(private val cues: List<Cue>) {
      Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
      TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
     }
+    if (doubtfulCues.isNotEmpty() && !s.running) OutlinedButton(onClick = { review(doubtfulCues.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: doubtfulCues.first()) },
+     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
    }
   }
   var pulled by remember { mutableFloatStateOf(0f) }
@@ -899,6 +964,27 @@ private class CueTimeline(private val cues: List<Cue>) {
   if(s.cues.isEmpty()) Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول",
    modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)
   else CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
+ }
+}
+
+/** One doubtful line under review: it plays on repeat while the user decides. */
+@Composable private fun QuickReviewCard(c: Cue, left: Int, onAgain: ()->Unit, onRight: ()->Unit, onEdit: ()->Unit, onNext: ()->Unit, onClose: ()->Unit) {
+ Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   Row(verticalAlignment = Alignment.CenterVertically) {
+    Text("مراجعة سريعة · باقي $left · ${range(c.startMs, c.endMs)}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+    TextButton(onClick = onClose) { Text("إنهاء") }
+   }
+   Text(highlightDoubt(c, Color(0xFFFFC069)), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
+   Text("السطر يعيد نفسه · المسطّر هو اللي النموذج شاك فيه", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val pad = PaddingValues(horizontal = 4.dp)
+    OutlinedButton(onClick = onAgain, contentPadding = pad, modifier = Modifier.weight(0.7f)) { Text("↺") }
+    Button(onClick = onRight, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("صح") }
+    OutlinedButton(onClick = onEdit, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("عدّل") }
+    OutlinedButton(onClick = onNext, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("التالي") }
+   }
+  }
  }
 }
 
@@ -1293,6 +1379,29 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      FilterChip(selected=o.secondScale<0.9f,onClick={ set { it.copy(secondScale=if(it.secondScale<0.9f) 1f else 0.85f) } },label={Text("أصغر")})
     }
     Text("الشكل",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+    // Saved looks: one tap applies a whole style (font, colours, size, box, place).
+    val styles by BurnStyles.list.collectAsStateWithLifecycle()
+    var savingStyle by remember { mutableStateOf(false) }
+    var managingStyles by remember { mutableStateOf(false) }
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+     if(styles.isNotEmpty()) Text("ستايلاتي",style=MaterialTheme.typography.bodySmall)
+     styles.forEach { st -> FilterChip(selected=BurnStyles.isOn(st,o),enabled=!burn.running,onClick={ set { BurnStyles.applyTo(st,it) } },label={Text(st.name)}) }
+     AssistChip(enabled=!burn.running,onClick={savingStyle=true},label={Text(if(styles.isEmpty()) "+ احفظ هذا الشكل كستايل" else "+ حفظ")})
+     if(styles.isNotEmpty()) AssistChip(onClick={managingStyles=true},label={Text("حذف…")})
+    }
+    if(savingStyle) {
+     var name by remember { mutableStateOf("ستايل ${styles.size+1}") }
+     val exists = styles.any { it.name==name.trim() }
+     AlertDialog(onDismissRequest={savingStyle=false},title={Text("حفظ الشكل الحالي")},
+      text={ OutlinedTextField(value=name,onValueChange={name=it.take(40)},singleLine=true,label={Text("الاسم")},
+       supportingText={ Text(if(exists) "يستبدل الستايل اللي بنفس الاسم" else "الخط والألوان والحجم والصندوق والمكان") }) },
+      confirmButton={ TextButton(enabled=name.isNotBlank(),onClick={ BurnStyles.save(name,o); savingStyle=false; Toast.makeText(context,"حُفظ «${name.trim()}»",Toast.LENGTH_SHORT).show() }) { Text("حفظ") } },
+      dismissButton={ TextButton(onClick={savingStyle=false}) { Text("إلغاء") } })
+    }
+    if(managingStyles) AlertDialog(onDismissRequest={managingStyles=false},title={Text("الستايلات المحفوظة")},
+     text={ Column { if(styles.isEmpty()) Text("ما فيه ستايلات.")
+      styles.forEach { st -> Row(verticalAlignment=Alignment.CenterVertically) { Text(st.name,modifier=Modifier.weight(1f)); TextButton(onClick={ BurnStyles.delete(st.name) }) { Text("حذف") } } } } },
+     confirmButton={ TextButton(onClick={managingStyles=false}) { Text("تم") } })
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      fonts.forEach { f -> FilterChip(selected=o.burnFont==f.id,enabled=!burn.running,onClick={ set { it.copy(burnFont=f.id) } },label={Text(f.label,fontFamily=androidx.compose.ui.text.font.FontFamily(Fonts.typeface(context,f.id)))}) }
      AssistChip(enabled=!burn.running,onClick={ fontImporter.launch(arrayOf("font/ttf","font/otf","application/x-font-ttf","application/octet-stream","*/*")) },label={Text("+ خط من الجهاز")})
@@ -1444,6 +1553,8 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   Playback.pendingSeek?.let { player.seekTo(it); player.play(); Playback.pendingSeek = null }
   Playback.position.value = player.currentPosition
   Playback.seek = { player.seekTo(it); Playback.position.value = it }
+  Playback.playAt = { player.seekTo(it); player.play(); Playback.position.value = it }
+  Playback.pause = { player.pause() }
   val observer = LifecycleEventObserver { _, event ->
    if (event == Lifecycle.Event.ON_STOP) player.pause()
   }
@@ -1462,7 +1573,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   player.addListener(listener)
   owner.lifecycle.addObserver(observer)
   onDispose {
-   Playback.seek = null
+   Playback.seek = null; Playback.playAt = null; Playback.pause = null
    owner.lifecycle.removeObserver(observer)
    player.removeListener(listener)
    player.release()
@@ -1476,8 +1587,15 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
   owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
    while (isActive) {
     if (player.isPlaying) Playback.position.value = player.currentPosition
+    // Quick review: back to the start of the line under review when it ends (unless the
+    // user moved elsewhere).
+    val hold = Playback.hold.value
+    if (hold != null && player.isPlaying) {
+     val now = player.currentPosition
+     if (now >= hold.second && now < hold.second + 1500) { player.seekTo(hold.first); Playback.position.value = hold.first }
+    }
     // Loop: jump back to the start of the cue that was playing when it ends.
-    if (Playback.loop.value && player.isPlaying) {
+    if (hold == null && Playback.loop.value && player.isPlaying) {
      val now = player.currentPosition
      val cue = loopCue?.takeIf { now in it.startMs - 200..it.endMs + 150 } ?: cuesNow.lastOrNull { it.startMs <= now && now < it.endMs }
      loopCue = cue
@@ -1593,11 +1711,13 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
 
 // ───────────────────────── Cue list & editor ─────────────────────────
 
-@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, overlapOnly: Boolean = false, aiOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
+@Composable private fun CueList(s: StudioState, modifier: Modifier, editable: Boolean, follow: Boolean = false, query: String = "", reviewOnly: Boolean = false, overlapOnly: Boolean = false, aiOnly: Boolean = false, readingOnly: Boolean = false, onSelect: (Long)->Unit, onRefine: ((Cue)->Unit)? = null) {
  val position = Playback.position.collectAsStateWithLifecycle()
  var editing by remember { mutableStateOf<Cue?>(null) }
  val list = rememberLazyListState()
- val shown = remember(s.cues, query, reviewOnly, overlapOnly, aiOnly) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) && (!aiOnly || it.value.ai) } }
+ // Readability problems are listed (and explained on each line) only with their filter on.
+ val readIssues = remember(s.cues, readingOnly) { if (readingOnly) Readability.issues(s.cues) else emptyMap() }
+ val shown = remember(s.cues, query, reviewOnly, overlapOnly, aiOnly, readIssues) { s.cues.withIndex().filter { (query.isEmpty() || it.value.text.contains(query, ignoreCase = true)) && (!reviewOnly || it.value.doubt.isNotEmpty()) && (!overlapOnly || it.value.overlap) && (!aiOnly || it.value.ai) && (!readingOnly || it.value.id in readIssues) } }
  val severalLanguages = remember(s.cues) { s.cues.mapTo(HashSet()) { it.lang }.count { it.isNotEmpty() } > 1 }
  val doubtColor = Color(0xFFFFC069)
  // While transcribing, keep the newest cue in view unless the user scrolled up.
@@ -1629,6 +1749,8 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
        if(Speakers.isDialogue(c)) { Text(" ← ",style=MaterialTheme.typography.labelSmall); VoiceTag(s.speakers,c.speaker2) }
        if(c.overlap) Text("  ⇄ تداخل",style=MaterialTheme.typography.labelSmall,color=doubtColor)
        if(c.ai) Text("  ✦ مصحّح",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.tertiary)
+       readIssues[c.id]?.let { found -> Text("  ⏱ "+found.joinToString("·") { if(it==Readability.Issue.FAST) "${it.label} ${Readability.cps(c).roundToInt()} ح/ث" else it.label },
+        style=MaterialTheme.typography.labelSmall,color=doubtColor) }
       }
       // Each line follows its own script: English left-to-right, Arabic right-to-left.
       // Words the model was unsure about are underlined in amber for review.

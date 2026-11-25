@@ -185,6 +185,17 @@ account, or audio upload. Internet is used only when downloading a model.
   may manage media; never after a clip). "Transcribe several videos" is always on the Transcribe
   tab; the queue shows each file done (tap to open its project), running or waiting, a failed
   file no longer stops the rest, and a notification says when the queue is done.
+- **v2.20 measured presets, readability, quick review, saved styles**: the quick setups are now
+  the three that measured best: "Normal film" (Parakeet Ultra, medium sensitivity, no gap fill),
+  "Whispers and quiet voices" (the same plus the whisper boost) and "Smart transcription" (Ultra
+  for the whole file, Turbo re-reads the doubtful lines as suggestions). A readability check
+  (Netflix timing rules: at least 5/6 s on screen, at most 7 s, about 20 characters a second, a
+  small gap before the next line) marks the lines that are hard to read; "Fix timing" stays
+  longer into the silence after short or fast lines, gives touching lines the gap and splits
+  lines over 7 s at the nearest pause, as one undoable step, never changing a word. Quick review
+  on the Watch tab plays each doubtful line on repeat with Right / Edit / Next. Burn looks can
+  be saved under a name and applied in one tap. A notification says when a transcription ends
+  (when the app is not on screen) and opens the Watch tab.
 
 ## Use
 
