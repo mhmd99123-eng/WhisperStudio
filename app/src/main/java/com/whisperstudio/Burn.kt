@@ -324,11 +324,13 @@ class BurnService : Service() {
   return START_NOT_STICKY
  }
 
- private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options, voiceColor: ((Int) -> Int?)? = null, originals: Map<String, String> = emptyMap()) {
+ /** [plainDecoder]: without the decoder speed hint (the retry when a decoder refuses it). */
+ private fun begin(source: Uri, name: String, cues: List<Cue>, second: List<Cue>, o: Options, voiceColor: ((Int) -> Int?)? = null, originals: Map<String, String> = emptyMap(),
+                   plainDecoder: Boolean = false) {
   val style = BurnStyle.of(o)
   // Displayed size (rotation applied) and source bitrate, to keep quality.
   val retriever = MediaMetadataRetriever()
-  var width = 1920; var height = 1080; var bitrate = 0
+  var width = 1920; var height = 1080; var bitrate = 0; var durationMs = 0L
   try {
    retriever.setDataSource(this, source)
    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
@@ -337,6 +339,7 @@ class BurnService : Service() {
    require(w != null && h != null) { "الملف لا يحتوي فيديو" }
    if (rotation % 180 != 0) { width = h; height = w } else { width = w; height = h }
    bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+   durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
   } finally { retriever.release() }
   // Output frame: optional 9:16 conversion, optional downscale (short side 1080/720).
   val effects = ArrayList<androidx.media3.common.Effect>()
@@ -380,6 +383,10 @@ class BurnService : Service() {
   overlays += SubtitleOverlay(this, cues, second, outW, outH, style, clipStart * 1000, voiceColor, originals)
   if (o.logo.isNotBlank()) logoOverlay(this, Uri.parse(o.logo), outW, outH, o)?.let { overlays += it }
   effects += OverlayEffect(ImmutableList.copyOf(overlays))
+  // At most 30 frames a second, dropped first so they skip every other step; a video at
+  // 30 fps or less keeps all its frames.
+  if (o.burnFps30) effects.add(0, androidx.media3.effect.FrameDropEffect.createDefaultFrameDropEffect(30f))
+  val mediaMs = ((if (clipEnd > clipStart) clipEnd else durationMs) - clipStart).coerceAtLeast(0L)
   val item = MediaItem.Builder().setUri(source).apply {
    if (clipStart > 0 || clipEnd > 0) setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
     .setStartPositionMs(clipStart).apply { if (clipEnd > clipStart) setEndPositionMs(clipEnd) }.build())
@@ -395,10 +402,19 @@ class BurnService : Service() {
   val t = Transformer.Builder(this)
    .setVideoMimeType(if (o.burnHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
    .setEncoderFactory(encoder)
+   .apply {
+    // Decoder asked for its highest operating rate (Media3's default leaves it unset); the
+    // encoder already runs as fast as it can. Same pictures, only faster decoding.
+    if (!plainDecoder) setAssetLoaderFactory(androidx.media3.transformer.DefaultAssetLoaderFactory(this@BurnService,
+     androidx.media3.transformer.DefaultDecoderFactory.Builder(this@BurnService).setShouldConfigureOperatingRate(true).build(),
+     androidx.media3.common.util.Clock.DEFAULT))
+   }
    .addListener(object : Transformer.Listener {
     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
      val seconds = (SystemClock.elapsedRealtime() - started) / 1000
-     Burns.update { BurnState(progress = 100, message = "تم الحرق في ${Models.duration(seconds)} · Movies/WhisperStudio", outputName = target.name) }
+     // How many times faster than the video's own length (to compare settings).
+     val speed = if (seconds > 0 && mediaMs > 0) " · أسرع من مدة الفيديو ×" + String.format(java.util.Locale.US, "%.1f", mediaMs / 1000.0 / seconds) else ""
+     Burns.update { BurnState(progress = 100, message = "تم الحرق في ${Models.duration(seconds)}$speed · Movies/WhisperStudio", outputName = target.name) }
      // A content:// address lets the user open or share the result.
      android.media.MediaScannerConnection.scanFile(this@BurnService, arrayOf(target.absolutePath), arrayOf("video/mp4")) { _, uri ->
       if (uri != null) Burns.update { it.copy(output = uri) }
@@ -408,6 +424,16 @@ class BurnService : Service() {
     }
     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
      target.delete()
+     // A decoder that refuses the speed hint: the same burn once more without it.
+     if (!cancelled && !plainDecoder && exportException.errorCode in setOf(ExportException.ERROR_CODE_DECODER_INIT_FAILED,
+       ExportException.ERROR_CODE_DECODING_FAILED, ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)) {
+      handler.removeCallbacksAndMessages(null); transformer = null
+      handler.post {
+       runCatching { begin(source, name, cues, second, o, voiceColor, originals, plainDecoder = true) }
+        .onFailure { e -> Burns.update { BurnState(message = "تعذّر الحرق: ${e.message.orEmpty()}") }; finish() }
+      }
+      return
+     }
      if (!cancelled) Burns.update { BurnState(message = "فشل الحرق: ${exportException.errorCodeName}") }
      finish()
     }

@@ -1280,7 +1280,9 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      listOf(0 to "الدقة الأصلية",1 to "1080p",2 to "720p").forEach { (r,label) -> FilterChip(selected=o.burnRes==r,enabled=!burn.running,onClick={ set { it.copy(burnRes=r) } },label={Text(label)}) }
      FilterChip(selected=o.burnHevc,enabled=!burn.running,onClick={ set { it.copy(burnHevc=!it.burnHevc) } },label={Text("HEVC · حجم أصغر")})
+     FilterChip(selected=o.burnFps30,enabled=!burn.running,onClick={ set { it.copy(burnFps30=!it.burnFps30) } },label={Text("30 إطار · أسرع")})
     }
+    Hint("السرعة: «30 إطار» يخلّي فيديو الـ60 إطار ينحرق أسرع تقريباً الضعف (فيديو 30 أو 24 إطار ما يتغير). والدقة الأقل أسرع بعد: 4K ياخذ تقريباً 4 أضعاف وقت 1080p.")
     Text("الجودة",style=MaterialTheme.typography.bodyMedium)
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      listOf(2 to "أعلى جودة",1 to "مثل الأصل",0 to "حجم أصغر").forEach { (q,label) -> FilterChip(selected=o.burnQuality==q,enabled=!burn.running,onClick={ set { it.copy(burnQuality=q) } },label={Text(label)}) }

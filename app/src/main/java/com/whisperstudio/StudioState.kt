@@ -40,6 +40,8 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  val secondColor: Int = -10496 /* #FFD700 */, val secondScale: Float = 0.85f,
  /** Output: 0 original, 1 1080p, 2 720p; HEVC; safe-area guides in the preview. */
  val burnRes: Int = 0, val burnHevc: Boolean = false, val safeArea: Boolean = false,
+ /** Burn at most 30 frames a second (a 60 fps video burns about twice as fast). */
+ val burnFps30: Boolean = false,
  /** Logo / watermark: image uri, corner (0 top-right, 1 top-left, 2 bottom-right, 3 bottom-left), width share, opacity. */
  val logo: String = "", val logoCorner: Int = 0, val logoSize: Float = 0.16f, val logoAlpha: Float = 0.85f,
  /** Speakers: detect after every transcription; expected count (0 automatic); how they appear
@@ -304,7 +306,7 @@ object Sessions {
    d.copy(burnFont=o.optString("burnFont",d.burnFont),burnColor=o.optInt("burnColor",d.burnColor),burnOutline=o.optInt("burnOutline",d.burnOutline),
     burnBoxAlpha=o.optDouble("burnBoxAlpha",d.burnBoxAlpha.toDouble()).toFloat().coerceIn(0f,1f),secondColor=o.optInt("secondColor",d.secondColor),
     secondScale=o.optDouble("secondScale",d.secondScale.toDouble()).toFloat().coerceIn(0.5f,1.2f),burnRes=o.optInt("burnRes",0).coerceIn(0,2),
-    burnHevc=o.optBoolean("burnHevc"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
+    burnHevc=o.optBoolean("burnHevc"),burnFps30=o.optBoolean("burnFps30"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
     speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
@@ -316,7 +318,7 @@ object Sessions {
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
  private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
-  .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
+  .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
