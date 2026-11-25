@@ -1300,7 +1300,8 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       // Word starts.
       if (c.timed()) for (k in 0 until c.words.size / 2) { val tx = x(c.startMs + c.words[2 * k]); if (tx in left..right) drawLine(ink.copy(alpha = 0.45f), androidx.compose.ui.geometry.Offset(tx, top), androidx.compose.ui.geometry.Offset(tx, top + 7f), 1.5f) }
       val room = right - left - 8f
-      if (room > 28f) drawText(measurer, c.text.replace('\n', ' '), androidx.compose.ui.geometry.Offset(left + 4f, top + 8f), label.copy(color = ink),
+      // While the tools fold away the timeline shrinks to nothing: no text without room for it.
+      if (room > 28f && bottom - top - 8f >= 12f) drawText(measurer, c.text.replace('\n', ' '), androidx.compose.ui.geometry.Offset(left + 4f, top + 8f), label.copy(color = ink),
        overflow = TextOverflow.Ellipsis, maxLines = 1, size = androidx.compose.ui.geometry.Size(room, bottom - top - 8f))
       if (c === current && editable) { drawCircle(color, 7f, androidx.compose.ui.geometry.Offset(left, (top + bottom) / 2)); drawCircle(color, 7f, androidx.compose.ui.geometry.Offset(right, (top + bottom) / 2)) }
      }

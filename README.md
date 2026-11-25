@@ -221,6 +221,8 @@ account, or audio upload. Internet is used only when downloading a model.
   responding), the report is kept and shown at the next start to copy and send. The quick-review
   card takes at most about two fifths of the screen and scrolls inside, widening and merging sit
   behind "توسيع ودمج", and the transcript list no longer scrolls itself when it has no room.
+- **v2.23.1**: fixed the crash when quick review starts (the waveform timeline drew a cue's text
+  with a negative height while the tools folded away).
 
 ## Use
 
