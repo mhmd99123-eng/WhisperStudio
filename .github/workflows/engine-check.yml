@@ -29,7 +29,7 @@ jobs:
      run: |
       sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
       pip install -q numpy scipy
-      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout -q FETCH_HEAD
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt")" && git checkout -q FETCH_HEAD
    - name: Build the engine (this commit and the one to compare against)
      env:
       BASE_INPUT: ${{ github.event.inputs.base }}
@@ -42,7 +42,16 @@ jobs:
       if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=$(git rev-parse HEAD~1); fi
       echo "comparing $(git rev-parse --short HEAD) with $(git rev-parse --short $base)"
       git worktree add -q /tmp/base "$base"
-      cmake -S tools/engine_harness -B /tmp/basebuild -DWHISPER_DIR=/tmp/wcpp -DENGINE_DIR=/tmp/base/app/src/main/cpp > /dev/null
+      # Each side is built with the whisper.cpp it pins, so an engine update is measured too.
+      pin() { sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$1/app/src/main/cpp/CMakeLists.txt"; }
+      basewcpp=/tmp/wcpp
+      if [ "$(pin /tmp/base)" != "$(pin "$GITHUB_WORKSPACE")" ]; then
+       echo "whisper.cpp: $(pin /tmp/base | cut -c1-10) (base) -> $(pin "$GITHUB_WORKSPACE" | cut -c1-10) (this commit)"
+       git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp-base && git -C /tmp/wcpp-base fetch -q --depth 1 origin "$(pin /tmp/base)" && git -C /tmp/wcpp-base checkout -q FETCH_HEAD
+       basewcpp=/tmp/wcpp-base
+       echo "ENGINE_CHANGED=1" >> "$GITHUB_ENV"
+      fi
+      cmake -S tools/engine_harness -B /tmp/basebuild -DWHISPER_DIR=$basewcpp -DENGINE_DIR=/tmp/base/app/src/main/cpp > /dev/null
       cmake --build /tmp/basebuild --target engine-harness -j 4 > /dev/null
    - name: Models (as pinned in the app)
      env:
@@ -58,3 +67,10 @@ jobs:
       curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
       mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
       python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --base /tmp/basebuild/engine-harness
+   - name: Whisper model too (only when the whisper.cpp version changes)
+     if: env.ENGINE_CHANGED == '1'
+     run: |
+      curl -sfL -o /tmp/m/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin
+      echo "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1  /tmp/m/turbo.bin" | sha256sum -c -
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/turbo.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --base /tmp/basebuild/engine-harness \
+       --only "talk,whispers,music under talk" --profile "turbo=sensitivity=1,enhance=1,second=1,language=en"

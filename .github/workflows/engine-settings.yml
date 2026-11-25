@@ -29,7 +29,7 @@ jobs:
      run: |
       sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
       pip install -q numpy scipy
-      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout -q FETCH_HEAD
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt")" && git checkout -q FETCH_HEAD
       cd "$GITHUB_WORKSPACE" && cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null && cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
    - name: Models
      env:

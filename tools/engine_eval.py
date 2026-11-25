@@ -23,6 +23,7 @@ ap.add_argument("--head", required=True); ap.add_argument("--base")
 ap.add_argument("--threads", default="4")
 ap.add_argument("--profile", action="append", default=[], help="NAME=key=value,key=value (replaces the default profiles)")
 ap.add_argument("--only", default="", help="comma-separated recording names to run")
+ap.add_argument("--base-vad", default="", help="speech detector for the base build (default: the same as head), to compare detector versions")
 ap.add_argument("--smart-model", default="", help="smart transcription model: re-reads doubtful cues and missing stretches (as the app does)")
 ap.add_argument("--smart-sure", default="50,70", type=lambda v: [int(x) for x in v.split(",")], help="lowest word confidence kept from a missing stretch, one result column each")
 args = ap.parse_args()
@@ -247,9 +248,9 @@ def score(rec, items):
     return out
 
 
-def run(harness, rec, profile):
+def run(harness, rec, profile, vad):
     started = time.time()
-    r = subprocess.run([harness, args.model, rec["pcm"], args.vad, f"threads={args.threads}"] + profiles[profile],
+    r = subprocess.run([harness, args.model, rec["pcm"], vad, f"threads={args.threads}"] + profiles[profile],
                        capture_output=True, text=True)
     items = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     errors = [x for x in items if x["type"] == "error"]
@@ -333,7 +334,7 @@ results = {}
 for label, harness in builds:
     for profile in profiles:
         for rec in recordings:
-            results[(label, profile, rec["name"])] = run(harness, rec, profile)
+            results[(label, profile, rec["name"])] = run(harness, rec, profile, args.base_vad if label == "base" and args.base_vad else args.vad)
         print(f"{label}/{profile}: {sum(results[(label, profile, r['name'])]['seconds'] for r in recordings):.0f} s")
 
 
