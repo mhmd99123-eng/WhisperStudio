@@ -46,15 +46,15 @@ jobs:
       done
       python3 "$GITHUB_WORKSPACE/tools/ultra_convert.py" v3.nemo ultra ultra.nemo > /dev/null
       rm -rf ultra v3.nemo
-      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model ultra.nemo --out-dir . --use-f32 --out-name ultra-f32.bin > /dev/null
-      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model ultra.nemo --out-dir . --out-name ultra-f16.bin > /dev/null
+      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model ultra.nemo --out-dir . --use-f32 --out-name parakeet-ultra-f32.bin > /dev/null
+      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model ultra.nemo --out-dir . --out-name parakeet-ultra-f16.bin > /dev/null
       rm ultra.nemo
-      /tmp/wcpp/build/bin/parakeet-quantize ultra-f32.bin ultra-q8-local.bin q8_0 > /dev/null
-      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -O ultra-q8.bin
-      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ultra-q8.bin" | sha256sum -c -
-      if cmp -s ultra-q8.bin ultra-q8-local.bin; then echo "The same conversion reproduces the app's Q8 exactly."; else echo "NOTE: this conversion's Q8 differs from the app's file."; fi
+      /tmp/wcpp/build/bin/parakeet-quantize parakeet-ultra-f32.bin ultra-q8-local.bin q8_0 > /dev/null
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -O parakeet-ultra-q8.bin
+      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  parakeet-ultra-q8.bin" | sha256sum -c -
+      if cmp -s parakeet-ultra-q8.bin ultra-q8-local.bin; then echo "The same conversion reproduces the app's Q8 exactly."; else echo "NOTE: this conversion's Q8 differs from the app's file."; fi
       rm ultra-q8-local.bin
-      ls -l ultra-*.bin
+      ls -l parakeet-ultra-*.bin
       curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
       echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
    - name: Measure Q8, F16, F32 on the same recordings
@@ -62,8 +62,8 @@ jobs:
       curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
       mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
       for p in q8 f16 f32; do
-       echo; echo "################ Ultra $p ($(stat -c %s /tmp/m/ultra-$p.bin) bytes)"
-       /usr/bin/time -v python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ultra-$p.bin /tmp/m/silero.bin --head /tmp/head/engine-harness 2> /tmp/time-$p.txt
+       echo; echo "################ Ultra $p ($(stat -c %s /tmp/m/parakeet-ultra-$p.bin) bytes)"
+       /usr/bin/time -v -o /tmp/time-$p.txt python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/parakeet-ultra-$p.bin /tmp/m/silero.bin --head /tmp/head/engine-harness
        grep -E "Maximum resident set size|Elapsed" /tmp/time-$p.txt
       done
 
@@ -87,15 +87,24 @@ jobs:
       mkdir -p /tmp/m && cd /tmp/m
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
       echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ggml-parakeet-ultra-q8_0.bin" | sha256sum -c -
-      curl -sfL -o v3.bin https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
-      echo "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e  v3.bin" | sha256sum -c -
+      curl -sfL -o parakeet-v3.bin https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+      echo "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e  parakeet-v3.bin" | sha256sum -c -
       curl -sfL -o small.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin
       echo "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f  small.bin" | sha256sum -c -
       curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
       echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
-   - name: Measure (6 recordings of 40 sentences)
+   - name: Measure (two sets of 6 recordings, 40 sentences each)
      run: |
       curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
       mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
-      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other none none --head none --sentences 40 --seed 7 --dump /tmp/recordings.json
-      python3 tools/vote_eval.py /tmp/recordings.json /tmp/head/engine-harness /tmp/m/silero.bin --ultra /tmp/m/ggml-parakeet-ultra-q8_0.bin --small /tmp/m/small.bin --v3 /tmp/m/v3.bin
+      for seed in 7 11; do
+       python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other none none --head none --sentences 40 --seed $seed --dump /tmp/recordings-$seed.json
+       mkdir -p /tmp/set-$seed && python3 - "$seed" <<'PY'
+      import json, os, shutil, sys
+      seed = sys.argv[1]; recs = json.load(open(f"/tmp/recordings-{seed}.json"))
+      for r in recs:
+          dest = f"/tmp/set-{seed}/{os.path.basename(r['pcm'])}"; shutil.copy(r["pcm"], dest); r["pcm"] = dest; r["name"] = f"{r['name']} #{seed}"
+      json.dump(recs, open(f"/tmp/recordings-{seed}.json", "w"))
+      PY
+      done
+      python3 tools/vote_eval.py /tmp/recordings-7.json,/tmp/recordings-11.json /tmp/head/engine-harness /tmp/m/silero.bin --ultra /tmp/m/ggml-parakeet-ultra-q8_0.bin --small /tmp/m/small.bin --v3 /tmp/m/parakeet-v3.bin

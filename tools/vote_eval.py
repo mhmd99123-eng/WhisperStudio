@@ -8,9 +8,13 @@ under 40 % sure; each reading covers the line with a second of context on each s
 line is found in it by its words and times together (Refine.match, same costs as the app).
 Every doubtful line takes the strategy's words; the result is scored on the whole recording.
 
-Usage: vote_eval.py <recordings.json from engine_eval.py --dump> <harness> <vad model>
-                    --ultra <file> --small <file> [--v3 <file>]"""
-import argparse, json, re, subprocess, sys, time
+Measured twice: on the doubtful lines only (what the user reviews), and on every line (many
+more lines, so the difference between strategies is clearer).
+
+Usage: vote_eval.py <recordings.json[,more.json] from engine_eval.py --dump> <harness> <vad model>
+                    --ultra <file> --small <file> [--v3 <file>]
+(Parakeet files need "parakeet" in their name: the engine picks the decoder by it.)"""
+import argparse, json, os, re, subprocess, sys, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("recordings"); ap.add_argument("harness"); ap.add_argument("vad")
@@ -19,7 +23,7 @@ ap.add_argument("--threads", default="4")
 ap.add_argument("--doubt", default=40, type=int)
 args = ap.parse_args()
 RATE = 16000
-recordings = json.load(open(args.recordings))
+recordings = [r for f in args.recordings.split(",") for r in json.load(open(f))]
 
 
 def words(s): return re.sub(r"[^a-z0-9' ]", " ", s.lower().replace("-", " ")).split()
@@ -40,7 +44,8 @@ def run(model, pcm, settings):
     started = time.time()
     r = subprocess.run([args.harness, model, pcm, args.vad, f"threads={args.threads}"] + settings, capture_output=True, text=True)
     items = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
-    if r.returncode != 0 or any(x["type"] == "error" for x in items): print(f"  harness failed: {r.stderr[-300:]}")
+    errors = [x for x in items if x["type"] == "error"]
+    if r.returncode != 0 or errors: print(f"  harness failed ({os.path.basename(model)}, exit {r.returncode}): {errors or r.stderr[-300:]}")
     return [x for x in items if x["type"] == "cue"], time.time() - started
 
 
@@ -187,17 +192,10 @@ if args.v3:
     strategies["v3 alone"] = (["v3"], [1.0])
     strategies["vote: ultra, ultra+boost, small, v3"] = (["ultra", "ultra+boost", "small", "v3"], [1.0, 1.0, 1.0, 1.0])
 
-table, seconds, lines_total, changed = {}, {v: 0.0 for v in voters}, 0, {s: 0 for s in strategies}
-for rec in recordings:
-    ref = []
-    for _, _, text, _ in rec["refs"]: ref += words(text)
-    cues, _ = run(args.ultra, rec["pcm"], base_settings)
-    cues.sort(key=lambda c: c["start"])
-    doubtful = [k for k, c in enumerate(cues) if any(v < args.doubt for v in c["conf"])]
-    lines_total += len(doubtful)
-    # Reading windows (line ± 1 s), in calls whose windows do not overlap.
+def read_lines(rec, cues, chosen):
+    """Each chosen line read again by every voter (line ± 1 s, windows that do not overlap in a call)."""
     groups = []
-    for k in doubtful:
+    for k in chosen:
         a, b = max(0, cues[k]["start"] - 1000), cues[k]["end"] + 1000
         for g in groups:
             if g[-1][1] < a: g.append((a, b, k)); break
@@ -211,22 +209,55 @@ for rec in recordings:
                 local = [x for x in fresh if x["end"] > a and x["start"] < b]
                 heard = match(cues[k]["text"], local, cues[k]["start"], cues[k]["end"])
                 readings[v][k] = [(h[0], h[3]) for h in heard] if heard else None
-    original = {k: [(w, (cues[k]["conf"][i] / 100 if len(cues[k]["conf"]) == len(cues[k]["text"].split()) else 0.5)) for i, w in enumerate(cues[k]["text"].split())] for k in doubtful}
-    for name, plan in strategies.items():
-        texts = [c["text"] for c in cues]
-        if plan:
-            sources, weights = plan
-            for k in doubtful:
-                hyps = [original[k] if s == "original" else readings[s].get(k) for s in sources]
-                voted = rover(hyps, weights) if len(sources) > 1 else ([w for w, _ in hyps[0]] if hyps[0] else None)
-                if voted and words(" ".join(voted)) != words(texts[k]): texts[k] = " ".join(voted); changed[name] += 1
-        table[(name, rec["name"])] = wer(ref, words(" ".join(texts)))
-    print(f"{rec['name']}: {len(cues)} lines, {len(doubtful)} doubtful, {len(groups)} reading call(s) per model", flush=True)
+    return readings
+
+
+def apply(cues, chosen, readings, plan, examples=None):
+    texts = [c["text"] for c in cues]; changed = 0
+    if not plan: return texts, 0
+    sources, weights = plan
+    for k in chosen:
+        own = [(w, (cues[k]["conf"][i] / 100 if len(cues[k]["conf"]) == len(cues[k]["text"].split()) else 0.5)) for i, w in enumerate(cues[k]["text"].split())]
+        hyps = [own if s == "original" else readings[s].get(k) for s in sources]
+        voted = rover(hyps, weights) if len(sources) > 1 else ([w for w, _ in hyps[0]] if hyps[0] else None)
+        if voted and words(" ".join(voted)) != words(texts[k]):
+            texts[k] = " ".join(voted); changed += 1
+    return texts, changed
+
+
+seconds = {v: 0.0 for v in voters}
+results = {"doubtful": {}, "every": {}}
+counts = {"doubtful": {s: 0 for s in strategies}, "every": {s: 0 for s in strategies}}
+lines = {"doubtful": 0, "every": 0}
+shown = 0
+for rec in recordings:
+    ref = []
+    for _, _, text, _ in rec["refs"]: ref += words(text)
+    cues, _ = run(args.ultra, rec["pcm"], base_settings)
+    cues.sort(key=lambda c: c["start"])
+    every = list(range(len(cues)))
+    doubtful = [k for k in every if any(v < args.doubt for v in cues[k]["conf"])]
+    readings = read_lines(rec, cues, every)
+    for mode, chosen in (("doubtful", doubtful), ("every", every)):
+        lines[mode] += len(chosen)
+        for name, plan in strategies.items():
+            texts, changed = apply(cues, chosen, readings, plan)
+            results[mode][(name, rec["name"])] = wer(ref, words(" ".join(texts)))
+            counts[mode][name] += changed
+    # A few doubtful lines as read, to see what the numbers mean.
+    for k in doubtful[:3]:
+        if shown >= 24: break
+        shown += 1
+        print(f"  [{rec['name']}] line:  {cues[k]['text']}")
+        for v in voters: print(f"  {'':>{len(rec['name']) + 2}} {v + ':':12s} {' '.join(w for w, _ in readings[v][k]) if readings[v].get(k) else '∅'}")
+        print(f"  {'':>{len(rec['name']) + 2}} {'vote:':12s} {' '.join(rover([readings[v].get(k) for v in ('ultra', 'ultra+boost', 'small')], [1.0, 1.0, 1.0]))}")
+    print(f"{rec['name']}: {len(cues)} lines, {len(doubtful)} doubtful", flush=True)
 
 names = [r["name"] for r in recordings]
-print(f"\nWER (%) of the whole recording after every doubtful line takes the strategy's words ({lines_total} doubtful lines in all)")
-print(f"{'strategy':40s}" + "".join(f"{n[:11]:>12s}" for n in names) + f"{'mean':>8s}{'changed':>9s}")
-for name in strategies:
-    vals = [table[(name, n)] for n in names]
-    print(f"{name:40s}" + "".join(f"{v:12.2f}" for v in vals) + f"{sum(vals) / len(vals):8.2f}{changed[name]:9d}")
-print("\nReading time, all doubtful lines (s):", ", ".join(f"{v} {t:.0f}" for v, t in seconds.items()))
+for mode, title in (("doubtful", "only the doubtful lines take the strategy's words (as in the app)"), ("every", "every line takes the strategy's words")):
+    print(f"\nWER (%) of each recording when {title}: {lines[mode]} lines")
+    print(f"{'strategy':40s}" + "".join(f"{n[:11]:>12s}" for n in names) + f"{'mean':>8s}{'changed':>9s}")
+    for name in strategies:
+        vals = [results[mode][(name, n)] for n in names]
+        print(f"{name:40s}" + "".join(f"{v:12.2f}" for v in vals) + f"{sum(vals) / len(vals):8.2f}{counts[mode][name]:9d}")
+print("\nReading time, every line (s):", ", ".join(f"{v} {t:.0f}" for v, t in seconds.items()))
