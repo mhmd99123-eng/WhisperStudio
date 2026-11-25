@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
@@ -954,8 +955,8 @@ private class CueTimeline(private val cues: List<Cue>) {
     QuickAsk.state.value = QuickAsk.Ask(quickCue.id, Models.label(model))
     Sessions.update { it.copy(options = it.options.copy(quickModel = model)) }
     start(context, null, ranges = read, model = model, focus = quickCue.id, keep = keep) },
-   onTake = { merge ->
-    val a = QuickAsk.state.value?.takeIf { it.cueId == quickCue.id && !it.running && it.after != null }
+   onTake = { merge, answer ->
+    val a = answer?.takeIf { it.cueId == quickCue.id && !it.running && it.after != null }
     val next = if (merge < 0) nextAfter(quickCue) else null
     val ok = if (a != null) Sessions.reviewed(quickCue.id, a.before, a.after, a.start, a.end, a.times, merge)
      else Sessions.reviewed(quickCue.id, quickCue.text, null, quickCue.startMs, quickCue.endMs, emptyList(), merge)
@@ -1011,10 +1012,24 @@ private class CueTimeline(private val cues: List<Cue>) {
  * again with a model the user picks (a second of context on each side, plus any seconds added
  * before or after), and taken as is, or joined to the line before or after. */
 @Composable private fun QuickReviewCard(s: StudioState, c: Cue, left: Int, onAgain: ()->Unit, onRight: ()->Unit, onEdit: ()->Unit, onNext: ()->Unit, onClose: ()->Unit,
-                                        onAsk: (model: String, extraBefore: Long, extraAfter: Long)->Unit, onTake: (merge: Int)->Unit, onKeep: ()->Unit) {
+                                        onAsk: (model: String, extraBefore: Long, extraAfter: Long)->Unit, onTake: (merge: Int, answer: QuickAsk.Ask?)->Unit, onKeep: ()->Unit) {
  val files by Models.files.collectAsStateWithLifecycle()
  val ask by QuickAsk.state.collectAsStateWithLifecycle()
  val mine = ask?.takeIf { it.cueId == c.id }
+ // The answer word by word: each change can be taken or left (all taken at first).
+ val segments = remember(mine) { if (mine?.after != null) Refine.segments(Speakers.words(mine.before), Speakers.words(mine.after)) else emptyList() }
+ val chosen = remember(segments) { mutableStateListOf(*Array(segments.size) { true }) }
+ /** The answer as chosen: the new reading's timing when all of it is taken, else the line's. */
+ fun composed(): QuickAsk.Ask? {
+  val a = mine?.takeIf { it.after != null && !it.running } ?: return null
+  val all = segments.indices.all { segments[it].same || chosen[it] }
+  if (all) return a
+  val words = Refine.choose(segments, chosen)
+  val keptFirst = segments.firstOrNull()?.let { it.same || chosen[0] } ?: true
+  val keptLast = segments.lastOrNull()?.let { it.same || chosen[segments.lastIndex] } ?: true
+  return a.copy(after = Proofread.layout(a.before, words.joinToString(" "), s.options.lines, s.options.maxChars),
+   start = if (keptFirst) a.start else c.startMs, end = if (keptLast) a.end else c.endMs, times = emptyList())
+ }
  // Biggest first; the last one picked, else the best Turbo, else the biggest other than the run's.
  val models = remember(files) { files.sortedByDescending { java.io.File(Models.directory, it).length() } }
  var model by remember(files) { mutableStateOf(s.options.quickModel.takeIf { it in files } ?: Models.turbo.firstOrNull { it in files }
@@ -1069,11 +1084,15 @@ private class CueTimeline(private val cues: List<Cue>) {
      Text("${mine.model} يقرأ السطر…", style = MaterialTheme.typography.bodySmall)
     }
     mine.after != null -> {
-     Text("${mine.model} يقول:", style = MaterialTheme.typography.labelLarge)
-     Text(highlightChanges(mine.before, mine.after, MaterialTheme.colorScheme.tertiary), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
+     val changes = segments.count { !it.same }
+     Text("${mine.model} يقول · اضغط على أي تغيير ترجّعه للأصل", style = MaterialTheme.typography.labelLarge)
+     Text(answerText(segments, chosen, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onSurfaceVariant) { k -> chosen[k] = !chosen[k] },
+      style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
      if (mine.start != c.startMs || mine.end != c.endMs) Text("يوسّع السطر إلى ${range(mine.start, mine.end)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+     val taken = segments.indices.count { !segments[it].same && chosen[it] }
      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      Button(onClick = { onTake(0) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("خذ كلامه") }
+      Button(enabled = taken > 0, onClick = { onTake(0, composed()) }, contentPadding = pad, modifier = Modifier.weight(1f)) {
+       Text(if (taken == changes) "خذ كلامه" else "خذ المختار ($taken من $changes)") }
       OutlinedButton(onClick = onKeep, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("خلّ الأصل") }
      }
     }
@@ -1083,12 +1102,32 @@ private class CueTimeline(private val cues: List<Cue>) {
    val withAnswer = mine != null && mine.after != null && !mine.running
    if (more) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-     OutlinedButton(onClick = { onTake(-1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع السابق") }
-     OutlinedButton(onClick = { onTake(1) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع التالي") }
+     OutlinedButton(onClick = { onTake(-1, composed()) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع السابق") }
+     OutlinedButton(onClick = { onTake(1, composed()) }, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("دمج مع التالي") }
     }
     Text((if (withAnswer) "كلام ${mine?.model}" else "كلام السطر") + " يصير آخر السطر السابق، أو أول السطر التالي",
      style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
    }
+  }
+ }
+}
+
+/** The answer word by word: a change taken shows the new words in [color] (dropped words struck
+ * through); a change left shows the line's own words underlined. Tapping a change flips it. */
+private fun answerText(segments: List<Refine.Segment>, chosen: List<Boolean>, color: Color, muted: Color, onFlip: (Int) -> Unit) = buildAnnotatedString {
+ segments.forEachIndexed { k, seg ->
+  if (k > 0) append(" ")
+  if (seg.same) { append(seg.old.joinToString(" ")); return@forEachIndexed }
+  val take = chosen.getOrElse(k) { true }
+  val style = when {
+   take && seg.new.isNotEmpty() -> SpanStyle(color = color, fontWeight = FontWeight.Bold)
+   take -> SpanStyle(color = color, textDecoration = TextDecoration.LineThrough)
+   seg.old.isNotEmpty() -> SpanStyle(textDecoration = TextDecoration.Underline)
+   else -> SpanStyle(color = muted, textDecoration = TextDecoration.LineThrough)
+  }
+  val words = if (take && seg.new.isNotEmpty() || !take && seg.old.isEmpty()) seg.new else seg.old
+  withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("change$k", androidx.compose.ui.text.TextLinkStyles(style = style)) { onFlip(k) }) {
+   append(words.joinToString(" "))
   }
  }
 }

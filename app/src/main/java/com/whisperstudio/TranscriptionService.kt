@@ -771,9 +771,10 @@ class TranscriptionService : Service() {
         fun answer(a: QuickAsk.Ask) { QuickAsk.state.value = a }
         if (cue == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "السطر تغيّر أو انحذف")); return }
         val k = keep ?: longArrayOf(cue.startMs, cue.endMs)
-        val heard = Refine.focus(refined, k[0], k[1])
+        // The line found in the new reading by its words and their times together.
+        val heard = Refine.match(cue, refined, k[0], k[1])
         if (heard == null) { answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel ما سمع كلام واضح هنا")); return }
-        if (Speakers.words(Proofread.flat(cue.text)) == Speakers.words(heard.text)) {
+        if (Refine.segments(Speakers.words(cue.text), Speakers.words(heard.text)).all { it.same }) {
             answer(QuickAsk.Ask(id, refineModel, running = false, note = "$refineModel قال نفس الكلام")); return
         }
         // Only a side the user widened may move, and never into the neighbouring line.

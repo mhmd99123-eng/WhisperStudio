@@ -33,6 +33,35 @@ class ProofreadTest {
   assertEquals("so we went home early", Refine.focus(fresh, 0, 4000)!!.text)
   assertNull(Refine.focus(fresh, 10_000, 12_000))
  }
+ @Test fun quickReviewFindsTheLineByWordsAndTime() {
+  // so(0-400) we(600-900) went(1100-1500) home(1600-2000) early(2100-3800) today(4200-4900)
+  val fresh = listOf(Cue(startMs = 0, endMs = 5000, text = "so we went home early today", words = listOf(0, 400, 600, 900, 1100, 1500, 1600, 2000, 2100, 3800, 4200, 4900)))
+  fun line(text: String) = Cue(startMs = 1000, endMs = 4000, text = text)
+  // The line's words, neither the context before nor the next line's word after.
+  assertEquals("went home early", Refine.match(line("went home early"), fresh, 1000, 4000)!!.text)
+  // A word of the line the new reading timed just outside it is not lost…
+  assertEquals("we went home early", Refine.match(line("we went home early"), fresh, 1000, 4000)!!.text)
+  assertEquals("went home early", Refine.focus(fresh, 1000, 4000)!!.text)
+  // …a wrong word is corrected, and seconds the user added are taken in.
+  assertEquals("went home early", Refine.match(line("went hope early"), fresh, 1000, 4000)!!.text)
+  assertEquals("so we went home early", Refine.match(line("went home early"), fresh, 0, 4000)!!.text)
+  assertEquals(listOf(1100L, 1500L, 1600L, 2000L, 2100L, 3800L), Refine.match(line("went home early"), fresh, 1000, 4000)!!.times)
+  assertNull(Refine.match(line("went home early"), fresh, 10_000, 12_000))
+ }
+
+ @Test fun answerWordByWord() {
+  val old = listOf("I", "went", "hope,", "early")
+  val new = listOf("I", "went", "home", "really", "early.")
+  val segs = Refine.segments(old, new)
+  // "early" vs "early." differ only in punctuation: unchanged, the line's own kept.
+  assertEquals(listOf(Refine.Segment(listOf("I"), listOf("I")), Refine.Segment(listOf("went"), listOf("went")),
+   Refine.Segment(listOf("hope,"), listOf("home", "really")), Refine.Segment(listOf("early"), listOf("early"))), segs)
+  assertEquals(listOf("I", "went", "home", "really", "early"), Refine.choose(segs, segs.map { true }))
+  assertEquals(old.map { it.trimEnd(',') }.let { listOf("I", "went", "hope,", "early") }, Refine.choose(segs, segs.map { false }))
+  assertTrue(Refine.segments(listOf("Yes."), listOf("yes")).all { it.same })
+  assertTrue(Refine.near("color", "colour")); assertFalse(Refine.near("cat", "car")); assertFalse(Refine.near("home", "hold"))
+ }
+
  @Test fun refineStretchesJoinOnlyCloseCues() {
   val cues = listOf(Cue(startMs = 1000, endMs = 3000, text = "a"), Cue(startMs = 4000, endMs = 6000, text = "b"), Cue(startMs = 30000, endMs = 32000, text = "c"))
   assertArrayEquals(longArrayOf(600, 6400, 29600, 32400), Refine.ranges(cues))

@@ -223,6 +223,12 @@ account, or audio upload. Internet is used only when downloading a model.
   behind "توسيع ودمج", and the transcript list no longer scrolls itself when it has no room.
 - **v2.23.1**: fixed the crash when quick review starts (the waveform timeline drew a cue's text
   with a negative height while the tools folded away).
+- **v2.24 quick review word by word**: the answer of the model asked shows each change on its own
+  (in colour; dropped words struck through); tapping a change leaves the line's own words there,
+  and "take" applies what is chosen. The line is found in the new reading by its words and their
+  times together (a word the new reading timed just outside the line is kept when it is one of
+  the line's words; the neighbouring line's words stay out). Measurements in the Quality lab
+  workflow: Ultra unquantized (F16/F32) against Q8, and word voting across several readings.
 
 ## Use
 

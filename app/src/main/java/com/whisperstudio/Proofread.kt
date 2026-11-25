@@ -28,28 +28,136 @@ object Refine {
   return out.toLongArray()
  }
 
- /** Quick review: the words a re-reading heard inside [from, to] (the line plus any seconds the
-  * user added) and their absolute start/end times; the context read around it is left out.
-  * Null when nothing was heard there. */
+ /** Quick review: words heard again and their absolute start/end times. */
  data class Heard(val text: String, val times: List<Long>)
- fun focus(fresh: List<Cue>, from: Long, to: Long, slack: Long = 150): Heard? {
+
+ /** Every word of a re-reading with its absolute start and end (spread by letters where the
+  * model gave no word timing), in time order. */
+ fun timedWords(fresh: List<Cue>): List<Pair<String, LongArray>> {
   val heard = ArrayList<Pair<String, LongArray>>()
   for (c in clean(fresh).sortedBy { it.startMs }) {
    val ws = c.wordList()
    if (ws.isEmpty()) continue
    if (c.timed()) ws.forEachIndexed { i, w -> heard += w to longArrayOf(c.startMs + c.words[2 * i], c.startMs + c.words[2 * i + 1]) }
    else {
-    // No word timing: spread over the cue by letters.
     val total = ws.sumOf { it.length + 1 }.coerceAtLeast(1)
     val span = c.endMs - c.startMs
     var before = 0
     for (w in ws) { val a = c.startMs + span * before / total; before += w.length + 1; heard += w to longArrayOf(a, c.startMs + span * before / total) }
    }
   }
-  val kept = heard.filter { (_, t) -> (t[0] + t[1]) / 2 in (from - slack)..(to + slack) }
+  return heard
+ }
+
+ /** The words a re-reading heard inside [from, to] (the line plus any seconds the user added);
+  * the context read around it is left out. Null when nothing was heard there. */
+ fun focus(fresh: List<Cue>, from: Long, to: Long, slack: Long = 150): Heard? {
+  val kept = timedWords(fresh).filter { (_, t) -> (t[0] + t[1]) / 2 in (from - slack)..(to + slack) }
   if (kept.isEmpty()) return null
   return Heard(kept.joinToString(" ") { it.first }, kept.flatMap { listOf(it.second[0], it.second[1]) })
  }
+
+ private val edge = Regex("""^[\p{P}\p{S}]+|[\p{P}\p{S}]+$""")
+ /** A word as compared: without surrounding punctuation, lower case. */
+ fun norm(word: String) = edge.replace(word, "").lowercase()
+ /** One letter apart (added, dropped or changed), in words of four letters or more. */
+ fun near(a: String, b: String): Boolean {
+  if (minOf(a.length, b.length) < 4 || kotlin.math.abs(a.length - b.length) > 1) return false
+  var i = 0; var j = 0; var edits = 0
+  while (i < a.length && j < b.length) {
+   if (a[i] == b[j]) { i++; j++; continue }
+   if (++edits > 1) return false
+   when { a.length > b.length -> i++; b.length > a.length -> j++; else -> { i++; j++ } }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1
+ }
+
+ /** Quick review: the stretch of a re-reading that is [line], found by its words and their
+  * times together. Words heard inside [from, to] are kept (they were said in the line, or in
+  * the seconds the user added); a word heard just outside is taken only when it is one of the
+  * line's own words (an edge word the new reading timed a little differently), so a word cut at
+  * the edge is not lost and the neighbouring line's words do not come in. Null when nothing of
+  * the line was heard. */
+ fun match(line: Cue, fresh: List<Cue>, from: Long, to: Long, slack: Long = 150): Heard? {
+  val heard = timedWords(fresh)
+  if (heard.isEmpty()) return null
+  val old = Speakers.words(line.text).map(::norm)
+  val new = heard.map { norm(it.first) }
+  val inside = heard.map { (_, t) -> (t[0] + t[1]) / 2 in (from - slack)..(to + slack) }
+  // Only words about a second from the line can be its edge words (the context read around it).
+  val close = heard.map { (_, t) -> (t[0] + t[1]) / 2 in (from - 1200)..(to + 1200) }
+  val n = old.size; val m = heard.size
+  val never = 1e6
+  // Costs: leaving out a word heard inside the line costs more than taking it in; a word heard
+  // outside is free to leave out and dear to take in, unless it is one of the line's words.
+  fun skip(j: Int) = if (inside[j]) 1.5 else 0.0
+  fun insert(j: Int) = if (inside[j]) 1.0 else if (close[j]) 1.5 else never
+  fun substitute(i: Int, j: Int): Double {
+   if (!close[j]) return never
+   val base = when { old[i] == new[j] -> 0.0; near(old[i], new[j]) -> 0.5; else -> 1.0 }
+   return if (base == 0.0 || inside[j]) base else base + 0.2
+  }
+  // d[i][j]: the line's first i words against heard words up to j, the stretch starting at
+  // first[i][j]; words before the stretch are left out.
+  val d = Array(n + 1) { DoubleArray(m + 1) }
+  val first = Array(n + 1) { IntArray(m + 1) }
+  var skipped = 0.0
+  for (j in 0..m) {
+   if (j == 0) { d[0][0] = 0.0; first[0][0] = 0; continue }
+   skipped += skip(j - 1)
+   val extend = d[0][j - 1] + insert(j - 1)
+   if (skipped <= extend) { d[0][j] = skipped; first[0][j] = j } else { d[0][j] = extend; first[0][j] = first[0][j - 1] }
+  }
+  for (i in 1..n) {
+   d[i][0] = d[i - 1][0] + 1.0; first[i][0] = 0
+   for (j in 1..m) {
+    val diagonal = d[i - 1][j - 1] + substitute(i - 1, j - 1)
+    val dropped = d[i - 1][j] + 1.0
+    val added = d[i][j - 1] + insert(j - 1)
+    when {
+     diagonal <= dropped && diagonal <= added -> { d[i][j] = diagonal; first[i][j] = first[i - 1][j - 1] }
+     dropped <= added -> { d[i][j] = dropped; first[i][j] = first[i - 1][j] }
+     else -> { d[i][j] = added; first[i][j] = first[i][j - 1] }
+    }
+   }
+  }
+  // Words after the stretch are left out too.
+  var best = Double.MAX_VALUE; var end = 0; var after = (0 until m).sumOf { skip(it) }
+  for (j in 0..m) {
+   if (j > 0) after -= skip(j - 1)
+   if (d[n][j] + after < best) { best = d[n][j] + after; end = j }
+  }
+  val start = first[n][end]
+  if (end <= start) return null
+  val kept = heard.subList(start, end)
+  return Heard(kept.joinToString(" ") { it.first }, kept.flatMap { listOf(it.second[0], it.second[1]) })
+ }
+
+ /** A stretch of a line and of the new reading: the same word, or words that differ. */
+ data class Segment(val old: List<String>, val new: List<String>) { val same get() = old == new }
+
+ /** The line's words against the new reading's, word for word: unchanged words one by one (a
+  * difference in punctuation or case alone counts as unchanged and keeps the line's own), and
+  * each run of differences as one segment the user can take or leave. */
+ fun segments(old: List<String>, new: List<String>): List<Segment> {
+  val a = old.map(::norm); val b = new.map(::norm)
+  val n = a.size; val m = b.size
+  val lcs = Array(n + 1) { IntArray(m + 1) }
+  for (i in n - 1 downTo 0) for (j in m - 1 downTo 0) lcs[i][j] = if (a[i] == b[j]) lcs[i + 1][j + 1] + 1 else maxOf(lcs[i + 1][j], lcs[i][j + 1])
+  val out = ArrayList<Segment>()
+  var i = 0; var j = 0; var fromI = 0; var fromJ = 0
+  fun flush() { if (fromI < i || fromJ < j) out += Segment(old.subList(fromI, i), new.subList(fromJ, j)) }
+  while (i < n && j < m) {
+   if (a[i] == b[j]) { flush(); out += Segment(listOf(old[i]), listOf(old[i])); i++; j++; fromI = i; fromJ = j }
+   else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++ else j++
+  }
+  i = n; j = m; flush()
+  return out
+ }
+
+ /** The words with the new reading taken where [chosen] is true (one flag per segment). */
+ fun choose(segments: List<Segment>, chosen: List<Boolean>): List<String> =
+  segments.flatMapIndexed { k, s -> if (s.same || chosen.getOrElse(k) { true }) s.new else s.old }
 
  /** Cues whose middle lies in [start, end]. */
  fun inside(cues: List<Cue>, start: Long, end: Long) = cues.filter { (it.startMs + it.endMs) / 2 in start..end }

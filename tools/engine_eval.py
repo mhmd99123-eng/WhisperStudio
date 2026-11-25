@@ -26,10 +26,13 @@ ap.add_argument("--only", default="", help="comma-separated recording names to r
 ap.add_argument("--base-vad", default="", help="speech detector for the base build (default: the same as head), to compare detector versions")
 ap.add_argument("--smart-model", default="", help="smart transcription model: re-reads doubtful cues and missing stretches (as the app does)")
 ap.add_argument("--smart-sure", default="50,70", type=lambda v: [int(x) for x in v.split(",")], help="lowest word confidence kept from a missing stretch, one result column each")
+ap.add_argument("--sentences", default=16, type=int, help="sentences per recording")
+ap.add_argument("--seed", default=23, type=int, help="which sentences and how they are laid out")
+ap.add_argument("--dump", default="", help="only build the recordings and write them (pcm path, references) to this JSON file")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
 os.makedirs(WORK, exist_ok=True)
-rng = np.random.default_rng(23)
+rng = np.random.default_rng(args.seed)
 
 # ---------------------------------------------------------------- speech
 transcripts = {}
@@ -53,7 +56,7 @@ pool = []
 for i in order:
     a = load(paths[i])
     if 3 * RATE <= len(a) <= 12 * RATE: pool.append((a, transcripts[paths[i]]))
-    if len(pool) >= 120: break
+    if len(pool) >= max(120, 7 * args.sentences): break
 
 
 def take(n):
@@ -168,16 +171,21 @@ def alternating(n, make, tag, gain):
     return out
 
 
+N = args.sentences
 recordings = [
-    recording("talk", plain(16)),
-    recording("whispers", alternating(16, whisper, "whisper", 0.056)),
-    recording("quiet voice", alternating(16, lambda a: a, "quiet", 0.1)),
-    recording("music under talk", plain(16), bed=music_bed),
-    recording("overlapping voices", [(a, t, "overlap" if k % 2 else "", 0.5 if k % 2 else 1.0) for k, (a, t) in enumerate(take(16))], overlap=True),
-    recording("whispers in a room", alternating(16, whisper, "whisper", 0.056), bed=room_bed),
+    recording("talk", plain(N)),
+    recording("whispers", alternating(N, whisper, "whisper", 0.056)),
+    recording("quiet voice", alternating(N, lambda a: a, "quiet", 0.1)),
+    recording("music under talk", plain(N), bed=music_bed),
+    recording("overlapping voices", [(a, t, "overlap" if k % 2 else "", 0.5 if k % 2 else 1.0) for k, (a, t) in enumerate(take(N))], overlap=True),
+    recording("whispers in a room", alternating(N, whisper, "whisper", 0.056), bed=room_bed),
 ]
 if args.only: recordings = [r for r in recordings if r["name"] in args.only.split(",")]
 for r in recordings: print(f"{r['name']}: {r['seconds']:.0f} s, {len(r['refs'])} sentences")
+if args.dump:
+    with open(args.dump, "w") as out:
+        json.dump([{"name": r["name"], "pcm": r["pcm"], "seconds": r["seconds"], "refs": [[int(a), int(b), t, tag] for a, b, t, tag in r["refs"]]} for r in recordings], out)
+    sys.exit(0)
 
 # Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill).
 profiles = {
