@@ -130,11 +130,45 @@ struct AudioIn {
 };
 
 // ---------------------------------------------------------------------------
+// Dialogue mix: films put dialogue in the centre channel and music and effects around it.
+// The plain downmix averages every channel, so the voice reaches the model at about a third
+// of its level, under the music. This mix keeps the centre whole, a little of the fronts
+// (speech panned off-centre, and anything a centre-less upmix left there), less of the
+// surrounds and no LFE, scaled so it cannot clip. Returns false when the layout has no centre.
+constexpr const char *kNoCentre = "no centre channel";
+inline bool dialogue_matrix(const AVChannelLayout &in, std::vector<double> &m) {
+    AVChannelLayout layout{};
+    if (in.order == AV_CHANNEL_ORDER_UNSPEC) av_channel_layout_default(&layout, in.nb_channels);
+    else av_channel_layout_copy(&layout, &in);
+    const int n = layout.nb_channels;
+    m.assign(static_cast<size_t>(std::max(0, n)), 0.0);
+    bool centre = false;
+    for (int i = 0; i < n; ++i) {
+        const AVChannel c = av_channel_layout_channel_from_index(&layout, static_cast<unsigned>(i));
+        double w = 0.15;                                            // surrounds, heights, others
+        if (c == AV_CHAN_FRONT_CENTER) { w = 1.0; centre = true; }
+        else if (c == AV_CHAN_FRONT_LEFT || c == AV_CHAN_FRONT_RIGHT) w = 0.35;
+        else if (c == AV_CHAN_LOW_FREQUENCY || c == AV_CHAN_LOW_FREQUENCY_2) w = 0.0;
+        m[static_cast<size_t>(i)] = w;
+    }
+    av_channel_layout_uninit(&layout);
+    if (!centre || n < 3) return false;
+    double sum = 0; for (double w : m) sum += w;
+    for (double &w : m) w /= sum;
+    return true;
+}
+
 // 16 kHz mono float PCM on the absolute media timeline (gaps stay silent),
 // written with positional writes exactly like the MediaCodec path.
-inline std::string decode_pcm(int fd, const std::string &out, int out_rate, const Progress &p) {
+// dialogue: the dialogue mix above; a file without a centre channel returns kNoCentre
+// before anything is written.
+inline std::string decode_pcm(int fd, const std::string &out, int out_rate, const Progress &p, bool dialogue = false) {
     AudioIn a(fd);
     auto e = a.open(); if (!e.empty()) return e;
+    if (dialogue) {
+        std::vector<double> probe;
+        if (!dialogue_matrix(a.codec->ch_layout, probe)) return kNoCentre;
+    }
     FILE *file = std::fopen(out.c_str(), "wb");
     if (!file) return "cannot create output";
     const int ofd = fileno(file);
@@ -162,6 +196,8 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
         AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
         swr_alloc_set_opts2(&swr, &mono, AV_SAMPLE_FMT_FLT, out_rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
         av_opt_set_double(swr, "rematrix_maxval", 1.0, 0); // average channels, never clip
+        std::vector<double> matrix;
+        if (dialogue && dialogue_matrix(f->ch_layout, matrix)) swr_set_matrix(swr, matrix.data(), static_cast<int>(matrix.size()));
         swr_init(swr);
         av_channel_layout_uninit(&layout); av_channel_layout_copy(&layout, &f->ch_layout);
         rate = f->sample_rate; format = f->format;

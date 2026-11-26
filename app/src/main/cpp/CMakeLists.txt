@@ -49,6 +49,7 @@ if(NOT whisper_POPULATED)
  FetchContent_Populate(whisper)
 endif()
 include(patch-upstream.cmake)
+include(patch-parakeet.cmake)
 add_subdirectory("${whisper_SOURCE_DIR}" "${whisper_BINARY_DIR}")
 # FFmpeg (LGPL, audio decoders + mp4/mkv demux/mux only), built from source for this ABI.
 include(ExternalProject)

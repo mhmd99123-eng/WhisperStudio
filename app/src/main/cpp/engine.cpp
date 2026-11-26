@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -25,6 +26,22 @@
 
 namespace {
 std::atomic<bool> cancelled{false};
+// A tuning value: fixed in the app; the Linux harness (tools/engine_harness) may override it
+// from the environment, so measurements can sweep it without rebuilding.
+float tunable(const char *name, float fallback) {
+#ifdef WS_HARNESS
+ if (const char *v = std::getenv(name)) return std::strtof(v, nullptr);
+#else
+ (void)name;
+#endif
+ return fallback;
+}
+// Blank penalty for Parakeet's greedy decoder while it is alive; 0 again afterwards.
+struct BlankPenalty {
+ explicit BlankPenalty(float p) { parakeet_set_blank_penalty(p); }
+ ~BlankPenalty() { parakeet_set_blank_penalty(0.0f); }
+ BlankPenalty(const BlankPenalty &) = delete; BlankPenalty &operator=(const BlankPenalty &) = delete;
+};
 struct Mapping {
  int fd = -1; float *data = nullptr; size_t bytes = 0;
  explicit Mapping(const char *path) {
@@ -309,6 +326,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // ReportHoles: after the passes, the stretches that still have speech but no words go to
   // onHole, for smart transcription to re-read them with another model.
   constexpr int ReportHoles = 64;
+  // BlankRelief (with GapFill): a stretch that Silero is sure holds speech, and that still
+  // comes back empty, is read once more with Parakeet's blank penalty: an unsure model then
+  // writes the faint word instead of nothing. Still only a suggestion.
+  constexpr int BlankRelief = 128;
   const int flags = enhance & studio::EnhanceMask;
   const bool forced = (enhance & ForceSpeech) != 0;
   const bool keepAll = (enhance & KeepAll) != 0;
@@ -692,8 +713,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    const auto holes = wordless(wordSpans, std::max<size_t>(60 * 16000, speechSamples / 4));
    // One reading of [h] with context; the words whose middle lies in the stretch.
    struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
-   auto hear = [&](const studio::SpeechWindow &h, int chain) {
+   auto hear = [&](const studio::SpeechWindow &h, int chain, float penalty = 0.0f, float sure = 0.5f) {
     Heard out;
+    BlankPenalty relieved(penalty);
     const size_t a = h.start > 8000 ? h.start - 8000 : 0, z = std::min(total, h.end + 8000);
     std::vector<float> buffer(audio.data + a, audio.data + z);
     studio::enhance(buffer, chain, noise);
@@ -708,7 +730,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
       if (middle < static_cast<long long>(h.start) - 1600 || middle > static_cast<long long>(h.end) + 1600) continue;
       const std::string word = studio::trim(w.text);
       // Unsure words are left out, as in the second pass (measured: more wrong than right).
-      if (word.empty() || w.p < 0.5f) continue;
+      if (word.empty() || w.p < sure) continue;
       if (!out.text.empty()) out.text += ' ';
       out.text += word; out.conf.push_back(w.p); out.times.push_back(w.start); out.times.push_back(w.end);
       if (out.first < 0) out.first = w.start;
@@ -719,6 +741,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     return out;
    };
    const int raised = flags | studio::EnhanceOn | studio::EnhanceBoost;
+   const bool relief = (enhance & BlankRelief) != 0;
+   const float reliefPenalty = tunable("WS_BLANK_PENALTY", 1.5f), reliefSure = tunable("WS_RELIEF_SURE", 0.35f);
+   const float reliefSpeech = tunable("WS_RELIEF_SPEECH", 0.5f);
    size_t index = 0;
    for (const auto &h : holes) {
     if (cancelled) break;
@@ -728,6 +753,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     const bool speech = haveSpeechMap && studio::speech_coverage(tight, h.start, h.end) >= 0.5;
     Heard heard = hear(h, speech ? flags : raised);
     if (heard.text.empty() && speech && flags != raised && !cancelled) heard = hear(h, raised);
+    if (heard.text.empty() && relief && !cancelled && haveSpeechMap && studio::speech_coverage(tight, h.start, h.end) >= reliefSpeech)
+     heard = hear(h, raised, reliefPenalty, reliefSure);
     // Raised background (wind, music) can come out as a few unsure words: kept only when the
     // model is reasonably sure of them; anything kept is still only a suggestion.
     if (heard.text.empty() || (!speech && heard.mean < 0.45f)) continue;

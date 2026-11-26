@@ -465,12 +465,14 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    // Two independent choices: the whisper boost, and how noise is removed.
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
     FilterChip(selected=s.options.boost,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boost=!it.options.boost)) } },label={Text("تقوية الهمس")})
+    FilterChip(selected=s.options.dialogue,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(dialogue=!it.options.dialogue)) } },label={Text("حوار القناة المركزية")})
     Text("· الضوضاء:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
     noiseChoices.forEachIndexed { index, label ->
      FilterChip(selected=s.options.noise==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(noise=index)) } },label={Text(label)})
     }
    }
    Hint(audioHint(s.options))
+   if(s.options.dialogue) Hint("أفلام 5.1 و7.1: يفرّغ من قناة الحوار (المركزية) مع قليل من الباقي، فتنزل الموسيقى والمؤثرات تحت الصوت. الملف الستيريو يبقى مثل ما هو.")
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
     Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))

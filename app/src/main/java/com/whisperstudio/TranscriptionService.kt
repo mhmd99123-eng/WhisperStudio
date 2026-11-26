@@ -53,6 +53,8 @@ class TranscriptionService : Service() {
         const val EXTRA_DIAGNOSE = "diagnose"
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
+        private const val DIALOGUE_NOTE = "الحوار من القناة المركزية: مفعّل لهذا الملف."
+        private const val NO_CENTRE_NOTE = "الحوار من القناة المركزية: الملف ما فيه قناة مركزية (ستيريو أو أحادي)، فاستُخدم الصوت العادي."
         private const val CHANNEL = "transcription"
         private const val DONE_CHANNEL = "transcription_done"
         private const val NOTIFICATION_ID = 1
@@ -83,6 +85,7 @@ class TranscriptionService : Service() {
     /** Gap fill: words the engine heard in speech that got none (main run), and what was offered. */
     private val gapsFound = ArrayList<Gap>()
     @Volatile private var gapNote: String? = null
+    @Volatile private var dialogueNote: String? = null
     @Volatile private var gapAdded = 0
     private var diagnose: LongArray? = null
     @Volatile private var diagnosisReport: String? = null
@@ -154,7 +157,7 @@ class TranscriptionService : Service() {
         if (diagnose != null) { ranges = null; refineRun = false; region = false }
         diagnosisReport = null
         speakerNote = null; smartNote = null; smartPhase = false; mainDone = false; offsetMs = 0L
-        gapsFound.clear(); gapNote = null; gapAdded = 0
+        gapsFound.clear(); gapNote = null; gapAdded = 0; dialogueNote = null
         refined.clear()
         emitted = BooleanArray((ranges?.size ?: 0) / 2)
         suggested = 0
@@ -268,7 +271,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), voices, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), voices, dialogueNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -349,9 +352,32 @@ class TranscriptionService : Service() {
     private fun cachedAudio(uri: Uri): File = AudioCache.file(this, uri)
     private fun trimAudioCache(keep: File) = AudioCache.trim(keep)
 
+    /** The dialogue mix of [uri] (centre channel first), cached beside its decoded audio [cached];
+     * null when the file has no centre channel or FFmpeg cannot read it (the plain mix is used). */
+    private fun dialogueAudio(uri: Uri, cached: File): File? {
+        val base = cached.name.removeSuffix(".pcm")
+        val file = File(cached.parentFile, "$base.dialog.pcm")
+        val none = File(cached.parentFile, "$base.nocentre.pcm") // empty marker: no centre channel
+        if (none.exists()) { dialogueNote = NO_CENTRE_NOTE; return null }
+        if (file.length() > 0) { file.setLastModified(System.currentTimeMillis()); dialogueNote = DIALOGUE_NOTE; return file }
+        val temporary = File(file.path + ".tmp")
+        try {
+            NativeMedia.reset()
+            val error = runCatching {
+                NativeMedia.withFd(this, uri) { fd -> NativeMedia.decodeDialogue(fd, temporary.absolutePath) { p -> if (cancelled.get()) NativeMedia.cancel() else report(9, "الحوار من القناة المركزية · $p%") } }
+            }.getOrElse { it.message ?: "FFmpeg unavailable" }
+            checkCancellation()
+            if (error == NativeMedia.NO_CENTRE) { none.createNewFile(); dialogueNote = NO_CENTRE_NOTE; return null }
+            if (error != null || temporary.length() == 0L) { dialogueNote = "الحوار من القناة المركزية: تعذّر (${error.orEmpty()})، فاستُخدم الصوت العادي."; return null }
+            check(temporary.renameTo(file)) { "Cannot store dialogue audio" }
+        } finally { temporary.delete() }
+        dialogueNote = DIALOGUE_NOTE
+        return file
+    }
+
     /** DPDFNet-cleaned copy of the decoded audio, cached beside it. */
     private fun aiCleaned(pcm: File, threads: Int): File {
-        val clean = File(pcm.parentFile, pcm.name.substringBefore('.') + ".dpdf2.pcm")
+        val clean = File(pcm.parentFile, pcm.name.removeSuffix(".pcm") + ".dpdf2.pcm")
         if (clean.length() == pcm.length()) { clean.setLastModified(System.currentTimeMillis()); return clean }
         val temporary = File(clean.path + ".tmp")
         try {
@@ -407,11 +433,13 @@ class TranscriptionService : Service() {
             // A picked stretch uses its own audio preparation.
             val run = if (region) session.copy(options = session.options.copy(boost = regionBoost, noise = regionNoise)) else session
             val o = run.options
+            // Dialogue from the centre channel first (same timeline), then the noise choice on it.
+            val voice = if (o.dialogue) dialogueAudio(uri, cached) ?: cached else cached
             val speech = when {
-                o.noise != 2 -> cached
+                o.noise != 2 -> voice
                 // AI clean-up of one stretch: only that piece (unless the whole file is already cleaned).
-                region && cleanedFile(cached).length() != cached.length() -> regionClip(cached, ranges!!, Cpu.threads(o.threads))
-                else -> aiCleaned(cached, Cpu.threads(o.threads))
+                region && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.threads(o.threads))
+                else -> aiCleaned(voice, Cpu.threads(o.threads))
             }
             withEngine { infer(run, model, speech) }
             mainDone = !cancelled.get() && !refineRun
@@ -477,7 +505,7 @@ class TranscriptionService : Service() {
         gapNote = if (found.isEmpty()) "سد الثغرات: ما لقى كلام ناقص." else "سد الثغرات: ${found.size} اقتراح بانتظار مراجعتك في «مشاهدة»."
     }
 
-    private fun cleanedFile(pcm: File) = File(pcm.parentFile, pcm.name.substringBefore('.') + ".dpdf2.pcm")
+    private fun cleanedFile(pcm: File) = File(pcm.parentFile, pcm.name.removeSuffix(".pcm") + ".dpdf2.pcm")
 
     /** AI clean-up of the picked stretch only (with a second of context each side); the engine
      * then runs on that clip and its times are shifted back by [offsetMs]. */

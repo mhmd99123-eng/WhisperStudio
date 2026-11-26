@@ -1,0 +1,33 @@
+# One inference change to whisper.cpp's Parakeet engine: a blank penalty for its greedy TDT
+# decoder. A transducer that is unsure writes "nothing" (blank); taking a little off the blank
+# score before the greedy choice lets a faint word through. 0 (the default) is upstream's
+# decoding exactly; the app raises it only while gap fill re-reads a stretch with no words.
+# Needs whisper_SOURCE_DIR. Idempotent; fails the build if upstream code no longer matches.
+set(pk_header "${whisper_SOURCE_DIR}/include/parakeet.h")
+set(pk_source "${whisper_SOURCE_DIR}/src/parakeet.cpp")
+file(READ "${pk_header}" pk_h)
+file(READ "${pk_source}" pk_c)
+string(FIND "${pk_h}" "parakeet_set_blank_penalty" pk_done)
+if(pk_done EQUAL -1)
+ set(pk_h_anchor "PARAKEET_API const char * parakeet_version(void);")
+ set(pk_c_anchor "static bool parakeet_decode(")
+ set(pk_c_loop "        for (int i = 0; i < n_vocab_logits; ++i) {\n            if (pstate.logits[i] > max_logit) {\n                max_logit = pstate.logits[i];\n")
+ foreach(pk_check "pk_h|${pk_h_anchor}" "pk_c|${pk_c_anchor}" "pk_c|${pk_c_loop}")
+  string(REPLACE "|" ";" pk_pair "${pk_check}")
+  list(GET pk_pair 0 pk_var)
+  list(GET pk_pair 1 pk_text)
+  string(FIND "${${pk_var}}" "${pk_text}" pk_at)
+  if(pk_at EQUAL -1)
+   message(FATAL_ERROR "patch-parakeet.cmake: whisper.cpp's Parakeet code changed; update the blank penalty patch")
+  endif()
+ endforeach()
+ string(REPLACE "${pk_h_anchor}" "${pk_h_anchor}\n\n    // WhisperStudio: subtracted from the blank logit in greedy decoding (0 = upstream).\n    PARAKEET_API void parakeet_set_blank_penalty(float penalty);" pk_h "${pk_h}")
+ string(REPLACE "${pk_c_anchor}" "static std::atomic<float> g_blank_penalty{0.0f};\nvoid parakeet_set_blank_penalty(float penalty) { g_blank_penalty.store(penalty); }\n\n${pk_c_anchor}" pk_c "${pk_c}")
+ string(REPLACE "${pk_c_loop}" "        const float blank_penalty = g_blank_penalty.load();\n        for (int i = 0; i < n_vocab_logits; ++i) {\n            const float logit = pstate.logits[i] - (i == blank_id ? blank_penalty : 0.0f);\n            if (logit > max_logit) {\n                max_logit = logit;\n" pk_c "${pk_c}")
+ string(FIND "${pk_c}" "#include <atomic>" pk_atomic)
+ if(pk_atomic EQUAL -1)
+  set(pk_c "#include <atomic>\n${pk_c}")
+ endif()
+ file(WRITE "${pk_header}" "${pk_h}")
+ file(WRITE "${pk_source}" "${pk_c}")
+endif()

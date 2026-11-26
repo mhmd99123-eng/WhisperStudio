@@ -11,6 +11,10 @@ object NativeMedia {
  external fun cancel()
  /** 16 kHz mono float PCM on the absolute timeline; returns null on success or an error. */
  external fun decode(fd: Int, out: String, callback: Progress): String?
+ /** Like [decode], with the dialogue mix (centre channel whole, a little of the fronts and
+  * surrounds, no LFE). Returns [NO_CENTRE] for a file without a centre channel. */
+ external fun decodeDialogue(fd: Int, out: String, callback: Progress): String?
+ const val NO_CENTRE = "no centre channel"
  /** Mono float PCM at [rate] Hz on the absolute timeline (e.g. 48 kHz for AI clean-up). */
  external fun decodeAt(fd: Int, out: String, rate: Int, callback: Progress): String?
  /** Copies audio/video and adds one or two subtitle tracks (MP4: mov_text, MKV: SRT). */

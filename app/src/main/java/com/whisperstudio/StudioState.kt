@@ -72,6 +72,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * quiet voice raised like the whisper boost) and the words found there come back as
   * suggestions. For videos that mix two languages or have quiet voices. */
  val gapFill: Boolean = false,
+ /** Dialogue from the centre channel: a 5.1/7.1 film is transcribed from the dialogue mix
+  * (centre whole, a little of the fronts and surrounds, no LFE) instead of the plain average,
+  * where music and effects bury the voice. A file without a centre channel is unchanged. */
+ val dialogue: Boolean = false,
  /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
  val netflixLines: Boolean = false,
  /** Quick review: the model last picked to read a doubtful line again. */
@@ -82,8 +86,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
  /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing; 32: gap
   * fill ([gaps]: the run is a full Parakeet transcription). (64, reporting stretches with
-  * speech but no words, is for measurements only: re-reading them gave false words.) */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0)
+  * speech but no words, is for measurements only: re-reading them gave false words.) 128 goes
+  * with gap fill: a stretch Silero is sure of that still comes back empty is read once more
+  * with Parakeet's blank penalty. */
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 or 128 else 0)
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
@@ -333,11 +339,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),dialogue=o.optBoolean("dialogue"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("dialogue",o.dialogue).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
