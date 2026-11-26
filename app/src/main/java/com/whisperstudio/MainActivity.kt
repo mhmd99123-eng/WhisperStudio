@@ -192,13 +192,15 @@ private fun languageName(code: String) = languages.firstOrNull { it.first == cod
  * music under talk, overlapping voices, whispers in a room): Parakeet Ultra at medium
  * sensitivity was best overall; the whisper boost helps only whispers and rooms; gap fill,
  * "skip nothing" and higher sensitivity gave no gain and worse timing. Smart transcription
- * re-reads the doubtful lines with Turbo as suggestions to listen to before accepting. */
+ * re-reads the doubtful lines with Turbo as suggestions to listen to before accepting.
+ * Every setup uses the dialogue mix (dialogue lab, Nov 2026: better on every 5.1 recording;
+ * a file without a centre channel is unchanged). */
 private class Preset(val name: String, val note: String, val boost: Boolean, val smart: Boolean)
 /** Ultra first, then the other Parakeet, then Turbo for when neither is installed. */
 private val presetModels = listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin") + Models.turbo
 private val presets = listOf(
- Preset("فيلم عادي","Ultra · حساسية متوسطة · الأفضل لأغلب الفيديوهات",boost=false,smart=false),
- Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس · للهمس والغرف فقط",boost=true,smart=false),
+ Preset("فيلم عادي","Ultra · حساسية متوسطة · حوار القناة المركزية في أفلام 5.1",boost=false,smart=false),
+ Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس · للهمس، والهمس تحت الموسيقى، والغرف",boost=true,smart=false),
  Preset("تفريغ ذكي","Ultra للملف كله، وTurbo يعيد قراءة المشكوك فيه كاقتراحات تسمعها قبل القبول",boost=false,smart=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
@@ -206,7 +208,7 @@ private fun applyPreset(p: Preset): String? {
  val installed = Models.files.value
  val model = presetModels.firstOrNull { it in installed }
  Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = 1, noise = 0, boost = p.boost, sensitivity = 1,
-  secondPass = true, vad = true, keepAll = false, gapFill = false, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
+  secondPass = true, vad = true, keepAll = false, gapFill = false, dialogue = true, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
  if (presetModels.first() !in installed) return Models.label(presetModels.first())
  if (p.smart && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
  return null
@@ -925,18 +927,34 @@ private class CueTimeline(private val cues: List<Cue>) {
  if (suggestionsDialog) SuggestionsDialog(s, onDismiss = { suggestionsDialog = false }, onPlay = { suggestionsDialog = false; Playback.seek?.invoke(it) })
  // Quick review: each doubtful line in turn, on repeat, to confirm, fix or skip.
  var quickId by remember { mutableStateOf<String?>(null) }
+ var missedAt by remember { mutableStateOf<Missed?>(null) }
  val doubtfulCues = remember(s.cues) { s.cues.filter { it.doubt.isNotEmpty() } }
  val quickCue = quickId?.let { id -> s.cues.firstOrNull { it.id == id } }
  val context = LocalContext.current
  fun review(c: Cue?) {
   quickId = c?.id
   if (c == null) { Playback.hold.value = null; Playback.pause?.invoke(); return }
+  missedAt = null
   val from = (c.startMs - 200).coerceAtLeast(0)
   Playback.hold.value = from to c.endMs + 200
   Playback.playAt?.invoke(from)
  }
  fun nextAfter(c: Cue) = doubtfulCues.firstOrNull { it.id != c.id && (it.startMs > c.startMs || (it.startMs == c.startMs && s.cues.indexOf(it) > s.cues.indexOf(c))) }
  fun advance(c: Cue) { val next = nextAfter(c); review(next); if (next == null) Toast.makeText(context, "خلصت المراجعة السريعة", Toast.LENGTH_SHORT).show() }
+ // «كلام ممكن ضايع»: stretches where Silero heard speech that got no words, listened to one by
+ // one on repeat; the user sends a stretch to be transcribed (a suggestion) or drops it.
+ val missed = remember(s.missed, s.cues) { s.missed.filter { m -> !Missing.covered(m, s.cues) } }
+ val missedNow = missedAt?.takeIf { it in missed }
+ fun listen(m: Missed?) {
+  missedAt = m
+  if (m == null) { Playback.hold.value = null; Playback.pause?.invoke(); return }
+  quickId = null
+  val from = (m.startMs - Missing.CONTEXT_MS).coerceAtLeast(0)
+  Playback.hold.value = from to m.endMs + Missing.CONTEXT_MS
+  Playback.playAt?.invoke(from)
+ }
+ fun missedAfter(m: Missed) = missed.firstOrNull { it != m && it.startMs >= m.startMs }
+ fun nextMissed(m: Missed) { val next = missedAfter(m); listen(next); if (next == null) Toast.makeText(context, "خلصت الأماكن المشكوك فيها", Toast.LENGTH_SHORT).show() }
  // The line went away (deleted, undone, a new transcription): stop.
  LaunchedEffect(quickId, quickCue == null) { if (quickId != null && quickCue == null) { Playback.hold.value = null; quickId = null } }
  DisposableEffect(Unit) { onDispose { Playback.hold.value = null } }
@@ -948,6 +966,17 @@ private class CueTimeline(private val cues: List<Cue>) {
  Column(modifier) {
   MediaPlayer(s)
   RegionBar(s)
+  if (missedNow != null && quickCue == null) MissedCard(s, missedNow, left = missed.size, onAgain = { listen(missedNow) },
+   onTranscribe = {
+    // A little context each side; cues it would cut are re-read whole (as a picked stretch).
+    val (from, to) = Refine.cover(s.cues, (missedNow.startMs - Missing.CONTEXT_MS).coerceAtLeast(0), missedNow.endMs + Missing.CONTEXT_MS)
+    val next = missedAfter(missedNow)
+    Sessions.dropMissed(missedNow)
+    start(context, null, ranges = longArrayOf(from, to), model = s.selectedModel, region = true, boost = true, noise = s.options.noise)
+    Toast.makeText(context, "يتفرّغ الجزء · النتيجة تطلع اقتراح تراجعه", Toast.LENGTH_SHORT).show()
+    listen(next) },
+   onDrop = { val next = missedAfter(missedNow); Sessions.dropMissed(missedNow); listen(next) },
+   onNext = { nextMissed(missedNow) }, onClose = { listen(null) })
   if (quickCue != null) QuickReviewCard(s, quickCue, left = doubtfulCues.size, onAgain = { review(quickCue) }, onRight = { Sessions.confirm(quickCue.id); advance(quickCue) },
    onEdit = { Playback.pause?.invoke(); quickEditing = quickCue }, onNext = { advance(quickCue) }, onClose = { review(null) },
    onAsk = { model, extraBefore, extraAfter ->
@@ -971,7 +1000,7 @@ private class CueTimeline(private val cues: List<Cue>) {
     }
    },
    onKeep = { QuickAsk.state.value = null })
-  androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null) {
+  androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null && missedNow == null) {
    Column {
     PlaybackTools(s, onBurn)
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
@@ -985,6 +1014,8 @@ private class CueTimeline(private val cues: List<Cue>) {
     }
     if (doubtfulCues.isNotEmpty() && !s.running) OutlinedButton(onClick = { review(doubtfulCues.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: doubtfulCues.first()) },
      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
+    if (missed.isNotEmpty() && !s.running) OutlinedButton(onClick = { listen(missed.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: missed.first()) },
+     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("كلام ممكن ضايع · ${missed.size}") }
    }
   }
   var pulled by remember { mutableFloatStateOf(0f) }
@@ -1007,6 +1038,44 @@ private class CueTimeline(private val cues: List<Cue>) {
   if(s.cues.isEmpty()) Text(if(s.running) "تظهر المقاطع هنا أولاً بأول…" else "لا توجد ترجمة بعد · ابدأ التفريغ من التبويب الأول",
    modifier=Modifier.padding(16.dp).fillMaxWidth(),style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center,color=MaterialTheme.colorScheme.onSurfaceVariant)
   else CueList(s,Modifier.weight(1f).padding(horizontal=12.dp),editable=false,follow=true,onSelect={ Playback.seek?.invoke(it) })
+ }
+}
+
+/** Where speech got no words: [covered] when the transcript now has a line over most of it. */
+private object Missing {
+ const val CONTEXT_MS = 500L
+ fun covered(m: Missed, cues: List<Cue>): Boolean {
+  val span = (m.endMs - m.startMs).coerceAtLeast(1)
+  val inside = cues.sumOf { c -> (minOf(c.endMs, m.endMs) - maxOf(c.startMs, m.startMs)).coerceAtLeast(0) }
+  return inside * 2 > span
+ }
+ fun sureLabel(sure: Int) = when { sure >= 67 -> "Silero متأكد إنه كلام"; sure >= 34 -> "Silero يرجّح إنه كلام"; else -> "صوت أعلى من الخلفية · ممكن كلام وممكن لا" }
+}
+
+/** One stretch where speech may have been missed: it plays on repeat (half a second of context
+ * each side). Transcribing it sends it as a picked stretch (careful decode, whisper boost); the
+ * result comes back as a suggestion. Nothing is written without the user. */
+@Composable private fun MissedCard(s: StudioState, m: Missed, left: Int, onAgain: ()->Unit, onTranscribe: ()->Unit, onDrop: ()->Unit, onNext: ()->Unit, onClose: ()->Unit) {
+ val pad = PaddingValues(horizontal = 4.dp)
+ Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+  Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+   Row(verticalAlignment = Alignment.CenterVertically) {
+    Text("كلام ممكن ضايع · باقي $left · ${range(m.startMs, m.endMs)}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+    TextButton(onClick = onClose) { Text("إنهاء") }
+   }
+   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LinearProgressIndicator(progress = { m.sure / 100f }, modifier = Modifier.weight(1f))
+    Text(Missing.sureLabel(m.sure), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   }
+   Text("المقطع يعيد نفسه. إذا سمعت كلام، اضغط «فرّغه» ويطلع لك اقتراح تراجعه. وإذا ما فيه كلام، اضغط «ما فيه كلام».",
+    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    OutlinedButton(onClick = onAgain, contentPadding = pad, modifier = Modifier.weight(0.7f)) { Text("↺") }
+    Button(enabled = !s.running && s.selectedModel.isNotBlank(), onClick = onTranscribe, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("فرّغه") }
+    OutlinedButton(onClick = onDrop, contentPadding = pad, modifier = Modifier.weight(1.2f)) { Text("ما فيه كلام") }
+    OutlinedButton(onClick = onNext, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("التالي") }
+   }
+  }
  }
 }
 

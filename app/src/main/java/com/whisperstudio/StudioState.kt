@@ -85,10 +85,13 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * (the AI filter cleans the audio beforehand). */
  fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
  /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing; 32: gap
-  * fill ([gaps]: the run is a full Parakeet transcription). (64, reporting stretches with
-  * speech but no words, is for measurements only: re-reading them gave false words.) */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0)
+  * fill ([gaps]: the run is a full Parakeet transcription); 64: report the stretches that still
+  * have speech but no words ([holes]), listed for the user as «كلام ممكن ضايع» (re-reading them
+  * automatically gave false words, so they are only listened to and transcribed on request). */
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0) or (if (holes) 64 else 0)
 }
+/** Speech that got no words in the last full run: [sure] is how sure Silero is (0-100). */
+data class Missed(val startMs: Long, val endMs: Long, val sure: Int)
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */
  val resumeMs: Long? = null,
@@ -104,7 +107,9 @@ data class StudioState(val uri: String? = null, val name: String = "لم يُخ�
  /** Voices of this project and who spoke when (kept so refined or edited cues can be re-assigned). */
  val speakers: List<Speaker> = emptyList(), val turns: List<Turn> = emptyList(),
  /** Assistant corrections waiting for the user's yes or no. */
- val suggestions: List<Suggestion> = emptyList())
+ val suggestions: List<Suggestion> = emptyList(),
+ /** «كلام ممكن ضايع»: where Silero heard speech that got no words, to listen to. */
+ val missed: List<Missed> = emptyList())
 
 object Srt {
  fun time(ms: Long): String { val v = ms.coerceAtLeast(0); return String.format(Locale.US,"%02d:%02d:%02d,%03d",v/3600000,v/60000%60,v/1000%60,v%1000) }
@@ -314,6 +319,7 @@ object Sessions {
   v.optJSONArray("doubt")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optString("lang",""),v.optBoolean("refined"),
   v.optJSONArray("w")?.let { d -> (0 until d.length()).map(d::getInt) } ?: emptyList(),v.optInt("spk",-1),v.optInt("spk2",-1),v.optInt("turn",0),v.optBoolean("ovl"),v.optBoolean("ai"),v.optString("before",""))
  private fun speakersOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v -> Speaker(v.getInt("id"),v.optString("name",Speakers.defaultName(v.getInt("id"))),v.optInt("color",Speakers.palette[0])) } } } ?: emptyList()
+ private fun missedOf(a: JSONArray?)=a?.let { (0 until it.length() / 3).map { i -> Missed(it.getLong(3 * i), it.getLong(3 * i + 1), it.getInt(3 * i + 2)) } } ?: emptyList()
  private fun suggestionsOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> it.getJSONObject(i).let { v ->
   Suggestion(v.getString("cue"),v.getString("before"),v.getString("after"),v.optLong("start",-1L),v.optLong("end",-1L),cuesOf(v.optJSONArray("cues")),v.optString("model","")) } } } ?: emptyList()
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
@@ -364,7 +370,7 @@ object Sessions {
    val cues=cuesOf(p.optJSONArray("cues"))
    mutable.value=StudioState(uri=p.optString("uri").ifBlank { null },name=p.optString("name","لم يُختر ملف بعد"),cues=cues,selectedModel=j.optString("model"),options=options,
     resumeMs=(if(wasRunning) cues.lastOrNull()?.endMs else p.optLong("resume",-1L).takeIf { it>=0 })?.takeIf { cues.isNotEmpty() },
-    project=project,second=cuesOf(p.optJSONArray("second")),speakers=speakersOf(p.optJSONArray("speakers")),turns=turnsOf(p.optJSONArray("turns")),suggestions=suggestionsOf(p.optJSONArray("suggestions")),
+    project=project,second=cuesOf(p.optJSONArray("second")),speakers=speakersOf(p.optJSONArray("speakers")),turns=turnsOf(p.optJSONArray("turns")),suggestions=suggestionsOf(p.optJSONArray("suggestions")),missed=missedOf(p.optJSONArray("missed")),
     queue=j.optJSONArray("queue")?.let { q -> (0 until q.length()).map { q.getJSONObject(it).let { v -> QueueItem(v.getString("uri"), v.optString("name")) } } } ?: emptyList(),
     queueActive=j.optBoolean("queueActive") && wasRunning,secondName=p.optString("secondName"),status=if(wasRunning) "توقف التفريغ السابق · استُعيدت المقاطع المكتملة" else "استُعيدت الجلسة السابقة")
   }
@@ -494,6 +500,10 @@ object Sessions {
   }
   update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
  }
+ /** The missing stretches of a full run ([append]: a resumed run adds to the ones before it). */
+ fun setMissed(found: List<Missed>, append: Boolean) { update { s -> s.copy(missed = ((if (append) s.missed else emptyList()) + found).sortedBy { it.startMs }) }; save() }
+ /** One stretch dealt with (listened to, or sent to be transcribed). */
+ fun dropMissed(m: Missed) { update { s -> s.copy(missed = s.missed - m) }; save() }
  fun rejectSuggestions(ids: Set<String>) = update { it.copy(suggestions=it.suggestions.filterNot { s -> s.cueId in ids }) }
  /** Back to the text before the assistant changed it. */
  fun restore(id: String) { edit { list -> list.map { c -> if(c.id==id && c.before.isNotEmpty()) c.revised(c.before,c.startMs,c.endMs,reviewed=false).copy(ai=false,before="") else c } } }
@@ -567,7 +577,7 @@ object Sessions {
  fun clearSpeakers() { edit { cues -> cues.map { it.copy(speaker = -1, speaker2 = -1, turn = 0, overlap = false) } }; update { it.copy(speakers = emptyList(), turns = emptyList()) } }
 
  // ---------- projects ----------
- private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long, second: List<Cue> = emptyList(), secondName: String = "", speakers: List<Speaker> = emptyList(), turns: List<Turn> = emptyList(), suggestions: List<Suggestion> = emptyList()) {
+ private fun writeProject(id: String, uri: String, name: String, cues: List<Cue>, resume: Long, second: List<Cue> = emptyList(), secondName: String = "", speakers: List<Speaker> = emptyList(), turns: List<Turn> = emptyList(), suggestions: List<Suggestion> = emptyList(), missed: List<Missed> = emptyList()) {
   val j=JSONObject().put("id",id).put("uri",uri).put("name",name).put("resume",resume).put("updated",System.currentTimeMillis())
    .put("cues",JSONArray().apply { cues.forEach { put(cueJson(it)) } })
    .put("secondName",secondName).put("second",JSONArray().apply { second.forEach { put(cueJson(it)) } })
@@ -575,6 +585,7 @@ object Sessions {
    .put("turns",JSONArray().apply { turns.forEach { t -> put(t.start); put(t.end); put(t.speaker) } })
    .put("suggestions",JSONArray().apply { suggestions.forEach { put(JSONObject().put("cue",it.cueId).put("before",it.before).put("after",it.after).apply {
     if(it.isRange) { put("start",it.start); put("end",it.end); put("model",it.model); put("cues",JSONArray().apply { it.cues.forEach { c -> put(cueJson(c)) } }) } }) } })
+  j.put("missed",JSONArray().apply { missed.forEach { put(it.startMs); put(it.endMs); put(it.sure) } })
   val temp=File(folder,"$id.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(folder,"$id.json")))
  }
  private fun refreshProjects() = runCatching {
@@ -587,7 +598,7 @@ object Sessions {
  fun newProject(uri: String, name: String) {
   if(state.value.running) return
   save(); clearHistory()
-  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
+  update { it.copy(project=UUID.randomUUID().toString(), uri=uri, name=name, cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), missed=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز للتفريغ", canUndo=false, canRedo=false) }
   save(); refreshProjects()
  }
  fun openProject(id: String) {
@@ -596,7 +607,7 @@ object Sessions {
   val j=runCatching { JSONObject(File(folder,"$id.json").readText()) }.getOrNull() ?: return
   clearHistory()
   val cues=cuesOf(j.optJSONArray("cues"))
-  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), speakers=speakersOf(j.optJSONArray("speakers")), turns=turnsOf(j.optJSONArray("turns")), suggestions=suggestionsOf(j.optJSONArray("suggestions")), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
+  update { it.copy(project=id, uri=j.optString("uri").ifBlank { null }, name=j.optString("name"), cues=cues, second=cuesOf(j.optJSONArray("second")), secondName=j.optString("secondName"), speakers=speakersOf(j.optJSONArray("speakers")), turns=turnsOf(j.optJSONArray("turns")), suggestions=suggestionsOf(j.optJSONArray("suggestions")), missed=missedOf(j.optJSONArray("missed")), resumeMs=j.optLong("resume",-1L).takeIf { r -> r>=0 && cues.isNotEmpty() }, report=null, status="فُتح المشروع", canUndo=false, canRedo=false) }
   refreshProjects()
  }
  /** Something is working on the open project (transcription, burn or assistant). */
@@ -608,7 +619,7 @@ object Sessions {
  }
  private fun clearToEmpty() {
   clearHistory()
-  update { it.copy(project=UUID.randomUUID().toString(), uri=null, name="لم يُختر ملف بعد", cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز · اختر ملفاً", canUndo=false, canRedo=false) }
+  update { it.copy(project=UUID.randomUUID().toString(), uri=null, name="لم يُختر ملف بعد", cues=emptyList(), second=emptyList(), secondName="", speakers=emptyList(), turns=emptyList(), suggestions=emptyList(), missed=emptyList(), resumeMs=null, progress=0, report=null, status="جاهز · اختر ملفاً", canUndo=false, canRedo=false) }
   Assistant.update { a -> if(a.running) a else a.copy(message="", progress=0) }
   save(); refreshProjects()
  }
@@ -646,7 +657,7 @@ object Sessions {
    .put("queueActive",s.queueActive).put("queue",JSONArray().apply { s.queue.forEach { put(JSONObject().put("uri",it.uri).put("name",it.name)) } })
   runCatching { val temp=File(context.filesDir,"session.tmp"); temp.writeText(j.toString()); check(temp.renameTo(File(context.filesDir,"session.json"))) }
   // An empty project (nothing opened yet) is not written, so closing leaves no empty files.
-  runCatching { if(s.project.isNotBlank() && (s.uri!=null || s.cues.isNotEmpty())) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns,s.suggestions) }
+  runCatching { if(s.project.isNotBlank() && (s.uri!=null || s.cues.isNotEmpty())) writeProject(s.project,s.uri?:"",s.name,s.cues,s.resumeMs?:-1L,s.second,s.secondName,s.speakers,s.turns,s.suggestions,s.missed) }
   scope.launch { refreshProjects() }
  }
 }
@@ -678,6 +689,8 @@ object NativeEngine {
   fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
   /** Gap fill: words heard in speech that got no words (same layout as [onSegment]); a suggestion, not a cue. */
   fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
+  /** Speech that still got no words after the run (ms), and how sure Silero is of it (0-100). */
+  fun onHole(start: Long, end: Long, sure: Int) {}
   fun onProgress(percent: Int, message: String)
   /** 1 = the GPU backend failed on this device; it was switched off. */
   fun onNotice(kind: Int)

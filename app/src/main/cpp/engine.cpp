@@ -307,7 +307,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // own and what is heard there goes to onGap (suggestions), never straight into the cues.
   constexpr int GapFill = 32;
   // ReportHoles: after the passes, the stretches that still have speech but no words go to
-  // onHole, for smart transcription to re-read them with another model.
+  // onHole with how sure Silero is of them: the app lists them for the user to listen to
+  // ("كلام ممكن ضايع"); nothing is written there unless the user asks.
   constexpr int ReportHoles = 64;
   const int flags = enhance & studio::EnhanceMask;
   const bool forced = (enhance & ForceSpeech) != 0;
@@ -488,7 +489,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const jmethodID gapMethod = gapFill && pk ? env->GetMethodID(cls, "onGap", "(JJ[B[B[ILjava/lang/String;)V") : nullptr;
   if (gapFill && pk && !gapMethod && env->ExceptionCheck()) env->ExceptionClear();
   if (pk) b.words = &wordSpans;
-  const jmethodID holeMethod = (enhance & ReportHoles) && !partial ? env->GetMethodID(cls, "onHole", "(JJ)V") : nullptr;
+  const jmethodID holeMethod = (enhance & ReportHoles) && !partial ? env->GetMethodID(cls, "onHole", "(JJI)V") : nullptr;
   if ((enhance & ReportHoles) && !partial && !holeMethod && env->ExceptionCheck()) env->ExceptionClear();
   const bool auto_language = std::string(lang) == "auto" || multi;
   // Parakeet picks the language itself: a fixed choice is only a label for the cues.
@@ -741,7 +742,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if (holeMethod && !cancelled) {
    for (const auto &h : wordless(pk ? wordSpans : b.covered, std::max<size_t>(60 * 16000, speechSamples / 8))) {
     if (studio::speech_coverage(heardGaps, static_cast<long long>(h.start), static_cast<long long>(h.end)) > 0.5) continue;
-    env->CallVoidMethod(cb, holeMethod, static_cast<jlong>(h.start * 1000 / 16000), static_cast<jlong>(h.end * 1000 / 16000));
+    // How sure Silero is that someone speaks there (0-100): sure speech counts twice.
+    const double sure = haveSpeechMap ? (2 * studio::speech_coverage(tight, static_cast<long long>(h.start), static_cast<long long>(h.end))
+                                         + studio::speech_coverage(*b.loose, static_cast<long long>(h.start), static_cast<long long>(h.end))) / 3 : 0.0;
+    env->CallVoidMethod(cb, holeMethod, static_cast<jlong>(h.start * 1000 / 16000), static_cast<jlong>(h.end * 1000 / 16000), static_cast<jint>(std::lround(100 * sure)));
     if (env->ExceptionCheck()) { cancelled = true; break; }
    }
   }

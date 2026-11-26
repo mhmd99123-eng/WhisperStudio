@@ -85,7 +85,8 @@ void JNICALL CallVoidMethodV(JNIEnv *, jobject, jmethodID id, va_list args) {
         std::fprintf(stderr, "\r%3d%% %s\033[K", percent, message->s.c_str());
     } else if (id == reinterpret_cast<jmethodID>(&holeId)) {
         const jlong start = va_arg(args, jlong), end = va_arg(args, jlong);
-        std::printf("{\"type\":\"hole\",\"start\":%lld,\"end\":%lld}\n", static_cast<long long>(start), static_cast<long long>(end));
+        const jint sure = va_arg(args, jint);
+        std::printf("{\"type\":\"hole\",\"start\":%lld,\"end\":%lld,\"sure\":%d}\n", static_cast<long long>(start), static_cast<long long>(end), static_cast<int>(sure));
         std::fflush(stdout);
     } else if (id == reinterpret_cast<jmethodID>(&noticeId)) {
         std::fprintf(stderr, "\nnotice %d\n", va_arg(args, jint));

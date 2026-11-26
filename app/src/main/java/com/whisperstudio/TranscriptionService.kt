@@ -86,6 +86,8 @@ class TranscriptionService : Service() {
     private val gapsFound = ArrayList<Gap>()
     @Volatile private var gapNote: String? = null
     @Volatile private var dialogueNote: String? = null
+    /** Speech that got no words in this run (from the engine), for «كلام ممكن ضايع». */
+    private val holesFound = java.util.Collections.synchronizedList(mutableListOf<Missed>())
     @Volatile private var gapAdded = 0
     private var diagnose: LongArray? = null
     @Volatile private var diagnosisReport: String? = null
@@ -441,8 +443,10 @@ class TranscriptionService : Service() {
                 region && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.threads(o.threads))
                 else -> aiCleaned(voice, Cpu.threads(o.threads))
             }
+            holesFound.clear()
             withEngine { infer(run, model, speech) }
             mainDone = !cancelled.get() && !refineRun
+            if (mainDone && ranges == null) Sessions.setMissed(holesFound.toList(), append = resumeMs > 0)
             if (mainDone && o.gapFill && Models.isParakeet(session.selectedModel)) offerGaps(o)
             smartModel?.takeIf { mainDone }?.let { smart(session, it, speech) }
             // Speakers right after a full run (never fails the transcription itself).
@@ -643,7 +647,7 @@ class TranscriptionService : Service() {
         try {
             NativeEngine.transcribe(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel)), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else refineLanguage(session) ?: settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
@@ -679,6 +683,9 @@ class TranscriptionService : Service() {
                         gapsFound += Gap(clipStart + offsetMs, clipEnd + offsetMs, words,
                             if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it] + offsetMs, wordTimes[2 * it + 1] + offsetMs) } else emptyList(),
                             if (map != null && confidence.size == rawCount) map.map { confidence[it].toInt() } else emptyList())
+                    }
+                    override fun onHole(start: Long, end: Long, sure: Int) {
+                        if (ranges == null) holesFound += Missed(start + offsetMs, end + offsetMs, sure.coerceIn(0, 100))
                     }
                     override fun onProgress(percent: Int, message: String) {
                         flush()
