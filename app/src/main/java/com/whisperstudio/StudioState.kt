@@ -60,6 +60,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  val burnQuality: Int = 2,
  /** Raise whispers and quiet, distant speech (stronger levelling, higher speech sensitivity). */
  val boost: Boolean = false,
+ /** With [boost]: the strong (old) boost, which raises everything quiet, the gaps inside loud
+  * speech too; off: the smart boost, which raises only stretches quieter than the loud speech
+  * around them. Strong is better for scenes that are all whispers under music. */
+ val boostStrong: Boolean = false,
  /** Smart transcription: after the run, the doubtful cues are re-transcribed with [smartModel]
   * ("" = the best Turbo installed) and come back as suggestions. */
  val smart: Boolean = false, val smartModel: String = "",
@@ -89,7 +93,7 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * fill ([gaps]: the run is a full Parakeet transcription); 64: report the stretches that still
   * have speech but no words ([holes]), listed for the user as «كلام ممكن ضايع» (re-reading them
   * automatically gave false words, so they are only listened to and transcribed on request). */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0) or (if (holes) 64 else 0)
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) = audioFlags() or (if (boost && boostStrong) 128 else 0) or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0) or (if (holes) 64 else 0)
 }
 /** Speech that got no words in the last full run: [sure] is how sure Silero is (0-100). */
 data class Missed(val startMs: Long, val endMs: Long, val sure: Int)
@@ -344,11 +348,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),dialogue=o.optBoolean("dialogue"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),dialogue=o.optBoolean("dialogue"),boostStrong=o.optBoolean("boostStrong"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("dialogue",o.dialogue).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("dialogue",o.dialogue).put("boostStrong",o.boostStrong).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())

@@ -347,14 +347,17 @@ inline std::vector<float> quiet_noise_profile(const float *x, std::size_t total)
 // Audio preparation, combinable: any non-zero value removes hum and evens out the
 // level; Boost raises whispers and distant speech hard; Denoise removes steady
 // background noise (fan, AC, traffic) using the noise print.
-enum Enhance { EnhanceNone = 0, EnhanceOn = 1, EnhanceBoost = 2, EnhanceDenoise = 4, EnhanceMask = 7 };
+// EnhanceStrong (with EnhanceBoost): the old strong boost (20 ms compressor) instead of the
+// smart one. Kept out of EnhanceMask: it only changes how EnhanceBoost raises.
+enum Enhance { EnhanceNone = 0, EnhanceOn = 1, EnhanceBoost = 2, EnhanceDenoise = 4, EnhanceMask = 7, EnhanceStrong = 8 };
 
 // The chain applied to one transcription window (in place).
 inline void enhance(std::vector<float> &x, int flags, const std::vector<float> &noise) {
     if ((flags & EnhanceMask) == EnhanceNone || x.empty()) return;
     highpass(x.data(), x.size());
     if ((flags & EnhanceDenoise) && !noise.empty()) denoise(x.data(), x.size(), noise);
-    if (flags & EnhanceBoost) smart_boost(x.data(), x.size());
+    if ((flags & EnhanceBoost) && (flags & EnhanceStrong)) compress(x.data(), x.size(), 0.09f, 12.f);
+    else if (flags & EnhanceBoost) smart_boost(x.data(), x.size());
     else if (flags & EnhanceDenoise) compress(x.data(), x.size(), 0.08f, 4.f);
     else normalize(x.data(), x.size());
 }

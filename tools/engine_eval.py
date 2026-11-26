@@ -307,10 +307,13 @@ if args.dump:
         json.dump([{"name": r["name"], "pcm": r["pcm"], "seconds": r["seconds"], "refs": [[int(a), int(b), t, tag] for a, b, t, tag in r["refs"]], "sounds": [[int(a), int(b)] for a, b in r.get("sounds", [])]} for r in recordings], out)
     sys.exit(0)
 
-# Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill).
+# Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill,
+# 128 strong boost).
 profiles = {
     "default": ["sensitivity=1", "enhance=1", "second=1"],
-    "whispers": ["sensitivity=2", "enhance=51", "second=1"],
+    # The whisper boost as before (strong, 128): compared with older builds, which read it so.
+    # The smart boost is measured against it in the boost lab.
+    "whispers": ["sensitivity=2", "enhance=179", "second=1"],
 }
 if args.profile:
     profiles = {p.split("=", 1)[0]: p.split("=", 1)[1].split(",") for p in args.profile}

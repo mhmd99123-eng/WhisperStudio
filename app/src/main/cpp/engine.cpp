@@ -310,7 +310,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // onHole with how sure Silero is of them: the app lists them for the user to listen to
   // ("كلام ممكن ضايع"); nothing is written there unless the user asks.
   constexpr int ReportHoles = 64;
-  const int flags = enhance & studio::EnhanceMask;
+  // StrongBoost (with the whisper boost): the old strong boost. Boost lab, Nov 2026: stronger
+  // on whispers under music (18.5 against 22 % WER), but it lifts the music and the other
+  // voice into every gap of loud speech (two film diagnoses: 7 -> 2 and 6 -> 0 words); the
+  // smart boost keeps loud speech whole and is the default.
+  constexpr int StrongBoost = 128;
+  const int flags = (enhance & studio::EnhanceMask) | ((enhance & StrongBoost) ? studio::EnhanceStrong : 0);
   const bool forced = (enhance & ForceSpeech) != 0;
   const bool keepAll = (enhance & KeepAll) != 0;
   const size_t from = resume_ms > 0 ? static_cast<size_t>(resume_ms) * 16 : 0;

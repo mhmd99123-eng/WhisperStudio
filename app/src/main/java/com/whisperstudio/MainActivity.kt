@@ -204,7 +204,7 @@ private class Preset(val name: String, val note: String, val boost: Boolean, val
 private val presetModels = listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin") + Models.turbo
 private val presets = listOf(
  Preset("فيلم عادي","Ultra · حساسية متوسطة · عزل الحوار عن الموسيقى",boost=false,smart=false),
- Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس · للهمس، والهمس تحت الموسيقى، والغرف",boost=true,smart=false),
+ Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس الذكية · ترفع الواطي وتترك الكلام العالي",boost=true,smart=false),
  Preset("تفريغ ذكي","Ultra للملف كله، وTurbo يعيد قراءة المشكوك فيه كاقتراحات تسمعها قبل القبول",boost=false,smart=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
@@ -212,7 +212,7 @@ private fun applyPreset(p: Preset): String? {
  val installed = Models.files.value
  val model = presetModels.firstOrNull { it in installed }
  Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = 1, noise = 0, boost = p.boost, sensitivity = 1,
-  secondPass = true, vad = true, keepAll = false, gapFill = false, dialogue = true, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
+  secondPass = true, vad = true, keepAll = false, gapFill = false, dialogue = true, boostStrong = false, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
  if (presetModels.first() !in installed) return Models.label(presetModels.first())
  if (p.smart && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
  return null
@@ -225,7 +225,8 @@ private fun audioHint(o: Options) = listOfNotNull(
   2 -> "شبكة عصبية (DPDFNet) تعزل الكلام عن الموسيقى والريح والضوضاء المتغيرة. أبطأ في المرة الأولى، ويُحفظ الصوت المنقّى لإعادة التفريغ."
   else -> "يزيل الطنين ويضبط مستوى الصوت."
  },
- if (o.boost) (if (o.noise > 0) "بعدها " else "") + "يرفع الهمس والكلام البعيد بقوة ويرفع حساسية كشف الكلام." else null,
+ if (o.boost && !o.boostStrong) (if (o.noise > 0) "بعدها " else "") + "يرفع الأجزاء الواطية بس (الهمس والكلام البعيد) ويترك الكلام العالي مثل ما هو، ويرفع حساسية كشف الكلام." else null,
+ if (o.boost && o.boostStrong) (if (o.noise > 0) "بعدها " else "") + "يرفع كل شي واطي بقوة، حتى الفراغات بين الكلمات: أحسن للمشاهد اللي كلها همس تحت موسيقى، بس يضر الكلام العالي والمتداخل." else null,
  if (o.boost && o.noise == 2) "الذكاء الاصطناعي قد يُضعف الهمس الخفيف جداً؛ إذا ضاع كلام جرّب «عادي»." else null
 ).joinToString(" ")
 /** Why smart transcription will or will not run with the current choices. */
@@ -482,6 +483,11 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     noiseChoices.forEachIndexed { index, label ->
      FilterChip(selected=s.options.noise==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(noise=index)) } },label={Text(label)})
     }
+   }
+   if(s.options.boost) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+    Text("التقوية:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    FilterChip(selected=!s.options.boostStrong,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boostStrong=false)) } },label={Text("ذكية")})
+    FilterChip(selected=s.options.boostStrong,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boostStrong=true)) } },label={Text("قوية")})
    }
    Hint(audioHint(s.options))
    if(s.options.dialogue) Hint("يفصل الحوار عن الموسيقى والمؤثرات: في أفلام 5.1 ياخذ القناة المركزية، وفي الستيريو يبقي اللي في المنتصف (الكلام) وينزّل اللي على الجوانب. الهمس في المنتصف ما ينقص. للهمس تحت الموسيقى شغّل معه «تقوية الهمس».")
