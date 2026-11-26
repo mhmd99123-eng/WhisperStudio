@@ -1,0 +1,62 @@
+name: Boost lab
+# The whisper boost for recognition, measured (nothing is published): the old 20 ms compressor
+# (base: the commit before the smart boost) against smart-boost variants, on every engine
+# recording plus their 5.1 and stereo films. WS_SB_* are read by the harness build only.
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - '.github/workflows/boost-lab.yml'
+permissions:
+ contents: read
+jobs:
+ lab:
+  runs-on: ubuntu-latest
+  timeout-minutes: 180
+  strategy:
+   fail-fast: false
+   matrix:
+    include:
+     - { name: old-compressor, env: 'X=1', base: true }
+     - { name: smart, env: 'X=1' }
+     - { name: smart-above-1.25, env: 'WS_SB_ABOVE=1.25' }
+     - { name: smart-no-floor, env: 'WS_SB_ABOVE=0' }
+     - { name: smart-plus-fast-3, env: 'WS_SB_FAST=3' }
+     - { name: smart-plus-fast-5-above-1.25, env: 'WS_SB_FAST=5 WS_SB_ABOVE=1.25' }
+     - { name: smart-quiet-0.5-above-1.25, env: 'WS_SB_QUIET=0.5 WS_SB_ABOVE=1.25' }
+  name: ${{ matrix.name }}
+  steps:
+   - uses: actions/checkout@v4
+     with:
+      fetch-depth: 0
+   - name: Tools
+     run: |
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg pkg-config libavformat-dev libavcodec-dev libswresample-dev libavutil-dev && break; sleep 10; done
+      pip install -q numpy scipy
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt")" && git checkout -q FETCH_HEAD
+      cd "$GITHUB_WORKSPACE"
+      if [ "${{ matrix.base }}" = "true" ]; then
+       # The old compressor: the engine as it was before the smart boost.
+       git worktree add -q /tmp/old d82727f
+       cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp -DENGINE_DIR=/tmp/old/app/src/main/cpp > /dev/null
+      else
+       cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null
+      fi
+      cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
+      cmake -S tools/decode_harness -B /tmp/dec > /dev/null
+      cmake --build /tmp/dec -j 4 > /dev/null
+   - name: Models (as pinned in the app)
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      mkdir -p /tmp/m && cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
+      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ggml-parakeet-ultra-q8_0.bin" | sha256sum -c -
+      curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
+   - name: Measure
+     run: |
+      curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
+      mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
+      env ${{ matrix.env }} python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --surround /tmp/dec/decode-harness \
+       --profile 'boost=sensitivity=2,enhance=3,second=1'

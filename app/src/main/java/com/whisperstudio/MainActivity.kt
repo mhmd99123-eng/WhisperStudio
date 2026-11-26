@@ -2505,6 +2505,10 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Section("الخصوصية") {
    Hint("كل التفريغ يتم على جهازك. الإنترنت يُستخدم فقط لتنزيل النماذج.")
   }
+  // The installed version, so an update that did not install is easy to tell.
+  val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).let { "${it.versionName} (${it.longVersionCode})" } }.getOrDefault("؟") }
+  Text("WhisperStudio $version", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+   modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center)
  }
  if(pickLanguage) AlertDialog(onDismissRequest={pickLanguage=false},title={Text("لغة الكلام")},text={
   LazyColumn(Modifier.heightIn(max=420.dp)) {

@@ -8,6 +8,7 @@
 #include <functional>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -52,7 +53,19 @@ inline void compress(float *x, std::size_t n, float target = 0.09f, float max_ga
 // 400 ms) are raised, towards 6 dB under it, and only where they stand above the background
 // (6 dB over the quietest 5% of frames). Loud speech, and pauses that hold only background, keep the
 // window's single gain. Gain changes glide (30 ms up, 250 ms down) so words are not chopped.
+// A tuning value: fixed in the app; the Linux engine harness may set it from the environment
+// so a measurement can compare several values without rebuilding.
+inline float tuned(const char *name, float fallback) {
+#ifdef WS_HARNESS
+    if (const char *v = std::getenv(name)) return std::strtof(v, nullptr);
+#else
+    (void)name;
+#endif
+    return fallback;
+}
+
 inline void smart_boost(float *x, std::size_t n, float target = 0.1f, float max_extra = 10.f, int rate = 16000) {
+    static const float quiet = tuned("WS_SB_QUIET", 0.25f), above = tuned("WS_SB_ABOVE", 2.f), reach = tuned("WS_SB_REACH", 0.5f), fast = tuned("WS_SB_FAST", 0.f);
     constexpr std::size_t frame = 320;
     std::vector<float> levels;
     for (std::size_t o = 0; o + frame <= n; o += frame) {
@@ -73,7 +86,7 @@ inline void smart_boost(float *x, std::size_t n, float target = 0.1f, float max_
     for (std::size_t i = 0; i < levels.size(); ++i) {
         const std::size_t a = i > span ? i - span : 0, z = std::min(levels.size(), i + span + 1);
         const float slow = static_cast<float>(std::sqrt((sum[z] - sum[a]) / double(z - a)));
-        if (slow < loud * 0.25f && slow > background * 2.f && slow > 1e-6f) extra[i] = std::clamp(loud * 0.5f / slow, 1.f, max_extra);
+        if (slow < loud * quiet && slow > background * above && slow > 1e-6f) extra[i] = std::clamp(loud * reach / slow, 1.f, max_extra);
     }
     // Glide per sample in dB: up quickly, down slowly.
     const float up = 1.f - std::exp(-1.f / (0.03f * rate)), down = 1.f - std::exp(-1.f / (0.25f * rate));
@@ -84,6 +97,7 @@ inline void smart_boost(float *x, std::size_t n, float target = 0.1f, float max_
         g += (want - g) * (want > g ? up : down);
         x[i] = std::clamp(x[i] * base * std::pow(10.f, g / 20.f), -0.98f, 0.98f);
     }
+    if (fast > 1.f) compress(x, n, 0.09f, fast, rate);
 }
 
 // One gain for the whole window so the loudest speech sits near -20 dBFS RMS.

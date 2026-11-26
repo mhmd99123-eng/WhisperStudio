@@ -24,6 +24,6 @@ set(GGML_OPENMP OFF CACHE BOOL "" FORCE) # as in the app
 add_subdirectory("${WHISPER_DIR}" whisper)
 add_executable(engine-harness harness.cpp "${ENGINE_DIR}/engine.cpp")
 target_include_directories(engine-harness PRIVATE "${ENGINE_DIR}" ${JNI_INCLUDE_DIRS})
-target_compile_definitions(engine-harness PRIVATE NDEBUG)
+target_compile_definitions(engine-harness PRIVATE NDEBUG WS_HARNESS)
 target_compile_options(engine-harness PRIVATE -O3)
 target_link_libraries(engine-harness PRIVATE whisper parakeet m pthread)
