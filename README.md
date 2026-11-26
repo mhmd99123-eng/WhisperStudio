@@ -229,6 +229,16 @@ account, or audio upload. Internet is used only when downloading a model.
   times together (a word the new reading timed just outside the line is kept when it is one of
   the line's words; the neighbouring line's words stay out). Measurements in the Quality lab
   workflow: Ultra unquantized (F16/F32) against Q8, and word voting across several readings.
+- **v2.25 quick review edges**: the new reading often timed the neighbouring line's edge words into
+  the line ("…with the fire, and" where "and" starts the next line); the last words that are the
+  next line's first words, and the first words that are the previous line's last, now go back to
+  them unless the line itself has them. Measured (Quality lab, Nov 2026): Ultra F16/F32 are no
+  more accurate than Q8 (a word or two either way on 6 recordings) and 7 % / 40 % slower with
+  1.5 / 2.7 GB of memory instead of 0.9, so Q8 stays. Before the edge fix, Ultra reading every
+  line again made the mean WER worse (10.6 -> 13.7 %); after it, a little better (10.45 %; on the
+  doubtful lines only 10.63 -> 10.54). A word vote of Ultra, Ultra with the whisper boost and Small
+  was no better than Ultra alone (Small alone: worse), so there is no vote; the choice stays with
+  the user, word by word. "Ask" now offers Ultra first, the best reader measured.
 
 ## Use
 

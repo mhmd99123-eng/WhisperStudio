@@ -1030,10 +1030,11 @@ private class CueTimeline(private val cues: List<Cue>) {
   return a.copy(after = Proofread.layout(a.before, words.joinToString(" "), s.options.lines, s.options.maxChars),
    start = if (keptFirst) a.start else c.startMs, end = if (keptLast) a.end else c.endMs, times = emptyList())
  }
- // Biggest first; the last one picked, else the best Turbo, else the biggest other than the run's.
+ // Biggest first; the last one picked, else Parakeet Ultra (the best reader of a line measured),
+ // else the other Parakeet, else the biggest.
  val models = remember(files) { files.sortedByDescending { java.io.File(Models.directory, it).length() } }
- var model by remember(files) { mutableStateOf(s.options.quickModel.takeIf { it in files } ?: Models.turbo.firstOrNull { it in files }
-  ?: models.firstOrNull { it != s.selectedModel } ?: models.firstOrNull()) }
+ var model by remember(files) { mutableStateOf(s.options.quickModel.takeIf { it in files }
+  ?: listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin").firstOrNull { it in files } ?: models.firstOrNull()) }
  var pick by remember { mutableStateOf(false) }
  var extraBefore by remember(c.id) { mutableLongStateOf(0L) }
  var extraAfter by remember(c.id) { mutableLongStateOf(0L) }
