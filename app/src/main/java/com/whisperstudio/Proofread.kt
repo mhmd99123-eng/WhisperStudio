@@ -9,6 +9,27 @@ data class Suggestion(val cueId: String, val before: String, val after: String,
 }
 
 /** Re-transcribing doubtful cues with a larger model. */
+/** What a suggestion does to its line, for the two tabs of the review: [added] words that were
+ * not written before (insertions, and the extra words of a longer replacement) and whether it
+ * also [corrects] written words (replaces or removes them). New speech, even with corrections,
+ * goes to «كلام جديد»: it is where a model can write words nobody said, so it is listened to. */
+data class SuggestionKind(val added: Int, val corrects: Boolean) {
+ val newSpeech get() = added > 0
+ companion object {
+  fun of(before: String, after: String): SuggestionKind {
+   val old = Speakers.words(before); val new = Speakers.words(after)
+   if (old.isEmpty()) return SuggestionKind(new.size, false)
+   var added = 0; var corrects = false
+   for (seg in Refine.segments(old, new)) {
+    if (seg.same) continue
+    added += maxOf(0, seg.new.size - seg.old.size)
+    if (seg.old.isNotEmpty()) corrects = true
+   }
+   return SuggestionKind(added, corrects)
+  }
+ }
+}
+
 object Refine {
  /** Most doubtful first: share of uncertain words, then their number. */
  fun worstFirst(cues: List<Cue>): List<Cue> = cues.sortedWith(compareByDescending<Cue> { it.doubt.size.toDouble() / Speakers.words(it.text).size.coerceAtLeast(1) }.thenByDescending { it.doubt.size })

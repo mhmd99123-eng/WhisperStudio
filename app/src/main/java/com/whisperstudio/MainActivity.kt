@@ -2114,14 +2114,30 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val index = remember(s.cues) { s.cues.withIndex().associate { it.value.id to it } }
  val removedColor = Color(0xFFFF8A80); val addedColor = Color(0xFF7CFC9A)
  LaunchedEffect(s.suggestions.isEmpty()) { if (s.suggestions.isEmpty()) onDismiss() }
- AlertDialog(onDismissRequest=onDismiss,title={Text("اقتراحات التصحيح · ${s.suggestions.size}")},text={
+ // Two tabs: corrections of written words, and new speech (words that were not written), which
+ // is where a model can invent words, so it is listened to one by one.
+ val kinds = remember(s.suggestions) { s.suggestions.associate { it.cueId to SuggestionKind.of(it.before, it.after) } }
+ val fixes = remember(s.suggestions, kinds) { s.suggestions.filter { kinds[it.cueId]?.newSpeech != true } }
+ val fresh = remember(s.suggestions, kinds) { s.suggestions.filter { kinds[it.cueId]?.newSpeech == true } }
+ var newTab by rememberSaveable { mutableStateOf(false) }
+ LaunchedEffect(fixes.isEmpty(), fresh.isEmpty()) { if (newTab && fresh.isEmpty() && fixes.isNotEmpty()) newTab = false else if (!newTab && fixes.isEmpty() && fresh.isNotEmpty()) newTab = true }
+ val shown = if (newTab) fresh else fixes
+ AlertDialog(onDismissRequest=onDismiss,title={Text("الاقتراحات · ${s.suggestions.size}")},text={
   Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    Button(onClick={ Sessions.acceptSuggestions(s.suggestions.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text("قبول الكل") }
-    OutlinedButton(onClick={ Sessions.rejectSuggestions(s.suggestions.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text("رفض الكل") }
+   TabRow(selectedTabIndex = if (newTab) 1 else 0, containerColor = Color.Transparent) {
+    Tab(selected = !newTab, onClick = { newTab = false }, text = { Text("تصحيحات · ${fixes.size}") })
+    Tab(selected = newTab, onClick = { newTab = true }, text = { Text("كلام جديد · ${fresh.size}") })
    }
-   LazyColumn(Modifier.heightIn(max=460.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-    items(s.suggestions,key={it.cueId}) { sug ->
+   Hint(if (newTab) "كلمات ما كانت مكتوبة. ممكن تكون كلام ضايع لقاه النموذج، وممكن تكون مختلقة من موسيقى أو أصوات: اسمع كل وحدة قبل ما تقبلها."
+    else "كلمات مكتوبة تغيّرت أو انحذفت. غالباً تصليح، وكل وحدة تقدر تسمعها.")
+   if (shown.isNotEmpty()) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    Button(onClick={ Sessions.acceptSuggestions(shown.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text(if (newTab) "قبول كل الجديد" else "قبول كل التصحيحات") }
+    OutlinedButton(onClick={ Sessions.rejectSuggestions(shown.map { it.cueId }.toSet()) },modifier=Modifier.weight(1f)) { Text("رفض الكل") }
+   }
+   if (shown.isEmpty()) Text(if (newTab) "ما فيه كلام جديد." else "ما فيه تصحيحات.", style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onSurfaceVariant, modifier=Modifier.padding(vertical=12.dp))
+   LazyColumn(Modifier.heightIn(max=420.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    items(shown,key={it.cueId}) { sug ->
+     val kind = kinds[sug.cueId]
      val at = if (sug.isRange) null else index[sug.cueId]
      val first = if (sug.isRange) Refine.inside(s.cues, sug.start, sug.end).firstOrNull() else null
      val a = Speakers.words(sug.before); val b = Speakers.words(sug.after)
@@ -2138,6 +2154,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
         sug.isRange -> range(sug.start, sug.end) + "  ·  " + sug.model + (first?.let { f -> "  ·  من المقطع ${s.cues.indexOf(f)+1}" } ?: "")
         at != null -> "${at.index+1}  ·  ${range(at.value.startMs,at.value.endMs)}"
         else -> "مقطع حُذف" },style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
+       if (kind != null && kind.newSpeech) Text("+ ${kind.added} كلمة جديدة" + (if (kind.corrects) " · + تصحيح" else ""),style=MaterialTheme.typography.labelSmall,color=addedColor)
        if (a.isEmpty()) Text("لم يكن هنا كلام مكتوب",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
        else Text(marked(a,removed,removedColor,true),style=MaterialTheme.typography.bodyMedium.copy(textDirection=TextDirection.Content))
        Text(marked(b,added,addedColor,false),style=MaterialTheme.typography.bodyLarge.copy(textDirection=TextDirection.Content))
