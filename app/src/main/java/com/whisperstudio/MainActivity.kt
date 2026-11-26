@@ -410,7 +410,9 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   var setup by rememberSaveable(s.project) { mutableStateOf(!hasCues) }
   LaunchedEffect(s.running) { if (s.running) setup = false }
   val setupShown = setup || (!hasCues && !s.running)
-  if (setupShown) Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+  // The settings scroll inside the space left; the start button below them always shows.
+  if (setupShown) Column(Modifier.weight(1f, fill = false),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+  Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   // File
   Card(Modifier.fillMaxWidth()) {
    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -489,17 +491,18 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     FilterChip(selected=!s.options.boostStrong,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boostStrong=false)) } },label={Text("ذكية")})
     FilterChip(selected=s.options.boostStrong,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boostStrong=true)) } },label={Text("قوية")})
    }
-   Hint(audioHint(s.options))
-   if(s.options.dialogue) Hint("يفصل الحوار عن الموسيقى والمؤثرات: في أفلام 5.1 ياخذ القناة المركزية، وفي الستيريو يبقي اللي في المنتصف (الكلام) وينزّل اللي على الجوانب. الهمس في المنتصف ما ينقص. للهمس تحت الموسيقى شغّل معه «تقوية الهمس».")
+   Explain("ⓘ وش تسوي خيارات الصوت؟", listOfNotNull(audioHint(s.options),
+    if(s.options.dialogue) "عزل الحوار: يفصل الحوار عن الموسيقى والمؤثرات. في أفلام 5.1 ياخذ القناة المركزية، وفي الستيريو يبقي اللي في المنتصف (الكلام) وينزّل اللي على الجوانب. الهمس في المنتصف ما ينقص." else null).joinToString("\n"))
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
-    Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+    Folded(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",Modifier.padding(start=8.dp).weight(1f))
    }
    if(s.options.smart) SmartModelPicker(s)
    if(Models.isParakeet(s.selectedModel)) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.gapFill,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(gapFill=!it.options.gapFill)) } },label={Text(Gaps.LABEL)})
-    Text(GAP_HINT,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
+    Folded(GAP_HINT,Modifier.padding(start=8.dp).weight(1f))
    }
+  }
   }
   // Action
   if(!s.running) {
@@ -1017,7 +1020,10 @@ private class CueTimeline(private val cues: List<Cue>) {
    },
    onKeep = { QuickAsk.state.value = null })
   androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null && missedNow == null) {
-   Column {
+   // At most about two fifths of the screen, scrolling inside: no button is pushed out of
+   // sight and the transcript below keeps its room.
+   val toolsMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.42f).dp
+   Column(Modifier.heightIn(max = toolsMax).verticalScroll(rememberScrollState())) {
     PlaybackTools(s, onBurn)
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
     if (showTimeline) WaveTimeline(s)
@@ -2542,6 +2548,18 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Column(Modifier.weight(1f)) { Text(label,style=MaterialTheme.typography.bodyMedium); Text(value,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis) }
   action()
  }
+}
+/** One line that opens to the full explanation (tap again to fold it). */
+@Composable private fun Explain(title: String, text: String) {
+ var open by rememberSaveable(title) { mutableStateOf(false) }
+ Text(if(open) text else title,style=MaterialTheme.typography.bodySmall,color=if(open) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+  modifier=Modifier.fillMaxWidth().clickable { open=!open }.padding(vertical=4.dp))
+}
+/** A long note beside a choice: two lines, the rest on a tap. */
+@Composable private fun Folded(text: String, modifier: Modifier = Modifier) {
+ var open by remember(text) { mutableStateOf(false) }
+ Text(text,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=if(open) Int.MAX_VALUE else 2,overflow=TextOverflow.Ellipsis,
+  modifier=modifier.clickable { open=!open })
 }
 @Composable private fun Hint(text: String) = Text(text,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
 @Composable private fun Toggle(label: String, hint: String, value: Boolean, enabled: Boolean, onChange: (Boolean)->Unit) {
