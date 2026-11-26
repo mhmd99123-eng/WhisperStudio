@@ -472,7 +472,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     }
    }
    Hint(audioHint(s.options))
-   if(s.options.dialogue) Hint("أفلام 5.1 و7.1: يفرّغ من قناة الحوار (المركزية) مع قليل من الباقي، فتنزل الموسيقى والمؤثرات تحت الصوت. الملف الستيريو يبقى مثل ما هو.")
+   if(s.options.dialogue) Hint("أفلام 5.1 و7.1: يفرّغ من قناة الحوار (المركزية) مع قليل من الباقي، فتنزل الموسيقى والمؤثرات تحت الصوت. للهمس تحت الموسيقى شغّل معه «تقوية الهمس». الملف الستيريو يبقى مثل ما هو.")
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
     Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))

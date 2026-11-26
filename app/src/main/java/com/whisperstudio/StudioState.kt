@@ -86,10 +86,8 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  fun audioFlags() = 1 or (if (boost) 2 else 0) or (if (noise == 1) 4 else 0)
  /** [audioFlags] plus 8: a hand-picked stretch decoded with care; 16: skip nothing; 32: gap
   * fill ([gaps]: the run is a full Parakeet transcription). (64, reporting stretches with
-  * speech but no words, is for measurements only: re-reading them gave false words.) 128 goes
-  * with gap fill: a stretch Silero is sure of that still comes back empty is read once more
-  * with Parakeet's blank penalty. */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 or 128 else 0)
+  * speech but no words, is for measurements only: re-reading them gave false words.) */
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false) = audioFlags() or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0)
 }
 data class StudioState(val uri: String? = null, val name: String = "لم يُختر ملف بعد", val cues: List<Cue> = emptyList(), val running: Boolean = false, val progress: Int = 0, val status: String = "جاهز · التفريغ يتم بالكامل على جهازك", val selectedModel: String = "", val options: Options = Options(),
  /** Set when a run stopped early: the next run can continue from here instead of restarting. */

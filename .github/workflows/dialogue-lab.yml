@@ -2,7 +2,8 @@ name: Dialogue lab
 # Measurements for the dialogue update (nothing is published):
 #  - 5.1 films made from the music recordings, decoded with the app's code: the plain mix
 #    against the dialogue mix (centre channel first)
-#  - gap fill with and without the blank penalty (BlankRelief), and a sweep of its values
+#  - gap fill on and off. (Nov 2026: a blank penalty for Parakeet inside gap fill was measured
+#    here at 1.0, 1.5 and 2.5 and changed nothing, so it was left out of the app.)
 #  - "sounds without words": breaths, hums, sighs, laughs; any word written there is made up
 on:
  workflow_dispatch:
@@ -21,20 +22,9 @@ jobs:
    matrix:
     include:
      - name: main
-       profiles: '--profile default=sensitivity=1,enhance=1,second=1 --profile gaps=sensitivity=1,enhance=33,second=1 --profile relief=sensitivity=1,enhance=161,second=1'
-       env: ''
-     - name: penalty-1.0
-       profiles: '--profile relief=sensitivity=1,enhance=161,second=1'
-       env: 'WS_BLANK_PENALTY=1.0'
-     - name: penalty-2.5
-       profiles: '--profile relief=sensitivity=1,enhance=161,second=1'
-       env: 'WS_BLANK_PENALTY=2.5'
-     - name: penalty-1.5-sure-0.2
-       profiles: '--profile relief=sensitivity=1,enhance=161,second=1'
-       env: 'WS_BLANK_PENALTY=1.5 WS_RELIEF_SURE=0.2'
+       profiles: '--profile default=sensitivity=1,enhance=1,second=1 --profile gaps=sensitivity=1,enhance=33,second=1'
      - name: whispers-boost
-       profiles: '--profile wdefault=sensitivity=2,enhance=51,second=1 --profile wrelief=sensitivity=2,enhance=179,second=1'
-       env: ''
+       profiles: '--profile whispers=sensitivity=2,enhance=51,second=1'
   name: ${{ matrix.name }}
   steps:
    - uses: actions/checkout@v4
@@ -61,4 +51,4 @@ jobs:
      run: |
       curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
       mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
-      env ${{ matrix.env }} python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --surround /tmp/dec/decode-harness ${{ matrix.profiles }}
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness --surround /tmp/dec/decode-harness ${{ matrix.profiles }}
