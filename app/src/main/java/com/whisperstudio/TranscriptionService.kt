@@ -53,8 +53,8 @@ class TranscriptionService : Service() {
         const val EXTRA_DIAGNOSE = "diagnose"
         /** Words below this token probability (percent) are marked for review. */
         private const val DOUBT_PERCENT = 40
-        private const val DIALOGUE_NOTE = "الحوار من القناة المركزية: مفعّل لهذا الملف."
-        private const val NO_CENTRE_NOTE = "الحوار من القناة المركزية: الملف ما فيه قناة مركزية (ستيريو أو أحادي)، فاستُخدم الصوت العادي."
+        private const val DIALOGUE_NOTE = "عزل الحوار: مفعّل لهذا الملف (القناة المركزية في 5.1، ومنتصف الصوت في الستيريو)."
+        private const val NO_CENTRE_NOTE = "عزل الحوار: الملف قناة وحدة (أحادي)، فما فيه شي يتفصل واستُخدم الصوت العادي."
         private const val CHANNEL = "transcription"
         private const val DONE_CHANNEL = "transcription_done"
         private const val NOTIFICATION_ID = 1
@@ -354,23 +354,24 @@ class TranscriptionService : Service() {
     private fun cachedAudio(uri: Uri): File = AudioCache.file(this, uri)
     private fun trimAudioCache(keep: File) = AudioCache.trim(keep)
 
-    /** The dialogue mix of [uri] (centre channel first), cached beside its decoded audio [cached];
-     * null when the file has no centre channel or FFmpeg cannot read it (the plain mix is used). */
+    /** The dialogue mix of [uri] (5.1: centre channel first; stereo: the middle kept, the sides
+     * lowered), cached beside its decoded audio [cached]; null for a one-channel file or when
+     * FFmpeg cannot read it (the plain mix is used). */
     private fun dialogueAudio(uri: Uri, cached: File): File? {
         val base = cached.name.removeSuffix(".pcm")
-        val file = File(cached.parentFile, "$base.dialog.pcm")
-        val none = File(cached.parentFile, "$base.nocentre.pcm") // empty marker: no centre channel
+        val file = File(cached.parentFile, "$base.dialog2.pcm")
+        val none = File(cached.parentFile, "$base.mono2.pcm") // empty marker: one channel, nothing to separate
         if (none.exists()) { dialogueNote = NO_CENTRE_NOTE; return null }
         if (file.length() > 0) { file.setLastModified(System.currentTimeMillis()); dialogueNote = DIALOGUE_NOTE; return file }
         val temporary = File(file.path + ".tmp")
         try {
             NativeMedia.reset()
             val error = runCatching {
-                NativeMedia.withFd(this, uri) { fd -> NativeMedia.decodeDialogue(fd, temporary.absolutePath) { p -> if (cancelled.get()) NativeMedia.cancel() else report(9, "الحوار من القناة المركزية · $p%") } }
+                NativeMedia.withFd(this, uri) { fd -> NativeMedia.decodeDialogue(fd, temporary.absolutePath) { p -> if (cancelled.get()) NativeMedia.cancel() else report(9, "عزل الحوار · $p%") } }
             }.getOrElse { it.message ?: "FFmpeg unavailable" }
             checkCancellation()
             if (error == NativeMedia.NO_CENTRE) { none.createNewFile(); dialogueNote = NO_CENTRE_NOTE; return null }
-            if (error != null || temporary.length() == 0L) { dialogueNote = "الحوار من القناة المركزية: تعذّر (${error.orEmpty()})، فاستُخدم الصوت العادي."; return null }
+            if (error != null || temporary.length() == 0L) { dialogueNote = "عزل الحوار: تعذّر (${error.orEmpty()})، فاستُخدم الصوت العادي."; return null }
             check(temporary.renameTo(file)) { "Cannot store dialogue audio" }
         } finally { temporary.delete() }
         dialogueNote = DIALOGUE_NOTE

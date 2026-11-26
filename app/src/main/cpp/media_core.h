@@ -167,7 +167,7 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
     auto e = a.open(); if (!e.empty()) return e;
     if (dialogue) {
         std::vector<double> probe;
-        if (!dialogue_matrix(a.codec->ch_layout, probe)) return kNoCentre;
+        if (!dialogue_matrix(a.codec->ch_layout, probe) && a.codec->ch_layout.nb_channels != 2) return kNoCentre;
     }
     FILE *file = std::fopen(out.c_str(), "wb");
     if (!file) return "cannot create output";
@@ -177,27 +177,42 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
     int64_t next = -1;          // next output sample index (at out_rate)
     int64_t written = 0;
     std::vector<float> buffer;
-    auto write = [&](const float *data, int count) {
-        if (count <= 0 || next < 0) return;
-        const off_t at = static_cast<off_t>(next) * 4;
+    auto write_at = [&](int64_t position, const float *data, int count) {
+        if (count <= 0 || position < 0) return;
+        const off_t at = static_cast<off_t>(position) * 4;
         ssize_t done = 0; const auto bytes = static_cast<ssize_t>(count) * 4;
         while (done < bytes) { const ssize_t n = pwrite(ofd, reinterpret_cast<const char *>(data) + done, static_cast<size_t>(bytes - done), at + done); if (n <= 0) break; done += n; }
-        next += count; written = std::max(written, next);
+        written = std::max(written, position + count);
+    };
+    // Stereo dialogue: the resampler gives stereo, the centre extractor makes it mono; its
+    // output has its own position (it trails the input by a few milliseconds).
+    bool stereo = false;
+    studio::CentreExtractor centre;
+    int64_t centreAt = -1, centreOut = 0;
+    auto emitCentre = [&](const float *m, int k) { write_at(centreAt + centreOut, m, k); centreOut += k; };
+    auto write = [&](const float *data, int count) {
+        if (count <= 0 || next < 0) return;
+        if (!stereo) write_at(next, data, count);
+        else { if (centreAt < 0) { centreAt = next; centreOut = 0; } centre.push(data, count, emitCentre); }
+        next += count;
     };
     auto flush = [&]() {
         if (!swr) return;
-        buffer.resize(4096);
+        buffer.resize(2 * 4096);
         uint8_t *outp[1] = {reinterpret_cast<uint8_t *>(buffer.data())};
         int n;
         while ((n = swr_convert(swr, outp, 4096, nullptr, 0)) > 0) write(buffer.data(), n);
+        if (stereo && centreAt >= 0) { centre.finish(emitCentre); centreAt = -1; }
     };
     auto reset = [&](const AVFrame *f) {
         flush(); swr_free(&swr);
-        AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
-        swr_alloc_set_opts2(&swr, &mono, AV_SAMPLE_FMT_FLT, out_rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
-        av_opt_set_double(swr, "rematrix_maxval", 1.0, 0); // average channels, never clip
+        AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO, pair = AV_CHANNEL_LAYOUT_STEREO;
         std::vector<double> matrix;
-        if (dialogue && dialogue_matrix(f->ch_layout, matrix)) swr_set_matrix(swr, matrix.data(), static_cast<int>(matrix.size()));
+        const bool surround = dialogue && dialogue_matrix(f->ch_layout, matrix);
+        stereo = dialogue && !surround && f->ch_layout.nb_channels == 2;
+        swr_alloc_set_opts2(&swr, stereo ? &pair : &mono, AV_SAMPLE_FMT_FLT, out_rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
+        av_opt_set_double(swr, "rematrix_maxval", 1.0, 0); // average channels, never clip
+        if (surround) swr_set_matrix(swr, matrix.data(), static_cast<int>(matrix.size()));
         swr_init(swr);
         av_channel_layout_uninit(&layout); av_channel_layout_copy(&layout, &f->ch_layout);
         rate = f->sample_rate; format = f->format;
@@ -210,11 +225,11 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
             if (next < 0 || std::llabs(at - next) > out_rate / 100) { flush(); swr_free(&swr); reset(f); next = std::max<int64_t>(0, at); }
         } else if (next < 0) next = 0;
         const int capacity = swr_get_out_samples(swr, f->nb_samples) + 64;
-        buffer.resize(static_cast<size_t>(capacity));
+        buffer.resize(static_cast<size_t>(capacity) * (stereo ? 2 : 1));
         uint8_t *outp[1] = {reinterpret_cast<uint8_t *>(buffer.data())};
         const int n = swr_convert(swr, outp, capacity, const_cast<const uint8_t **>(f->extended_data), f->nb_samples);
         // Clamp like the Java path, and guard against NaN from broken streams.
-        for (int i = 0; i < n; ++i) { float v = buffer[static_cast<size_t>(i)]; buffer[static_cast<size_t>(i)] = std::isfinite(v) ? std::clamp(v, -1.f, 1.f) : 0.f; }
+        for (int i = 0; i < n * (stereo ? 2 : 1); ++i) { float v = buffer[static_cast<size_t>(i)]; buffer[static_cast<size_t>(i)] = std::isfinite(v) ? std::clamp(v, -1.f, 1.f) : 0.f; }
         write(buffer.data(), n);
     });
     flush(); swr_free(&swr); av_channel_layout_uninit(&layout);

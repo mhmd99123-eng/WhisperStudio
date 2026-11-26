@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -152,6 +154,71 @@ inline const std::vector<float> &sqrt_hann() {
     }();
     return w;
 }
+
+// Dialogue from a stereo mix: dialogue sits in the middle (the same in both channels), music
+// and effects are spread across them. Per STFT bin, the similarity of left and right (smoothed
+// over a few frames) decides how much of the middle (L+R)/2 is kept: all of it where the two
+// channels agree, down to [floor] where they differ. Centred sound comes out exactly like the
+// plain average, so a whisper in the middle is never lowered. Streams: push() as audio comes,
+// finish() at the end (or at a gap); exactly as many samples come out as went in.
+class CentreExtractor {
+public:
+    using Emit = std::function<void(const float *, int)>;
+    explicit CentreExtractor(float floor = 0.3f) : floor_(floor) { reset(); }
+    void reset() {
+        l_.clear(); r_.clear(); ola_.assign(kFft, 0.f);
+        pll_.assign(kBins, 0.f); prr_.assign(kBins, 0.f); plr_.assign(kBins, {0.f, 0.f});
+        l_.resize(kHop, 0.f); r_.resize(kHop, 0.f); // one hop of silence first: every sample gets two frames
+        skip_ = kHop; pushed_ = 0; emitted_ = 0;
+    }
+    // [lr]: interleaved left/right, [frames] pairs.
+    void push(const float *lr, int frames, const Emit &emit) {
+        for (int i = 0; i < frames; ++i) { l_.push_back(lr[2 * i]); r_.push_back(lr[2 * i + 1]); }
+        pushed_ += frames;
+        run(emit);
+    }
+    void finish(const Emit &emit) {
+        l_.resize(l_.size() + kFft, 0.f); r_.resize(r_.size() + kFft, 0.f);
+        run(emit);
+        reset();
+    }
+private:
+    void run(const Emit &emit) {
+        const auto &win = sqrt_hann();
+        std::vector<std::complex<float>> a(kFft), b(kFft);
+        while (l_.size() >= static_cast<std::size_t>(kFft) && emitted_ < pushed_) {
+            for (int i = 0; i < kFft; ++i) { a[i] = l_[i] * win[i]; b[i] = r_[i] * win[i]; }
+            fft(a, false); fft(b, false);
+            for (int k = 0; k < kBins; ++k) {
+                const float al = 0.5f;
+                pll_[k] = al * pll_[k] + (1 - al) * std::norm(a[k]);
+                prr_[k] = al * prr_[k] + (1 - al) * std::norm(b[k]);
+                plr_[k] = al * plr_[k] + (1 - al) * a[k] * std::conj(b[k]);
+                // 1 where left and right agree in level and phase (the middle); 0 or less
+                // where they differ (one side only, out of phase, spread by reverb).
+                const float sim = std::max(0.f, 2 * plr_[k].real() / (pll_[k] + prr_[k] + 1e-12f));
+                const float g = floor_ + (1 - floor_) * std::min(1.f, sim * sim);
+                a[k] = 0.5f * (a[k] + b[k]) * g;
+            }
+            for (int k = kBins; k < kFft; ++k) a[k] = std::conj(a[kFft - k]);
+            fft(a, true);
+            for (int i = 0; i < kFft; ++i) ola_[i] += a[i].real() * win[i];
+            // The first hop is now complete.
+            int from = std::min(skip_, kHop); skip_ -= from;
+            const int64_t room = pushed_ - emitted_;
+            const int count = static_cast<int>(std::min<int64_t>(kHop - from, room));
+            if (count > 0) { emit(ola_.data() + from, count); emitted_ += count; }
+            std::copy(ola_.begin() + kHop, ola_.end(), ola_.begin());
+            std::fill(ola_.end() - kHop, ola_.end(), 0.f);
+            l_.erase(l_.begin(), l_.begin() + kHop); r_.erase(r_.begin(), r_.begin() + kHop);
+        }
+    }
+    float floor_;
+    std::vector<float> l_, r_, ola_, pll_, prr_;
+    std::vector<std::complex<float>> plr_;
+    int skip_ = 0;
+    int64_t pushed_ = 0, emitted_ = 0;
+};
 
 // Average noise power spectrum from non-speech parts of the file.
 inline std::vector<float> noise_profile(const float *x, std::size_t total, const std::vector<SpeechWindow> &speech) {

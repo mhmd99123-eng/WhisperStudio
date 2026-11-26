@@ -30,7 +30,7 @@ ap.add_argument("--smart-model", default="", help="smart transcription model: re
 ap.add_argument("--smart-sure", default="50,70", type=lambda v: [int(x) for x in v.split(",")], help="lowest word confidence kept from a missing stretch, one result column each")
 ap.add_argument("--sentences", default=16, type=int, help="sentences per recording")
 ap.add_argument("--seed", default=23, type=int, help="which sentences and how they are laid out")
-ap.add_argument("--surround", default="", help="decoder harness (tools/decode_harness): also build 5.1 films from the music recordings and decode them with the plain and the dialogue mix")
+ap.add_argument("--surround", default="", help="decoder harness (tools/decode_harness): also build 5.1 and stereo films from the music recordings (and talk, in stereo) and decode them with the plain and the dialogue mix")
 ap.add_argument("--dump", default="", help="only build the recordings and write them (pcm path, references) to this JSON file")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
@@ -274,9 +274,32 @@ def surround(rec):
     return out
 
 
+def stereo_film(rec):
+    """The recording as a stereo film: dialogue in the middle (both channels), the music spread
+    (right channel 7 ms later) and a little room noise of its own in each channel."""
+    n = len(rec["dialogue"]); bed = rec["bed"]; delay = int(0.007 * RATE)
+    right = np.concatenate([np.zeros(delay), bed[: n - delay]])
+    rooms = [pink(n) for _ in range(2)]
+    level = 0.15 * rms(bed) if rms(bed) > 0 else 0.0
+    rooms = [x * level / (rms(x) + 1e-12) for x in rooms]
+    data = np.clip(np.stack([rec["dialogue"] + bed + rooms[0], rec["dialogue"] + right + rooms[1]], axis=1), -1, 1).astype(np.float32)
+    raw, film = f"{WORK}/{rec['name']}.st.f32", f"{WORK}/{rec['name']}.st.mp4"
+    data.tofile(raw)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", raw,
+                    "-ar", "48000", "-c:a", "aac", "-b:a", "256k", film], check=True)
+    out = []
+    for mode in ("plain", "dialogue"):
+        pcm = f"{WORK}/{rec['name']} stereo {mode}.pcm"
+        r = subprocess.run([args.surround, film, pcm] + (["dialogue"] if mode == "dialogue" else []))
+        if r.returncode != 0: sys.exit(f"decoder failed on {film} ({mode})")
+        out.append(dict(rec, name=f"{rec['name']} · stereo {mode}", pcm=pcm))
+    return out
+
+
 if args.surround:
-    for rec in [r for r in recordings if "music" in r["name"] or "sounds" in r["name"]]:
-        recordings += surround(rec)
+    films = [r for r in recordings if "music" in r["name"] or "sounds" in r["name"]]
+    for rec in films: recordings += surround(rec)
+    for rec in films + [r for r in recordings if r["name"] == "talk"]: recordings += stereo_film(rec)
 if args.only: recordings = [r for r in recordings if r["name"] in args.only.split(",")]
 for r in recordings: print(f"{r['name']}: {r['seconds']:.0f} s, {len(r['refs'])} sentences")
 if args.dump:

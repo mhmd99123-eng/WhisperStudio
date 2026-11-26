@@ -72,9 +72,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * quiet voice raised like the whisper boost) and the words found there come back as
   * suggestions. For videos that mix two languages or have quiet voices. */
  val gapFill: Boolean = false,
- /** Dialogue from the centre channel: a 5.1/7.1 film is transcribed from the dialogue mix
-  * (centre whole, a little of the fronts and surrounds, no LFE) instead of the plain average,
-  * where music and effects bury the voice. A file without a centre channel is unchanged. */
+ /** Dialogue separation: a 5.1/7.1 film is transcribed from the dialogue mix (centre whole, a
+  * little of the fronts and surrounds, no LFE), a stereo one from its middle (what both
+  * channels share kept, what differs lowered), instead of the plain average where music and
+  * effects bury the voice. A one-channel file is unchanged. */
  val dialogue: Boolean = false,
  /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
  val netflixLines: Boolean = false,

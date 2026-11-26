@@ -199,7 +199,7 @@ private class Preset(val name: String, val note: String, val boost: Boolean, val
 /** Ultra first, then the other Parakeet, then Turbo for when neither is installed. */
 private val presetModels = listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet-tdt-0.6b-v3-q8_0.bin") + Models.turbo
 private val presets = listOf(
- Preset("فيلم عادي","Ultra · حساسية متوسطة · حوار القناة المركزية في أفلام 5.1",boost=false,smart=false),
+ Preset("فيلم عادي","Ultra · حساسية متوسطة · عزل الحوار عن الموسيقى",boost=false,smart=false),
  Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس · للهمس، والهمس تحت الموسيقى، والغرف",boost=true,smart=false),
  Preset("تفريغ ذكي","Ultra للملف كله، وTurbo يعيد قراءة المشكوك فيه كاقتراحات تسمعها قبل القبول",boost=false,smart=true),
 )
@@ -467,14 +467,14 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    // Two independent choices: the whisper boost, and how noise is removed.
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
     FilterChip(selected=s.options.boost,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(boost=!it.options.boost)) } },label={Text("تقوية الهمس")})
-    FilterChip(selected=s.options.dialogue,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(dialogue=!it.options.dialogue)) } },label={Text("حوار القناة المركزية")})
+    FilterChip(selected=s.options.dialogue,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(dialogue=!it.options.dialogue)) } },label={Text("عزل الحوار")})
     Text("· الضوضاء:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
     noiseChoices.forEachIndexed { index, label ->
      FilterChip(selected=s.options.noise==index,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(noise=index)) } },label={Text(label)})
     }
    }
    Hint(audioHint(s.options))
-   if(s.options.dialogue) Hint("أفلام 5.1 و7.1: يفرّغ من قناة الحوار (المركزية) مع قليل من الباقي، فتنزل الموسيقى والمؤثرات تحت الصوت. للهمس تحت الموسيقى شغّل معه «تقوية الهمس». الملف الستيريو يبقى مثل ما هو.")
+   if(s.options.dialogue) Hint("يفصل الحوار عن الموسيقى والمؤثرات: في أفلام 5.1 ياخذ القناة المركزية، وفي الستيريو يبقي اللي في المنتصف (الكلام) وينزّل اللي على الجوانب. الهمس في المنتصف ما ينقص. للهمس تحت الموسيقى شغّل معه «تقوية الهمس».")
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
     FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
     Text(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(start=8.dp).weight(1f))
