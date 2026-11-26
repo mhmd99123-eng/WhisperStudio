@@ -28,9 +28,8 @@ jobs:
    - name: Add Paparazzi to this copy only
      run: |
       curl -sf https://repo.maven.apache.org/maven2/app/cash/paparazzi/paparazzi-gradle-plugin/maven-metadata.xml | grep -oP '(?<=<version>)[^<]+' | tail -5 || true
-      ver=1.3.5; echo "Paparazzi $ver"
-      # Paparazzi 1.3.5 draws with the Android 14 layout library (compileSdk 35 fails on start).
-      sed -i 's/compileSdk = 35/compileSdk = 34/' app/build.gradle.kts
+      # 2.x draws with a layout library that knows Android 15 (1.3.5 fails on start with compileSdk 35).
+      ver=2.0.0-alpha05.1; echo "Paparazzi $ver"
       sed -i "s|plugins { id(\"com.android.application\"); id(\"org.jetbrains.kotlin.android\"); id(\"org.jetbrains.kotlin.plugin.compose\") }|plugins { id(\"com.android.application\"); id(\"org.jetbrains.kotlin.android\"); id(\"org.jetbrains.kotlin.plugin.compose\"); id(\"app.cash.paparazzi\") version \"$ver\" }|" app/build.gradle.kts
       grep -n paparazzi app/build.gradle.kts
       # The screens are private to MainActivity.kt; the test needs them.
