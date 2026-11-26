@@ -44,6 +44,48 @@ inline void compress(float *x, std::size_t n, float target = 0.09f, float max_ga
     }
 }
 
+// Whisper boost for recognition. The upward compressor above follows the level every 20 ms:
+// inside normal speech it lifts each gap between syllables, and the music or the other voice
+// there, up to the voice, which flattens what the model listens for (a diagnosis on a film:
+// 7 words heard plainly, 2 boosted). Here the window is first levelled as a whole (like
+// normalize), and only stretches clearly quieter than its loud speech (by 12 dB, judged over
+// 400 ms) are raised, towards 6 dB under it, and only where they stand above the background
+// (6 dB over the quietest 5% of frames). Loud speech, and pauses that hold only background, keep the
+// window's single gain. Gain changes glide (30 ms up, 250 ms down) so words are not chopped.
+inline void smart_boost(float *x, std::size_t n, float target = 0.1f, float max_extra = 10.f, int rate = 16000) {
+    constexpr std::size_t frame = 320;
+    std::vector<float> levels;
+    for (std::size_t o = 0; o + frame <= n; o += frame) {
+        double e = 0; for (std::size_t k = 0; k < frame; ++k) e += double(x[o + k]) * x[o + k];
+        levels.push_back(static_cast<float>(std::sqrt(e / frame)));
+    }
+    if (levels.empty()) return;
+    std::vector<float> sorted = levels;
+    std::sort(sorted.begin(), sorted.end());
+    const float loud = sorted[sorted.size() * 9 / 10], background = sorted[sorted.size() / 20];
+    if (loud < 1e-5f) return;
+    const float base = std::clamp(target / loud, 0.5f, 8.f);
+    // Slow level: 400 ms around each frame.
+    const std::size_t span = static_cast<std::size_t>(rate) * 2 / 10 / frame;  // 200 ms each side, in frames
+    std::vector<double> sum(levels.size() + 1, 0);
+    for (std::size_t i = 0; i < levels.size(); ++i) sum[i + 1] = sum[i] + double(levels[i]) * levels[i];
+    std::vector<float> extra(levels.size(), 1.f);
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        const std::size_t a = i > span ? i - span : 0, z = std::min(levels.size(), i + span + 1);
+        const float slow = static_cast<float>(std::sqrt((sum[z] - sum[a]) / double(z - a)));
+        if (slow < loud * 0.25f && slow > background * 2.f && slow > 1e-6f) extra[i] = std::clamp(loud * 0.5f / slow, 1.f, max_extra);
+    }
+    // Glide per sample in dB: up quickly, down slowly.
+    const float up = 1.f - std::exp(-1.f / (0.03f * rate)), down = 1.f - std::exp(-1.f / (0.25f * rate));
+    float g = 0.f; // dB of extra gain
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t f = std::min(levels.size() - 1, i / frame);
+        const float want = 20.f * std::log10(extra[f]);
+        g += (want - g) * (want > g ? up : down);
+        x[i] = std::clamp(x[i] * base * std::pow(10.f, g / 20.f), -0.98f, 0.98f);
+    }
+}
+
 // One gain for the whole window so the loudest speech sits near -20 dBFS RMS.
 inline void normalize(float *x, std::size_t n, float target = 0.1f, float max_gain = 8.f) {
     constexpr std::size_t frame = 320;
@@ -298,7 +340,7 @@ inline void enhance(std::vector<float> &x, int flags, const std::vector<float> &
     if ((flags & EnhanceMask) == EnhanceNone || x.empty()) return;
     highpass(x.data(), x.size());
     if ((flags & EnhanceDenoise) && !noise.empty()) denoise(x.data(), x.size(), noise);
-    if (flags & EnhanceBoost) compress(x.data(), x.size(), 0.09f, 12.f);
+    if (flags & EnhanceBoost) smart_boost(x.data(), x.size());
     else if (flags & EnhanceDenoise) compress(x.data(), x.size(), 0.08f, 4.f);
     else normalize(x.data(), x.size());
 }

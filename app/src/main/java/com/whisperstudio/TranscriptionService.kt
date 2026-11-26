@@ -549,7 +549,9 @@ class TranscriptionService : Service() {
         val readings = buildList {
             add(Triple(Models.label(main), main, o.audioFlags() and 2.inv()))
             add(Triple(Models.label(main) + " + تقوية الهمس", main, o.audioFlags() or 2))
-            if (other != null) add(Triple(Models.label(other) + " + تقوية الهمس", other, o.audioFlags() or 2))
+            // Plain, like the main model's first reading: the boost can hurt loud speech, so
+            // a boosted reading here would not say whether the other model hears more.
+            if (other != null) add(Triple(Models.label(other), other, o.audioFlags() and 2.inv()))
         }
         val heard = IntArray(readings.size); val sure = IntArray(readings.size) { -1 }
         for ((i, reading) in readings.withIndex()) {
