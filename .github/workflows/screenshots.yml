@@ -20,7 +20,7 @@ jobs:
    - uses: actions/setup-java@v4
      with:
       distribution: temurin
-      java-version: '17'
+      java-version: '21'
    - name: Install Android platform
      run: |
       "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'platforms;android-34' 'build-tools;35.0.0' > /dev/null
