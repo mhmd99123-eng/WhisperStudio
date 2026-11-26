@@ -255,7 +255,7 @@ class TranscriptionService : Service() {
                             bench -> it.copy(running = false, progress = 100, resumeMs = previousResume, status = "انتهى اختبار السرعة · النتائج في تبويب النماذج")
                             diagnose != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التشخيص", resumeMs = resume)
                             diagnose != null && error != null -> it.copy(running = false, status = "تعذّر التشخيص: ${error.message.orEmpty()}", resumeMs = resume)
-                            diagnose != null -> it.copy(running = false, progress = 100, resumeMs = resume, status = "التشخيص جاهز · التقرير في تبويب «تفريغ»", report = diagnosisReport)
+                            diagnose != null -> it.copy(running = false, progress = 100, resumeMs = resume, status = "التشخيص جاهز", report = diagnosisReport)
                             region && cancelled.get() -> it.copy(running = false, status = "أُلغي تفريغ الجزء", resumeMs = resume)
                             region && error != null -> it.copy(running = false, status = "فشل تفريغ الجزء: ${error.message.orEmpty()}", resumeMs = resume)
                             region -> it.copy(running = false, progress = 100, resumeMs = resume, status = when {
@@ -575,6 +575,7 @@ class TranscriptionService : Service() {
         }
         val written = Sessions.state.value.cues.filter { it.endMs > from && it.startMs < to }.sumOf { Speakers.words(it.text).size }
         diagnosisReport = Diagnosis.report(from, to, stats, written, readings.map { it.first }, heard.toList(), sure.toList())
+        DiagnosisResult.text.value = diagnosisReport
     }
 
     /** Every installed model on the same 30 s: getting ready, transcribing, and what it wrote. */

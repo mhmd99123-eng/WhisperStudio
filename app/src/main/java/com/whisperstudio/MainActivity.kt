@@ -167,6 +167,10 @@ class MainActivity: ComponentActivity() {
  }
 }
 
+/** A finished diagnosis, shown at once over whichever tab is open (it used to wait as the report
+ * in the Transcribe tab, out of sight of the Watch tab where it is started). */
+internal object DiagnosisResult { val text = kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
+
 /** Requests from outside the screens (a shared subtitle file): each increment opens the burn tab. */
 internal object Navigation {
  val burn = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -357,6 +361,12 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Tab.Settings -> SettingsScreen(s,modifier,onModels={tab=Tab.Models})
   }
  }
+ val diagnosis by DiagnosisResult.text.collectAsStateWithLifecycle()
+ diagnosis?.let { text -> AlertDialog(onDismissRequest = { DiagnosisResult.text.value = null }, title = { Text("نتيجة التشخيص") },
+  text = { Box(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(text, style = MaterialTheme.typography.bodyMedium) } },
+  confirmButton = { TextButton(onClick = { DiagnosisResult.text.value = null }) { Text("تم") } },
+  dismissButton = { TextButton(onClick = { (crashContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Diagnosis", text))
+   Toast.makeText(crashContext, "نُسخت النتيجة", Toast.LENGTH_SHORT).show() }) { Text("نسخ") } }) }
  if(help) AlertDialog(onDismissRequest={help=false},title={Text("طريقة الاستخدام")},text={ Column(Modifier.verticalScroll(rememberScrollState())) { Guide() } },confirmButton={TextButton(onClick={help=false}){Text("تمام")}})
  // First launch with nothing installed: start where the user has to begin.
  LaunchedEffect(Unit) { if(s.uri==null && s.selectedModel.isBlank() && Models.files.value.isEmpty()) tab=Tab.Models }
