@@ -2584,7 +2584,9 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
 // ───────────────────────── Background reliability ─────────────────────────
 
 private object Power {
- fun exempt(context: Context) = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+ // Assumed exempt when the system cannot tell (no power service, as when screens are drawn
+ // off-device for the screenshots), so no banner shows by mistake.
+ fun exempt(context: Context) = runCatching { context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(true)
  /** Samsung and other OEMs stop "optimized" apps in the background even with a foreground service. */
  @android.annotation.SuppressLint("BatteryLife")
  fun request(context: Context) {
