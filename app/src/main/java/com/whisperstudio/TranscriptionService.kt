@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class TranscriptionService : Service() {
     companion object {
+        /** Share of the AI-cleaned sound mixed with the original (the rest). */
+        const val AI_MIX = 0.5f
         const val ACTION_CANCEL = "com.whisperstudio.CANCEL_TRANSCRIPTION"
         /** Continue an interrupted run from [StudioState.resumeMs] and keep its cues. */
         const val EXTRA_RESUME = "resume"
@@ -378,14 +380,17 @@ class TranscriptionService : Service() {
         return file
     }
 
-    /** DPDFNet-cleaned copy of the decoded audio, cached beside it. */
+    /** DPDFNet-cleaned copy of the decoded audio, half cleaned and half the original (the full
+     * clean-up took whispers for noise: Quality lab, Nov 2026, whispered recordings 7 -> 41 %
+     * wrong words; half mixed keeps them, and under music and noise reads better than the
+     * original: mean WER 14.14 -> 12.64 %, no words over wordless sounds). Cached beside it. */
     private fun aiCleaned(pcm: File, threads: Int): File {
-        val clean = File(pcm.parentFile, pcm.name.removeSuffix(".pcm") + ".dpdf2.pcm")
+        val clean = cleanedFile(pcm)
         if (clean.length() == pcm.length()) { clean.setLastModified(System.currentTimeMillis()); return clean }
         val temporary = File(clean.path + ".tmp")
         try {
             val started = SystemClock.elapsedRealtime()
-            SpeechAi.denoise(this, pcm, temporary, SpeechAi.DENOISE_16K, 16000, threads, 24f, cancelled::get) { p ->
+            SpeechAi.denoise(this, pcm, temporary, SpeechAi.DENOISE_16K, 16000, threads, 24f, cancelled::get, AI_MIX) { p ->
                 val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
                 val left = if (p in 3..99) elapsed * (100 - p) / p else -1
                 report(10, "تنقية الصوت بالذكاء الاصطناعي · $p%" + if (left >= 0) " · متبقٍ ${Models.duration(left)}" else "")
@@ -510,7 +515,8 @@ class TranscriptionService : Service() {
         gapNote = if (found.isEmpty()) "سد الثغرات: ما لقى كلام ناقص." else "سد الثغرات: ${found.size} اقتراح بانتظار مراجعتك في «مشاهدة»."
     }
 
-    private fun cleanedFile(pcm: File) = File(pcm.parentFile, pcm.name.removeSuffix(".pcm") + ".dpdf2.pcm")
+    /** The half-mixed clean-up has its own name: an older full clean-up is not reused. */
+    private fun cleanedFile(pcm: File) = File(pcm.parentFile, pcm.name.removeSuffix(".pcm") + ".dpdf2h.pcm")
 
     /** AI clean-up of the picked stretch only (with a second of context each side); the engine
      * then runs on that clip and its times are shifted back by [offsetMs]. */
@@ -526,7 +532,7 @@ class TranscriptionService : Service() {
                 input.readFully(bytes)
                 clip.writeBytes(bytes)
             }
-            SpeechAi.denoise(this, clip, clean, SpeechAi.DENOISE_16K, 16000, threads, 24f, cancelled::get) { p -> report(10, "تنقية الجزء بالذكاء الاصطناعي · $p%") }
+            SpeechAi.denoise(this, clip, clean, SpeechAi.DENOISE_16K, 16000, threads, 24f, cancelled::get, AI_MIX) { p -> report(10, "تنقية الجزء بالذكاء الاصطناعي · $p%") }
         } finally { clip.delete() }
         offsetMs = from
         return clean

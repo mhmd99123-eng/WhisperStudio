@@ -172,8 +172,10 @@ object SpeechAi {
  /** Neural noise reduction (DPDFNet) of a mono float PCM file at [rate], in 30 s
   * blocks spread over [workers] threads. Each block starts 1 s early so the model's
   * state has settled; that lead-in is discarded. [attenuation] caps the reduction in dB
-  * (0 = no cap): a cap keeps a little room tone and avoids the "underwater" sound. */
- fun denoise(context: Context, input: File, output: File, model: String, rate: Int, workers: Int, attenuation: Float, cancelled: () -> Boolean, progress: (Int) -> Unit) {
+  * (0 = no cap): a cap keeps a little room tone and avoids the "underwater" sound. [mix] < 1
+  * keeps that share of the cleaned sound and the rest of the original. */
+ fun denoise(context: Context, input: File, output: File, model: String, rate: Int, workers: Int, attenuation: Float, cancelled: () -> Boolean,
+             mix: Float = 1f, progress: (Int) -> Unit) {
   val total = input.length() / 4
   val block = 30L * rate; val lead = rate.toLong()
   val blocks = ((total + block - 1) / block).toInt()
@@ -189,10 +191,16 @@ object SpeechAi {
       while (failure.get() == null && !cancelled()) {
        val i = next.getAndIncrement(); if (i >= blocks) break
        val from = i * block; val to = minOf(total, from + block); val start = maxOf(0L, from - lead)
-       val clean = engine.run(read(source, start, (to - start).toInt()), rate).samples
+       val original = read(source, start, (to - start).toInt())
+       val clean = engine.run(original, rate).samples
+       val keep = mix.coerceIn(0f, 1f)
        val skip = (from - start).toInt(); val count = (to - from).toInt()
        val bytes = ByteBuffer.allocate(count * 4).order(ByteOrder.LITTLE_ENDIAN)
-       for (k in 0 until count) { val v = if (skip + k < clean.size) clean[skip + k] else 0f; bytes.putFloat(if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f) }
+       for (k in 0 until count) {
+        val c = if (skip + k < clean.size) clean[skip + k] else 0f
+        val v = if (keep >= 1f) c else keep * (if (c.isFinite()) c else 0f) + (1f - keep) * original.getOrElse(skip + k) { 0f }
+        bytes.putFloat(if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f)
+       }
        bytes.flip()
        var at = from * 4
        while (bytes.hasRemaining()) at += target.channel.write(bytes, at)

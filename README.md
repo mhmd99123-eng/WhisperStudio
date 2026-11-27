@@ -249,6 +249,16 @@ account, or audio upload. Internet is used only when downloading a model.
   starts on it; never overlapping, never closer than the app's own gap, never making a line too
   fast to read (2.30.1); one undoable step. Checked on an Android 15 emulator: 85 of 85 cuts found
   in a test video.
+- **v2.31 accuracy**: measured in the Quality lab's accuracy job (Nov 2026; Ultra Q8, two rounds,
+  32 recordings of 30 sentences: talk, whispers, quiet voice, music, overlapping voices, room
+  noise, wordless sounds). The engine now reads windows of at most 14 s (were 28): mean WER
+  14.60 -> 14.13 % with the default settings, never worse on average in either round, the same
+  with the whisper settings (10 s worse, 20 s like 14 s, 60 s worse; padding 150/600 ms no
+  better than 300). The AI clean-up (DPDFNet, optional) is now half cleaned, half the original:
+  the full clean-up took whispers for noise (whispered recordings 7 -> 41 % wrong words); half
+  mixed keeps them, and with 14 s windows gave the best result measured (14.14 -> 12.64 %,
+  music under talk 10.0 -> 6.9 %, no words written over laughs and sighs), at some cost on a
+  few clean whispers, so it stays a choice for videos with music or noise.
 
 ## Use
 

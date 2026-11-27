@@ -274,13 +274,16 @@ std::vector<studio::SpeechWindow> fixedWindows(const float *pcm, size_t total) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
-// Measurement knobs (Quality lab builds of the harness only; the app uses the defaults):
-// the speech padding around windows (0: as chosen by the level) and the longest window.
+// Measurement knobs (Quality lab builds of the harness override them; the app uses these):
+// the speech padding around windows (0: as chosen by the level) and the longest window. 14 s
+// windows (were 28): fewer wrong words in both rounds of the Quality lab (Nov 2026, 32
+// recordings: mean WER 14.60 -> 14.13 % with the default settings, the same with the whisper
+// settings; 10 s worse, 20 s like 14 s, 60 s worse).
 #ifndef STUDIO_PAD_MS
 #define STUDIO_PAD_MS 0
 #endif
 #ifndef STUDIO_WINDOW_MAX_S
-#define STUDIO_WINDOW_MAX_S 28
+#define STUDIO_WINDOW_MAX_S 14
 #endif
 
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jlongArray ranges,jobject cb) {
