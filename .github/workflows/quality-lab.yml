@@ -12,6 +12,10 @@ on:
     description: 'Which measurement (precision, voting, accuracy)'
     required: false
     default: 'accuracy'
+   seeds:
+    description: 'accuracy: recording sets (seeds)'
+    required: false
+    default: '3 5'
  push:
   paths:
    - 'tools/vote_eval.py'
@@ -130,14 +134,17 @@ jobs:
    fail-fast: false
    matrix:
     include:
+     # First round (sets 7 and 11, Nov 2026), mean WER default / whisper settings: app (28 s
+     # windows) 15.06 / 9.14; 14 s 14.32 / 9.12 (never worse on any of the 16 recordings with
+     # the default settings); 60 s 15.54 / 10.00; padding 600 ms 15.29 / 9.40, 150 ms
+     # 15.59 / 9.43; DPDFNet 24 dB (the app's AI clean-up) 19.51 / 9.59 (whispers 6.9 -> 41.5 %,
+     # music 46.9 -> 33.3 %), 12 dB 14.56 / 9.36, half mixed 14.24 / 9.47.
+     # Second round, on new recordings: the window length near 14 s, and with the half mix.
      - { name: app, defs: '', eval: '' }
-     - { name: window-60s, defs: 'STUDIO_WINDOW_MAX_S=60', eval: '' }
+     - { name: window-10s, defs: 'STUDIO_WINDOW_MAX_S=10', eval: '' }
      - { name: window-14s, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '' }
-     - { name: pad-600ms, defs: 'STUDIO_PAD_MS=600', eval: '' }
-     - { name: pad-150ms, defs: 'STUDIO_PAD_MS=150', eval: '' }
-     - { name: dpdfnet-24db, defs: '', eval: '--denoise 24' }
-     - { name: dpdfnet-12db, defs: '', eval: '--denoise 12' }
-     - { name: dpdfnet-half, defs: '', eval: '--denoise 24:0.5' }
+     - { name: window-20s, defs: 'STUDIO_WINDOW_MAX_S=20', eval: '' }
+     - { name: 14s-dpdfnet-half, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '--denoise 24:0.5' }
   name: accuracy (${{ matrix.name }})
   steps:
    - uses: actions/checkout@v4
@@ -160,11 +167,11 @@ jobs:
       echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
       curl -sfL -o dpdfnet2.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2.onnx
       echo "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9  dpdfnet2.onnx" | sha256sum -c -
-   - name: Measure (two sets of recordings, 30 sentences each)
+   - name: Measure (sets of recordings, 30 sentences each)
      run: |
       curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
       mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
-      for seed in 7 11; do
+      for seed in ${{ github.event.inputs.seeds || '3 5' }}; do
        echo "################ ${{ matrix.name }} · set $seed"
        python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness \
         --sentences 30 --seed $seed --denoise-model /tmp/m/dpdfnet2.onnx ${{ matrix.eval }} | tee -a /tmp/result.txt
