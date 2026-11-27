@@ -143,16 +143,6 @@ if tap_text("قراءة"):
             shot("shots-applied")
     tap_text("قراءة")
 
-# Watch tab: list, tools, quick review.
-tab("مشاهدة"); time.sleep(3); adb("shell", "input", "keyevent", "KEYCODE_MEDIA_PAUSE"); shot("watch"); save_layout("watch")
-swipe(H * 0.82, H * 0.55); shot("watch-list-up")
-if tap_text("مراجعة سريعة"):
-    time.sleep(2); shot("watch-quick-review"); save_layout("watch-quick-review")
-    swipe(H * 0.55, H * 0.40); shot("watch-quick-review-scrolled")
-    if tap_text("توسيع ودمج"): shot("watch-quick-review-more")
-    tap_text("إنهاء"); shot("watch-quick-review-closed")
-if tap_text("اسحب"): shot("watch-tools-folded")
-
 # Burn, models, settings.
 tab("حرق"); time.sleep(2); shot("burn"); save_layout("burn")
 # The new looks behind the text: one box per line, one box for all lines, a soft shadow.
@@ -175,6 +165,18 @@ for k in range(2):
 # Back to Transcribe, a long fling through the list.
 tab("تفريغ"); time.sleep(2); shot("transcribe-again")
 swipe(H * 0.85, H * 0.25, ms=120); shot("transcribe-fling")
+
+# Watch last: on the emulator the native library crashes when it loads (the x86 image cannot
+# translate the newer arm64 instructions it is built with), and the app closes.
+# Watch tab: list, tools, quick review.
+tab("مشاهدة"); time.sleep(3); adb("shell", "input", "keyevent", "KEYCODE_MEDIA_PAUSE"); shot("watch"); save_layout("watch")
+swipe(H * 0.82, H * 0.55); shot("watch-list-up")
+if tap_text("مراجعة سريعة"):
+    time.sleep(2); shot("watch-quick-review"); save_layout("watch-quick-review")
+    swipe(H * 0.55, H * 0.40); shot("watch-quick-review-scrolled")
+    if tap_text("توسيع ودمج"): shot("watch-quick-review-more")
+    tap_text("إنهاء"); shot("watch-quick-review-closed")
+if tap_text("اسحب"): shot("watch-tools-folded")
 
 adb("shell", "pkill", "-INT", "screenrecord"); time.sleep(4); recorder.terminate()
 adb("pull", "/sdcard/run.mp4", f"{OUT}/run.mp4")

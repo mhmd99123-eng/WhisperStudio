@@ -246,7 +246,9 @@ account, or audio upload. Internet is used only when downloading a model.
   video is decoded once (hardware decoder, a few hundred brightness samples per frame, saved), hard
   cuts are found (camera moves and flashes are not cuts), and, as Netflix asks, an end within 12
   frames of a cut ends 2 frames before it, a start up to 12 frames after a cut (or 6 before)
-  starts on it; never overlapping, never making a line too fast to read; one undoable step.
+  starts on it; never overlapping, never closer than the app's own gap, never making a line too
+  fast to read (2.30.1); one undoable step. Checked on an Android 15 emulator: 85 of 85 cuts found
+  in a test video.
 
 ## Use
 

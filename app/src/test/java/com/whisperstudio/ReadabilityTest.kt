@@ -110,7 +110,7 @@ class ReadabilityTest {
   val a = cue(0, 3200, "سطر أول هنا"); val b = cue(5000, 7800, "سطر ثاني")
   val snap = Readability.snapToShots(listOf(a, b), longArrayOf(3000, 8000), 40.0)
   assertEquals(2, snap.ends)
-  assertEquals(2920L, snap.cues[0].endMs); assertEquals(7920L, snap.cues[1].endMs)
+  assertEquals(3000L - Readability.GAP_MS, snap.cues[0].endMs); assertEquals(8000L - Readability.GAP_MS, snap.cues[1].endMs)
   assertEquals(listOf(a.text, b.text), snap.cues.map { it.text })
  }
 
@@ -141,5 +141,21 @@ class ReadabilityTest {
   val list = listOf(cue(0, 2000, "أ"), cue(3000, 5000, "ب"))
   assertEquals(list, Readability.snapToShots(list, LongArray(0), 40.0).cues)
   assertEquals(0, Readability.snapToShots(list, longArrayOf(20_000), 40.0).changes)
+ }
+
+ @Test fun snappingAddsNoReadingProblems() {
+  // Many lines and cuts at random (24 and 30 frames a second): never a new problem.
+  val r = java.util.Random(7)
+  for (fps in listOf(24.0, 30.0, 25.0)) {
+   var t = 0L
+   val cues = List(400) { k -> val start = t + 40 + r.nextInt(900); val end = start + 900 + r.nextInt(4500); t = end
+    cue(start, end, List(2 + r.nextInt(9)) { "كلمة" }.joinToString(" ")) }
+   val cuts = LongArray(300) { (r.nextDouble() * t).toLong() }.sortedArray()
+   val before = Readability.issues(cues).values.sumOf { it.size }
+   val snap = Readability.snapToShots(cues, cuts, 1000.0 / fps)
+   assertTrue(snap.changes > 0)
+   assertTrue(Readability.issues(snap.cues).values.sumOf { it.size } <= before)
+   for (k in 1 until snap.cues.size) assertTrue(snap.cues[k - 1].endMs <= snap.cues[k].startMs)
+  }
  }
 }

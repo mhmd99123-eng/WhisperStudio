@@ -161,7 +161,7 @@ object Readability {
 
  /** Lines timed to the shot changes [cuts] (ms, the first frame of each new shot) of a video
   * whose frames last [frameMs]:
-  *  - an end within 12 frames of a cut ends 2 frames before it (made longer only into the
+  *  - an end within 12 frames of a cut ends 2 frames before it (at least [GAP_MS]; made longer only into the
   *    silence before the next line; made shorter only while it stays readable);
   *  - a start up to 12 frames after a cut, or up to 6 frames before it, moves to the cut (a
   *    start is not delayed more than that, the words are already being said).
@@ -169,7 +169,8 @@ object Readability {
  fun snapToShots(cues: List<Cue>, cuts: LongArray, frameMs: Double, lang: String = ""): Snap {
   if (cuts.isEmpty() || cues.isEmpty()) return Snap(cues, 0, 0)
   val f = frameMs.coerceIn(10.0, 100.0)
-  val near = (12 * f).toLong(); val late = (6 * f).toLong(); val two = (2 * f).toLong()
+  // Two frames before a cut, and never closer to the next line than the app's own gap.
+  val near = (12 * f).toLong(); val late = (6 * f).toLong(); val gap = maxOf(kotlin.math.ceil(2 * f).toLong(), GAP_MS.toLong())
   val sorted = cuts.sorted()
   /** The cut nearest to [t] within [before] ms before it and [after] ms after it. */
   fun cut(t: Long, before: Long, after: Long): Long? {
@@ -186,10 +187,10 @@ object Readability {
   for (i in list.indices) {
    val c = list[i]
    val at = cut(c.endMs, near, near) ?: continue
-   val end = at - two
+   val end = at - gap
    if (end == c.endMs || end <= c.startMs) continue
    val next = list.getOrNull(i + 1)
-   val ok = if (end > c.endMs) (next == null || end <= next.startMs - GAP_MS.coerceAtMost(two)) && end - c.startMs <= MAX_MS
+   val ok = if (end > c.endMs) (next == null || end <= next.startMs - gap) && end - c.startMs <= MAX_MS
     else end - c.startMs >= MIN_MS && chars(c) * 1000.0 / (end - c.startMs) <= limits(langOf(c, lang)).cps.coerceAtLeast(cps(c))
    if (ok) { list[i] = c.copy(endMs = end); ends++ }
   }
@@ -199,7 +200,7 @@ object Readability {
    val at = cut(c.startMs, near, late) ?: continue
    if (at == c.startMs || at >= c.endMs) continue
    val prev = list.getOrNull(i - 1)
-   val ok = (prev == null || at >= prev.endMs + two.coerceAtMost(GAP_MS)) && c.endMs - at >= MIN_MS && c.endMs - at <= MAX_MS &&
+   val ok = (prev == null || at >= prev.endMs + gap) && c.endMs - at >= MIN_MS && c.endMs - at <= MAX_MS &&
     (at < c.startMs || chars(c) * 1000.0 / (c.endMs - at) <= limits(langOf(c, lang)).cps.coerceAtLeast(cps(c)))
    if (ok) {
     // Word times are kept where they are on the clock.
