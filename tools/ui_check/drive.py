@@ -37,15 +37,27 @@ def shot(name):
     print("shot", path, len(png))
 
 
+tabs = {}  # tab label -> centre, from the last dump that worked
+
+
 def nodes():
-    adb("shell", "uiautomator", "dump", "--compressed", "/sdcard/ui.xml")
-    raw = adb("exec-out", "cat", "/sdcard/ui.xml")
-    try: root = ET.fromstring(raw)
-    except ET.ParseError: return []
+    # A playing video keeps the screen busy and uiautomator then gives up ("could not get idle
+    # state"): pause it and try again.
+    root = None
+    for attempt in range(3):
+        adb("shell", "rm", "-f", "/sdcard/ui.xml")
+        adb("shell", "uiautomator", "dump", "--compressed", "/sdcard/ui.xml")
+        raw = adb("exec-out", "cat", "/sdcard/ui.xml")
+        try: root = ET.fromstring(raw); break
+        except ET.ParseError:
+            adb("shell", "input", "keyevent", "KEYCODE_MEDIA_PAUSE"); time.sleep(1.5)
+    if root is None: return []
     out = []
     for n in root.iter("node"):
         b = re.findall(r"\d+", n.get("bounds", ""))
         if len(b) == 4: out.append((n.get("text", "") or n.get("content-desc", ""), tuple(map(int, b)), n.get("scrollable") == "true"))
+    for t, (x1, y1, x2, y2), _ in out:
+        if t and (y1 + y2) / 2 >= H * 0.85: tabs.setdefault(t, ((x1 + x2) // 2, (y1 + y2) // 2))
     return out
 
 
@@ -66,7 +78,11 @@ def tap_text(text, exact=False, region=None):
 
 
 def tab(label):
-    return tap_text(label, exact=True, region=(H * 0.85, H))
+    if tap_text(label, exact=True, region=(H * 0.85, H)): return True
+    if label in tabs:  # the screen could not be read: the tab bar does not move
+        x, y = tabs[label]; adb("shell", "input", "tap", str(x), str(y)); time.sleep(1.5)
+        print("tapped from earlier layout:", label); return True
+    return False
 
 
 def swipe(y_from, y_to, ms=500, x=None):
@@ -91,7 +107,7 @@ if tap_text("اقتراحات"): shot("transcribe-filter-suggestions")
 if tap_text("إخفاء الملف"): shot("transcribe-hide-file"); save_layout("transcribe-hide-file")
 
 # Watch tab: list, tools, quick review.
-tab("مشاهدة"); time.sleep(3); shot("watch"); save_layout("watch")
+tab("مشاهدة"); time.sleep(3); adb("shell", "input", "keyevent", "KEYCODE_MEDIA_PAUSE"); shot("watch"); save_layout("watch")
 swipe(H * 0.82, H * 0.55); shot("watch-list-up")
 if tap_text("مراجعة سريعة"):
     time.sleep(2); shot("watch-quick-review"); save_layout("watch-quick-review")

@@ -14,7 +14,7 @@ on:
    - 'tools/ui_check/**'
    - '.github/workflows/ui-emulator.yml'
 permissions:
- contents: read
+ contents: write
 jobs:
  ui:
   runs-on: ubuntu-latest
@@ -22,7 +22,8 @@ jobs:
   strategy:
    fail-fast: false
    matrix:
-    api: [33, 35]
+    # The API 33 image cannot run arm64 apps (INSTALL_FAILED_NO_MATCHING_ABIS); 35 can.
+    api: [35]
   steps:
    - uses: actions/checkout@v4
    - name: Enable KVM
@@ -50,6 +51,15 @@ jobs:
       disable-animations: true
       emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
       script: bash tools/ui_check/run.sh /tmp/app.apk /tmp/ui
+   # The pictures also go to the ui-shots branch, so they can be read with git alone.
+   - name: Pictures to the ui-shots branch
+     if: always()
+     run: |
+      cd /tmp/ui || exit 0
+      rm -f run.mp4.tmp
+      if [ -f run.mp4 ]; then ffmpeg -loglevel error -y -i run.mp4 -vf "fps=1/4,scale=360:-1" frame-%03d.jpg || true; fi
+      git init -q -b ui-shots . && git add -A ':!run.mp4' && git -c user.name=ui-check -c user.email=ui@check commit -qm "UI check API ${{ matrix.api }} ${{ github.sha }}"
+      git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ui-shots:ui-shots-api${{ matrix.api }}
    - uses: actions/upload-artifact@v4
      if: always()
      with:
