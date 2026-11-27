@@ -27,7 +27,7 @@ object BurnStyles {
 
  fun lookOf(o: Options): JSONObject = JSONObject()
   .put("scale", o.burnTextScale.toDouble()).put("font", o.burnFont).put("color", o.burnColor).put("outline", o.burnOutline)
-  .put("box", o.burnBox).put("boxAlpha", o.burnBoxAlpha.toDouble()).put("boxColor", o.burnBoxColor).put("boxWide", o.burnBoxWide)
+  .put("box", o.burnBox).put("boxAlpha", o.burnBoxAlpha.toDouble()).put("boxColor", o.burnBoxColor).put("boxWide", o.burnBoxWide).put("boxOne", o.burnBoxOne).put("shadow", o.burnShadow)
   .put("x", o.burnX.toDouble()).put("y", o.burnY.toDouble())
   .put("karaoke", o.karaoke).put("karaokeColor", o.karaokeColor)
   .put("secondColor", o.secondColor).put("secondScale", o.secondScale.toDouble()).put("speakerColors", o.speakerColors)
@@ -38,6 +38,7 @@ object BurnStyles {
   burnFont = v.optString("font", o.burnFont), burnColor = v.optInt("color", o.burnColor), burnOutline = v.optInt("outline", o.burnOutline),
   burnBox = v.optBoolean("box", o.burnBox), burnBoxAlpha = v.optDouble("boxAlpha", o.burnBoxAlpha.toDouble()).toFloat().coerceIn(0f, 1f),
   burnBoxColor = v.optInt("boxColor", o.burnBoxColor), burnBoxWide = v.optBoolean("boxWide", o.burnBoxWide),
+  burnBoxOne = v.optBoolean("boxOne", o.burnBoxOne), burnShadow = v.optBoolean("shadow", o.burnShadow),
   burnX = v.optDouble("x", o.burnX.toDouble()).toFloat().coerceIn(-1f, 1f), burnY = v.optDouble("y", o.burnY.toDouble()).toFloat().coerceIn(0f, 1f),
   karaoke = v.optBoolean("karaoke", o.karaoke), karaokeColor = v.optInt("karaokeColor", o.karaokeColor),
   secondColor = v.optInt("secondColor", o.secondColor), secondScale = v.optDouble("secondScale", o.secondScale.toDouble()).toFloat().coerceIn(0.5f, 1f),

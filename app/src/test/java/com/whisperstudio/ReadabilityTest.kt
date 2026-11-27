@@ -104,4 +104,42 @@ class ReadabilityTest {
   assertEquals("سهولة القراءة: ممتازة", Readability.summary(listOf(cue(0, 2000, "سطر مريح"))))
   assertTrue(Readability.summary(listOf(cue(0, 300, "x"))).contains("قصير 1"))
  }
+
+ @Test fun endsStopTwoFramesBeforeACut() {
+  // 40 ms frames: an end 200 ms after a cut moves to 80 ms before it; one 200 ms before it too.
+  val a = cue(0, 3200, "سطر أول هنا"); val b = cue(5000, 7800, "سطر ثاني")
+  val snap = Readability.snapToShots(listOf(a, b), longArrayOf(3000, 8000), 40.0)
+  assertEquals(2, snap.ends)
+  assertEquals(2920L, snap.cues[0].endMs); assertEquals(7920L, snap.cues[1].endMs)
+  assertEquals(listOf(a.text, b.text), snap.cues.map { it.text })
+ }
+
+ @Test fun startsMoveToTheCutButAreNotDelayedMuch() {
+  // A start 300 ms after a cut moves back to it; 150 ms before a cut moves on to it; 400 ms
+  // before a cut stays (the words are already being said).
+  val a = cue(1300, 3000, "واحد", words = listOf(0, 400, 500, 900))
+  val b = cue(4850, 6500, "اثنين"); val c = cue(8600, 10_500, "ثلاثة")
+  val snap = Readability.snapToShots(listOf(a, b, c), longArrayOf(1000, 5000, 9000), 40.0)
+  assertEquals(1000L, snap.cues[0].startMs); assertEquals(5000L, snap.cues[1].startMs); assertEquals(8600L, snap.cues[2].startMs)
+  // Word times stay where they were on the clock.
+  assertEquals(listOf(300, 700, 800, 1200), snap.cues[0].words)
+  assertEquals(2, snap.starts)
+ }
+
+ @Test fun snappingNeverOverlapsOrBreaksReading() {
+  // Next line starts right at the cut: the end cannot grow into it. A line that would be too
+  // fast if shortened keeps its end.
+  val a = cue(0, 2900, "سطر"); val b = cue(2950, 5000, "التالي")
+  val fast = cue(10_000, 11_150, "كلام كثير جداً لازم يبقى وقت كافي لقراءته")
+  val snap = Readability.snapToShots(listOf(a, b, fast), longArrayOf(3100, 11_000), 40.0)
+  assertTrue(snap.cues[0].endMs <= snap.cues[1].startMs)
+  assertEquals(11_150L, snap.cues[2].endMs)
+  for (k in 1 until snap.cues.size) assertTrue(snap.cues[k - 1].endMs <= snap.cues[k].startMs)
+ }
+
+ @Test fun noCutsChangeNothing() {
+  val list = listOf(cue(0, 2000, "أ"), cue(3000, 5000, "ب"))
+  assertEquals(list, Readability.snapToShots(list, LongArray(0), 40.0).cues)
+  assertEquals(0, Readability.snapToShots(list, longArrayOf(20_000), 40.0).changes)
+ }
 }

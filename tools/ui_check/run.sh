@@ -7,6 +7,10 @@ mkdir -p "$OUT"
 adb root; sleep 4; adb wait-for-device
 adb shell getprop ro.product.cpu.abilist
 adb shell wm size 1080x2316; adb shell wm density 450
+# The slow emulator makes the launcher "not respond" and its dialog covers the app: no launcher,
+# no error dialogs.
+adb shell pm disable-user --user 0 com.google.android.apps.nexuslauncher || true
+adb shell settings put global hide_error_dialogs 1 || true
 adb install -r -g "$APK" || { echo "INSTALL FAILED"; exit 1; }
 adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1; sleep 10; adb shell am force-stop $PKG
 python3 tools/ui_check/make_demo.py /tmp/demo $FILES

@@ -154,4 +154,60 @@ object Readability {
    turn = if (c.turn > k + 1) c.turn - (k + 1) else 0, speaker2 = if (c.turn > k + 1) c.speaker2 else -1)
   return listOf(first, second)
  }
+
+ /** Times moved onto shot changes (Netflix): [starts] lines now appear with the new shot,
+  * [ends] now end two frames before it. */
+ data class Snap(val cues: List<Cue>, val starts: Int, val ends: Int) { val changes get() = starts + ends }
+
+ /** Lines timed to the shot changes [cuts] (ms, the first frame of each new shot) of a video
+  * whose frames last [frameMs]:
+  *  - an end within 12 frames of a cut ends 2 frames before it (made longer only into the
+  *    silence before the next line; made shorter only while it stays readable);
+  *  - a start up to 12 frames after a cut, or up to 6 frames before it, moves to the cut (a
+  *    start is not delayed more than that, the words are already being said).
+  * The text and the order never change. */
+ fun snapToShots(cues: List<Cue>, cuts: LongArray, frameMs: Double, lang: String = ""): Snap {
+  if (cuts.isEmpty() || cues.isEmpty()) return Snap(cues, 0, 0)
+  val f = frameMs.coerceIn(10.0, 100.0)
+  val near = (12 * f).toLong(); val late = (6 * f).toLong(); val two = (2 * f).toLong()
+  val sorted = cuts.sorted()
+  /** The cut nearest to [t] within [before] ms before it and [after] ms after it. */
+  fun cut(t: Long, before: Long, after: Long): Long? {
+   var lo = 0; var hi = sorted.size
+   while (lo < hi) { val m = (lo + hi) / 2; if (sorted[m] < t - before) lo = m + 1 else hi = m }
+   var best: Long? = null
+   var k = lo
+   while (k < sorted.size && sorted[k] <= t + after) { val c = sorted[k]; if (best == null || kotlin.math.abs(c - t) < kotlin.math.abs(best - t)) best = c; k++ }
+   return best
+  }
+  val list = cues.sortedBy { it.startMs }.toMutableList()
+  var starts = 0; var ends = 0
+  // Ends first, so a start that moves back onto a cut finds the line before already clear of it.
+  for (i in list.indices) {
+   val c = list[i]
+   val at = cut(c.endMs, near, near) ?: continue
+   val end = at - two
+   if (end == c.endMs || end <= c.startMs) continue
+   val next = list.getOrNull(i + 1)
+   val ok = if (end > c.endMs) (next == null || end <= next.startMs - GAP_MS.coerceAtMost(two)) && end - c.startMs <= MAX_MS
+    else end - c.startMs >= MIN_MS && chars(c) * 1000.0 / (end - c.startMs) <= limits(langOf(c, lang)).cps.coerceAtLeast(cps(c))
+   if (ok) { list[i] = c.copy(endMs = end); ends++ }
+  }
+  for (i in list.indices) {
+   val c = list[i]
+   // A start before the cut (up to 6 frames) or after it (up to 12).
+   val at = cut(c.startMs, near, late) ?: continue
+   if (at == c.startMs || at >= c.endMs) continue
+   val prev = list.getOrNull(i - 1)
+   val ok = (prev == null || at >= prev.endMs + two.coerceAtMost(GAP_MS)) && c.endMs - at >= MIN_MS && c.endMs - at <= MAX_MS &&
+    (at < c.startMs || chars(c) * 1000.0 / (c.endMs - at) <= limits(langOf(c, lang)).cps.coerceAtLeast(cps(c)))
+   if (ok) {
+    // Word times are kept where they are on the clock.
+    val shift = (c.startMs - at).toInt()
+    list[i] = c.copy(startMs = at, words = if (c.words.isEmpty()) c.words else c.words.map { (it + shift).coerceIn(0, (c.endMs - at).toInt()) })
+    starts++
+   }
+  }
+  return Snap(list, starts, ends)
+ }
 }

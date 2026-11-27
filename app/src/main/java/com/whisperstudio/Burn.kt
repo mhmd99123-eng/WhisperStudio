@@ -64,10 +64,12 @@ data class BurnStyle(
  /** Colour of the word being spoken (0 = off). */
  val karaoke: Int = 0,
  /** Box colour (RGB) and a box as wide as the frame. */
- val boxColor: Int = android.graphics.Color.BLACK, val boxWide: Boolean = false) {
+ val boxColor: Int = android.graphics.Color.BLACK, val boxWide: Boolean = false,
+ /** One box around all the lines; a soft shadow behind the text (without a box). */
+ val boxOne: Boolean = false, val shadow: Boolean = false) {
  companion object {
   fun of(o: Options) = BurnStyle(o.burnTextScale, o.burnBox, o.burnX, o.burnY, o.burnFont, o.burnColor, o.burnOutline, o.burnBoxAlpha, o.secondColor, o.secondScale,
-   if (o.karaoke) o.karaokeColor else 0, o.burnBoxColor, o.burnBoxWide)
+   if (o.karaoke) o.karaokeColor else 0, o.burnBoxColor, o.burnBoxWide, o.burnBoxOne, o.burnShadow)
  }
 }
 
@@ -98,6 +100,9 @@ internal object SubtitleLook {
  fun boxArgb(color: Int, alpha: Float) = Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
  const val maxWidth = 0.9f
  const val stroke = 0.14f
+ /** Soft shadow: blur and offset as shares of the text size, and its colour. */
+ const val shadowBlur = 0.10f; const val shadowX = 0.03f; const val shadowY = 0.06f
+ const val SHADOW = 0xB4000000.toInt()
 }
 
 /** Bundled Arabic fonts plus fonts the user imported. */
@@ -177,6 +182,11 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
   color = look.outline; this.style = Paint.Style.STROKE; strokeWidth = textSize * SubtitleLook.stroke; strokeJoin = Paint.Join.ROUND
  }
  private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SubtitleLook.boxArgb(look.boxColor, look.boxAlpha) }
+ init {
+  // A soft shadow under the text (under the outline when there is one), not with a box.
+  if (look.shadow && !look.box) (if (Color.alpha(look.outline) > 0) stroke else fill)
+   .setShadowLayer(textSize * SubtitleLook.shadowBlur, textSize * SubtitleLook.shadowX, textSize * SubtitleLook.shadowY, SubtitleLook.SHADOW)
+ }
  private var settings: OverlaySettings = place(1, 1)
 
  /** Centre of the text at the chosen point, kept fully inside the frame. */
@@ -241,11 +251,22 @@ internal class SubtitleOverlay(context: Context, cues: List<Cue>, second: List<C
   val canvas = Canvas(bitmap)
   if (wide) canvas.drawRect(0f, 0f, bitmapWidth.toFloat(), bitmap.height.toFloat(), boxPaint)
   canvas.translate((bitmapWidth - maxWidth) / 2f, pad.toFloat())
-  if (look.box && !wide) {
+  if (look.box && !wide && look.boxOne) {
+   // One box around every line.
+   var l = Float.MAX_VALUE; var r = 0f
+   for (line in 0 until main.lineCount) { l = minOf(l, main.getLineLeft(line)); r = maxOf(r, main.getLineRight(line)) }
+   canvas.drawRoundRect(RectF(l - pad, -pad * 0.4f, r + pad, main.height + pad * 0.4f), pad * 0.5f, pad * 0.5f, boxPaint)
+  } else if (look.box && !wide) {
+   // A box per line. Neighbouring boxes overlap a little: drawn solid on a layer that gets the
+   // transparency once, so the overlap is not darker (no stripe between the lines).
+   val alpha = Color.alpha(boxPaint.color)
+   val solid = Paint(boxPaint).apply { color = boxPaint.color or (0xFF shl 24) }
+   canvas.saveLayerAlpha(RectF(-pad * 2f, -pad * 2f, maxWidth + pad * 2f, main.height + pad * 2f), alpha)
    for (line in 0 until main.lineCount) {
     val r = RectF(main.getLineLeft(line) - pad, main.getLineTop(line).toFloat() - pad * 0.4f, main.getLineRight(line) + pad, main.getLineBottom(line) + pad * 0.4f)
-    canvas.drawRoundRect(r, pad * 0.5f, pad * 0.5f, boxPaint)
+    canvas.drawRoundRect(r, pad * 0.5f, pad * 0.5f, solid)
    }
+   canvas.restore()
   } else if (!look.box && Color.alpha(look.outline) > 0) layout(text(false), stroke).draw(canvas)
   main.draw(canvas)
   return bitmap

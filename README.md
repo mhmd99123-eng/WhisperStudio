@@ -239,6 +239,14 @@ account, or audio upload. Internet is used only when downloading a model.
   doubtful lines only 10.63 -> 10.54). A word vote of Ultra, Ultra with the whisper boost and Small
   was no better than Ultra alone (Small alone: worse), so there is no vote; the choice stays with
   the user, word by word. "Ask" now offers Ultra first, the best reader measured.
+- **v2.30 output looks and shot changes**: a box per line drawn as one layer, so the small overlap
+  between two lines is no longer a darker stripe (the preview now draws a box per line too, as
+  burned); a third box choice, "one box" around all the lines; an optional soft shadow under the
+  text (with or without an outline). "Timing to shot changes" (Transcribe, reading filter): the
+  video is decoded once (hardware decoder, a few hundred brightness samples per frame, saved), hard
+  cuts are found (camera moves and flashes are not cuts), and, as Netflix asks, an end within 12
+  frames of a cut ends 2 frames before it, a start up to 12 frames after a cut (or 6 before)
+  starts on it; never overlapping, never making a line too fast to read; one undoable step.
 
 ## Use
 

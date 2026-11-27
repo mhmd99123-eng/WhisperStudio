@@ -49,6 +49,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -567,6 +569,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   var corrected by rememberSaveable { mutableStateOf(false) }
   var reading by rememberSaveable { mutableStateOf(false) }
   var readingFix by remember { mutableStateOf<Readability.Plan?>(null) }
+  var shotsFor by remember { mutableStateOf<String?>(null) }
   var assistantDialog by remember { mutableStateOf(false) }
   var notesDialog by remember { mutableStateOf(false) }
   val assistant by Assistant.state.collectAsStateWithLifecycle()
@@ -641,6 +644,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    if(doubtfulCues.isNotEmpty()) OutlinedButton(onClick={ refineFor=doubtfulCues },modifier=Modifier.fillMaxWidth()) { Text("تحسين المشكوك فيها بنموذج أكبر (${doubtfulCues.size})") }
   }
   if(reading && !s.running && hardToRead>0) OutlinedButton(onClick={ readingFix=Readability.fix(s.cues,s.options.maxChars,lines,Readability.language(s.options),s.options.netflixLines) },modifier=Modifier.fillMaxWidth()) { Text("إصلاح التوقيت ($hardToRead)") }
+  if(reading && !s.running && s.cues.isNotEmpty() && s.uri!=null) OutlinedButton(onClick={ shotsFor=s.uri },modifier=Modifier.fillMaxWidth()) { Text("ضبط التوقيت على تغيّر اللقطات") }
+  shotsFor?.let { uri -> ShotsDialog(uri, s) { shotsFor=null } }
   readingFix?.let { plan -> AlertDialog(onDismissRequest={readingFix=null},title={Text("إصلاح توقيت القراءة")},
    text={ Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
     if(plan.changes==0) Text("ما فيه شي يمديني أصلحه تلقائياً: المشاكل الباقية تحتاج تعديل يدوي (مثلاً كلام سريع ما بعده صمت).")
@@ -1681,6 +1686,7 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
      FilterChip(selected=back==1,enabled=!burn.running,onClick={ set { it.copy(burnBox=false,burnOutline=if(android.graphics.Color.alpha(it.burnOutline)>0) it.burnOutline else 0xFF000000.toInt()) } },label={Text("حدود")})
      FilterChip(selected=back==2,enabled=!burn.running,onClick={ set { it.copy(burnBox=true) } },label={Text("صندوق")})
     }
+    if(back!=2) Toggle("ظل خفيف","ظل ناعم تحت الكلام يوضّحه فوق المشاهد الفاتحة.",o.burnShadow,!burn.running) { v -> set { it.copy(burnShadow=v) } }
     if(back==1) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
      Text("لون الحدود",style=MaterialTheme.typography.bodySmall)
      listOf(0xFF000000.toInt(),0xFF0D1B3D.toInt(),0xFF3D0D0D.toInt()).forEach { c -> ColorDot(c, o.burnOutline==c) { set { it.copy(burnOutline=c) } } }
@@ -1695,7 +1701,8 @@ private val palette = listOf(0xFFFFFFFF.toInt(),0xFFFFD700.toInt(),0xFF7FDBFF.to
       listOf(0xFF000000.toInt(),0xFFFFFFFF.toInt(),0xFF0D1B3D.toInt(),0xFF3A3A3A.toInt()).forEach { c -> ColorDot(c, o.burnBoxColor==c) { set { it.copy(burnBoxColor=c) } } }
      }
      Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-      FilterChip(selected=!o.burnBoxWide,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=false) } },label={Text("لكل سطر")})
+      FilterChip(selected=!o.burnBoxWide&&!o.burnBoxOne,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=false,burnBoxOne=false) } },label={Text("لكل سطر")})
+      FilterChip(selected=!o.burnBoxWide&&o.burnBoxOne,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=false,burnBoxOne=true) } },label={Text("صندوق واحد")})
       FilterChip(selected=o.burnBoxWide,enabled=!burn.running,onClick={ set { it.copy(burnBoxWide=true) } },label={Text("بعرض الشاشة")})
      }
     }
@@ -1911,7 +1918,13 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
  // The burn sizes text from the smaller video side; do the same on screen.
  val px = minOf(rectW, rectH) * SubtitleLook.sizes[1] * o.burnTextScale.coerceIn(0.5f, 1.8f)
  val wide = o.burnBox && o.burnBoxWide
+ // A box per line (as burned): drawn behind each line, the overlap not darker.
+ val perLine = o.burnBox && !o.burnBoxWide && !o.burnBoxOne
+ var lines by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
  val size = with(density) { px.toSp() }
+ val outlined = !o.burnBox && android.graphics.Color.alpha(o.burnOutline) > 0
+ val shadow = if (o.burnShadow && !o.burnBox) androidx.compose.ui.graphics.Shadow(Color(SubtitleLook.SHADOW),
+  androidx.compose.ui.geometry.Offset(px * SubtitleLook.shadowX, px * SubtitleLook.shadowY), px * SubtitleLook.shadowBlur * 2f) else null
  val base = MaterialTheme.typography.bodyLarge.copy(fontSize = size, lineHeight = size * 1.2f, fontFamily = family, textDirection = TextDirection.Content, textAlign = TextAlign.Center)
  // Same text as the burn: first track, then the second track in its colour and size.
  val joined = listOf(text, second).filter { it.isNotBlank() }.joinToString("\n")
@@ -1949,14 +1962,33 @@ private object BurnUi { val editing = kotlinx.coroutines.flow.MutableStateFlow(f
      burnY = (current.burnY + drag.y / rectH).coerceIn(0f, 1f))) }
    }
   } else Modifier)
-  .then(if (o.burnBox) Modifier.background(Color(SubtitleLook.boxArgb(o.burnBoxColor, o.burnBoxAlpha)), if (wide) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)) else Modifier)
+  .then(if (o.burnBox && !perLine) Modifier.background(Color(SubtitleLook.boxArgb(o.burnBoxColor, o.burnBoxAlpha)), if (wide) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)) else Modifier)
   .then(if (draggable) Modifier.border(1.dp, Color(0x99FFFFFF), RoundedCornerShape(6.dp)) else Modifier)
   .padding(horizontal = with(density) { (px * 0.35f).toDp() }, vertical = with(density) { (px * 0.15f).toDp() }),
   contentAlignment = Alignment.Center
  ) {
-  if (joined.isNotBlank() && !o.burnBox && android.graphics.Color.alpha(o.burnOutline) > 0)
-   Text(styled(false), color = Color(o.burnOutline), style = base.copy(drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
-  Text(styled(true), color = Color(o.burnColor), style = base)
+  if (joined.isNotBlank() && outlined)
+   Text(styled(false), color = Color(o.burnOutline), style = base.copy(shadow = shadow, drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = px * SubtitleLook.stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round)))
+  Text(styled(true), color = Color(o.burnColor), style = if (outlined) base else base.copy(shadow = shadow),
+   onTextLayout = { lines = it },
+   modifier = if (!perLine) Modifier else Modifier.drawBehind {
+    val l = lines ?: return@drawBehind
+    val pad = px * 0.35f
+    // Same box as the burn: the line plus pad at the sides and 0.4 pad above and below.
+    drawIntoCanvas { canvas ->
+     canvas.saveLayer(androidx.compose.ui.geometry.Rect(-pad * 2f, -pad * 2f, this.size.width + pad * 2f, this.size.height + pad * 2f),
+      androidx.compose.ui.graphics.Paint().apply { alpha = o.burnBoxAlpha.coerceIn(0f, 1f) })
+     for (k in 0 until l.lineCount) {
+      val left = l.getLineLeft(k); val right = l.getLineRight(k)
+      if (right - left < 1f) continue
+      drawRoundRect(Color(SubtitleLook.boxArgb(o.burnBoxColor, 1f)),
+       topLeft = androidx.compose.ui.geometry.Offset(minOf(left, right) - pad, l.getLineTop(k) - pad * 0.4f),
+       size = androidx.compose.ui.geometry.Size(kotlin.math.abs(right - left) + pad * 2f, l.getLineBottom(k) - l.getLineTop(k) + pad * 0.8f),
+       cornerRadius = androidx.compose.ui.geometry.CornerRadius(pad * 0.5f))
+     }
+     canvas.restore()
+    }
+   })
  }
 }
 

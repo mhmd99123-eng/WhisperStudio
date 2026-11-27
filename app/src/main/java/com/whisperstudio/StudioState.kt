@@ -45,6 +45,8 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Text size relative to the middle preset (1 = the old «متوسط»), box colour (RGB; its opacity is
   * [burnBoxAlpha]) and a box as wide as the frame instead of one per line. */
  val burnTextScale: Float = 1f, val burnBoxColor: Int = 0xFF000000.toInt(), val burnBoxWide: Boolean = false,
+ /** One box around all the lines (instead of one per line), and a soft shadow behind the text. */
+ val burnBoxOne: Boolean = false, val burnShadow: Boolean = false,
  /** After a burn of the whole video succeeds, move the original to the trash (asks once per file
   * unless the app may manage media). */
  val burnTrashSource: Boolean = false,
@@ -342,7 +344,7 @@ object Sessions {
     burnHevc=o.optBoolean("burnHevc"),burnFps30=o.optBoolean("burnFps30"),
     // Before 2.19 three sizes: the same size as a scale of the middle one.
     burnTextScale=(if(o.has("burnTextScale")) o.optDouble("burnTextScale",1.0).toFloat() else SubtitleLook.sizes[o.optInt("burnSize",1).coerceIn(0,2)]/SubtitleLook.sizes[1]).coerceIn(0.5f,1.8f),
-    burnBoxColor=o.optInt("burnBoxColor",d.burnBoxColor),burnBoxWide=o.optBoolean("burnBoxWide"),burnTrashSource=o.optBoolean("burnTrashSource"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
+    burnBoxColor=o.optInt("burnBoxColor",d.burnBoxColor),burnBoxWide=o.optBoolean("burnBoxWide"),burnBoxOne=o.optBoolean("burnBoxOne"),burnShadow=o.optBoolean("burnShadow"),burnTrashSource=o.optBoolean("burnTrashSource"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
     speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
@@ -355,7 +357,7 @@ object Sessions {
  private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("dialogue",o.dialogue).put("boostStrong",o.boostStrong).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
-  .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
+  .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnBoxOne",o.burnBoxOne).put("burnShadow",o.burnShadow).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
   .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
@@ -431,6 +433,13 @@ object Sessions {
   val o = state.value.options
   edit { list -> Readability.fix(list, maxChars, lines, Readability.language(o), o.netflixLines).also { plan = it }.cues }
   return plan
+ }
+ /** Lines timed to the shot changes of the video (one undoable step). */
+ fun snapToShots(cuts: LongArray, frameMs: Double): Readability.Snap {
+  var snap = Readability.Snap(emptyList(), 0, 0)
+  val o = state.value.options
+  edit { list -> Readability.snapToShots(list, cuts, frameMs, Readability.language(o)).also { snap = it }.cues }
+  return snap
  }
  /** The Netflix line-break rules on the existing cues (one undoable step); returns how many
   * cues got a different break. Two voices in one cue keep their lines. */

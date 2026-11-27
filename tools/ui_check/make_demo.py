@@ -45,7 +45,13 @@ session = {"model": "ggml-parakeet-ultra-q8_0.bin", "running": False, "project":
 os.makedirs(f"{out}/projects", exist_ok=True)
 json.dump(project, open(f"{out}/projects/demo.json", "w"), ensure_ascii=False)
 json.dump(session, open(f"{out}/session.json", "w"), ensure_ascii=False)
+# Three different pictures taking turns every 7 s: a shot change every 7 s (85 in all), for
+# timing lines to shot changes.
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=600",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=600", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "300k",
+                "-f", "lavfi", "-i", "smptehdbars=size=640x360:rate=24:duration=600",
+                "-f", "lavfi", "-i", "color=c=0x6a4a2a:size=640x360:rate=24:duration=600,drawgrid=w=80:h=60:t=4:c=white",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=600",
+                "-filter_complex", "[0][1]overlay=enable='eq(mod(floor(t/7),3),1)'[a];[a][2]overlay=enable='eq(mod(floor(t/7),3),2)'[v]",
+                "-map", "[v]", "-map", "3", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "300k",
                 "-c:a", "aac", "-b:a", "48k", "-shortest", f"{out}/demo.mp4"], check=True)
 print(f"{len(cues)} cues, {sum(1 for c in cues if 'doubt' in c)} doubtful, {len(suggestions)} suggestions")

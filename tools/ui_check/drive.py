@@ -31,6 +31,7 @@ def shot(name):
     global step
     step += 1
     time.sleep(1.2)
+    dismiss()
     png = adb("exec-out", "screencap", "-p")
     path = f"{OUT}/{step:02d}-{name}.png"
     open(path, "wb").write(png)
@@ -61,6 +62,15 @@ def nodes():
     return out
 
 
+def dismiss():
+    """A system "isn't responding" dialog over the app: Wait."""
+    found = nodes()
+    if any("responding" in t or "keeps stopping" in t for t, _, _ in found):
+        for t, (x1, y1, x2, y2), _ in found:
+            if t in ("Wait", "Close app"):
+                adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)); time.sleep(1.5); print("dismissed a system dialog"); return
+
+
 def save_layout(name):
     found = nodes()
     with open(f"{OUT}/{step:02d}-{name}.layout.txt", "w") as f:
@@ -68,13 +78,27 @@ def save_layout(name):
             if text or scroll: f.write(f"{b} {'[scroll] ' if scroll else ''}{text[:80]!r}\n")
 
 
-def tap_text(text, exact=False, region=None):
+def find(text, exact=False, region=None):
+    region = region or (H * 0.06, H * 0.87)  # on screen, above the tab bar
     for t, (x1, y1, x2, y2), _ in nodes():
         if not t: continue
         ok = t == text if exact else text in t
-        if ok and (region is None or region[0] <= (y1 + y2) / 2 <= region[1]):
-            adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)); time.sleep(1.5); return True
+        if ok and region[0] <= (y1 + y2) / 2 <= region[1]: return (x1, y1, x2, y2)
+    return None
+
+
+def tap_text(text, exact=False, region=None, scroll=0):
+    """Taps the text; [scroll] times scrolls the page up to find it when it is below."""
+    for k in range(scroll + 1):
+        b = find(text, exact, region)
+        if b:
+            adb("shell", "input", "tap", str((b[0] + b[2]) // 2), str((b[1] + b[3]) // 2)); time.sleep(1.5); return True
+        if k < scroll: swipe(H * 0.75, H * 0.45)
     print("not found:", text); return False
+
+
+def to_top(times=4):
+    for _ in range(times): swipe(H * 0.30, H * 0.80, ms=200)
 
 
 def tab(label):
@@ -106,6 +130,19 @@ if tap_text("قراءة"): pass
 if tap_text("اقتراحات"): shot("transcribe-filter-suggestions")
 if tap_text("إخفاء الملف"): shot("transcribe-hide-file"); save_layout("transcribe-hide-file")
 
+# Timing to shot changes (the demo video changes picture every 7 s: 85 changes).
+if tap_text("قراءة"):
+    if tap_text("ضبط التوقيت على تغيّر اللقطات", scroll=3):
+        shot("shots-dialog")
+        if tap_text("حلّل", exact=True):
+            for k in range(60):
+                time.sleep(3)
+                if any("لقيت" in t or "ما قدرت" in t for t, _, _ in nodes()): break
+            shot("shots-result"); save_layout("shots-result")
+            if not tap_text("طبّق", exact=True): tap_text("حسناً", exact=True)
+            shot("shots-applied")
+    tap_text("قراءة")
+
 # Watch tab: list, tools, quick review.
 tab("مشاهدة"); time.sleep(3); adb("shell", "input", "keyevent", "KEYCODE_MEDIA_PAUSE"); shot("watch"); save_layout("watch")
 swipe(H * 0.82, H * 0.55); shot("watch-list-up")
@@ -118,6 +155,16 @@ if tap_text("اسحب"): shot("watch-tools-folded")
 
 # Burn, models, settings.
 tab("حرق"); time.sleep(2); shot("burn"); save_layout("burn")
+# The new looks behind the text: one box per line, one box for all lines, a soft shadow.
+if tap_text("صندوق", exact=True, scroll=4):
+    if tap_text("صندوق واحد", exact=True, scroll=2): to_top(); shot("burn-box-one"); save_layout("burn-box-one")
+    if tap_text("لكل سطر", exact=True, scroll=4): to_top(); shot("burn-box-lines")
+if tap_text("حدود", exact=True, scroll=4):
+    b = find("ظل خفيف")
+    if b: adb("shell", "input", "tap", str(int(W * 0.10)), str(b[3] + 10)); time.sleep(1.5)
+    to_top(); shot("burn-shadow")
+    if tap_text("بدون", exact=True, scroll=4): to_top(); shot("burn-shadow-only")
+to_top()
 for k in range(3):
     swipe(H * 0.80, H * 0.35); shot(f"burn-up-{k + 1}")
 tab("النماذج"); time.sleep(2); shot("models")
