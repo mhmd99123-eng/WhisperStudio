@@ -31,6 +31,8 @@ ap.add_argument("--smart-sure", default="50,70", type=lambda v: [int(x) for x in
 ap.add_argument("--sentences", default=16, type=int, help="sentences per recording")
 ap.add_argument("--seed", default=23, type=int, help="which sentences and how they are laid out")
 ap.add_argument("--surround", default="", help="decoder harness (tools/decode_harness): also build 5.1 and stereo films from the music recordings (and talk, in stereo) and decode them with the plain and the dialogue mix")
+ap.add_argument("--denoise", default="", help="ATTEN[:MIX]: clean every recording with DPDFNet (the app's 16 kHz model, ATTEN dB cap) before the engine; MIX < 1 keeps that share of the cleaned sound and the rest of the original")
+ap.add_argument("--denoise-model", default="", help="DPDFNet ONNX model (16 kHz) for --denoise")
 ap.add_argument("--dump", default="", help="only build the recordings and write them (pcm path, references) to this JSON file")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
@@ -301,6 +303,19 @@ if args.surround:
     for rec in films: recordings += surround(rec)
     for rec in films + [r for r in recordings if r["name"] == "talk"]: recordings += stereo_film(rec)
 if args.only: recordings = [r for r in recordings if r["name"] in args.only.split(",")]
+if args.denoise:
+    import sherpa_onnx
+    atten, _, mix = args.denoise.partition(":"); mix = float(mix or 1)
+    cleaner = sherpa_onnx.OfflineSpeechDenoiser(sherpa_onnx.OfflineSpeechDenoiserConfig(
+        model=sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+            dpdfnet=sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig(model=args.denoise_model, attenuation_limit_db=float(atten)), num_threads=4)))
+    for r in recordings:
+        x = np.fromfile(r["pcm"], dtype=np.float32)
+        y = np.array(cleaner(x, RATE).samples, dtype=np.float32)
+        y = np.concatenate([y, np.zeros(max(0, len(x) - len(y)), dtype=np.float32)])[: len(x)]
+        out = (mix * y + (1 - mix) * x).astype(np.float32)
+        r["pcm"] = r["pcm"][:-4] + f".dn{atten}x{mix}.pcm"; out.tofile(r["pcm"])
+        print(f"cleaned {r['name']}: DPDFNet {atten} dB, mix {mix}")
 for r in recordings: print(f"{r['name']}: {r['seconds']:.0f} s, {len(r['refs'])} sentences")
 if args.dump:
     with open(args.dump, "w") as out:

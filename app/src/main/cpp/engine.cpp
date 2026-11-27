@@ -274,6 +274,15 @@ std::vector<studio::SpeechWindow> fixedWindows(const float *pcm, size_t total) {
 }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
+// Measurement knobs (Quality lab builds of the harness only; the app uses the defaults):
+// the speech padding around windows (0: as chosen by the level) and the longest window.
+#ifndef STUDIO_PAD_MS
+#define STUDIO_PAD_MS 0
+#endif
+#ifndef STUDIO_WINDOW_MAX_S
+#define STUDIO_WINDOW_MAX_S 28
+#endif
+
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jlongArray ranges,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
  const char *vad_path = env->GetStringUTFChars(vad_model, nullptr);
@@ -394,9 +403,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     }
    }
   } else if (haveSpeechMap) {
-   const size_t pad = (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
+   const size_t pad = STUDIO_PAD_MS > 0 ? size_t(STUDIO_PAD_MS) * 16 : (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
    windows = multi ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
-                   : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, 28 * 16000);
+                   : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, size_t(STUDIO_WINDOW_MAX_S) * 16000);
   } else if (vad) {
    // No Silero: energy gate per fixed window.
    const float thresholds[]={0.012f,0.004f,0.0005f,0.0003f};

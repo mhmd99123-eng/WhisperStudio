@@ -2,8 +2,16 @@ name: Quality lab
 # Measurements that decide app changes (nothing is published):
 #  precision - Parakeet Ultra unquantized (F32, F16) against the app's Q8, on the engine scenarios
 #  voting    - quick review: one model reading a doubtful line again, or several voting word by word
+#  accuracy  - ways to raise accuracy, each against the app as it is, on the same recordings:
+#              longer / shorter windows, more / less padding, DPDFNet before the engine (full,
+#              lighter, half mixed with the original)
 on:
  workflow_dispatch:
+  inputs:
+   job:
+    description: 'Which measurement (precision, voting, accuracy)'
+    required: false
+    default: 'accuracy'
  push:
   paths:
    - 'tools/vote_eval.py'
@@ -13,7 +21,7 @@ permissions:
 jobs:
  precision:
   # Measured once (Nov 2026: F16/F32 no more accurate than Q8); run again by hand when needed.
-  if: github.event_name == 'workflow_dispatch'
+  if: github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'precision'
   runs-on: ubuntu-latest
   timeout-minutes: 240
   steps:
@@ -70,6 +78,7 @@ jobs:
       done
 
  voting:
+  if: github.event_name != 'workflow_dispatch' || github.event.inputs.job == 'voting'
   runs-on: ubuntu-latest
   env:
    VOTE_EXTRA: 
@@ -112,3 +121,51 @@ jobs:
       PY
       done
       python3 tools/vote_eval.py /tmp/recordings-7.json,/tmp/recordings-11.json /tmp/head/engine-harness /tmp/m/silero.bin --ultra /tmp/m/ggml-parakeet-ultra-q8_0.bin --small /tmp/m/small.bin $VOTE_EXTRA
+
+ accuracy:
+  if: github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'accuracy'
+  runs-on: ubuntu-latest
+  timeout-minutes: 180
+  strategy:
+   fail-fast: false
+   matrix:
+    include:
+     - { name: app, defs: '', eval: '' }
+     - { name: window-60s, defs: 'STUDIO_WINDOW_MAX_S=60', eval: '' }
+     - { name: window-14s, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '' }
+     - { name: pad-600ms, defs: 'STUDIO_PAD_MS=600', eval: '' }
+     - { name: pad-150ms, defs: 'STUDIO_PAD_MS=150', eval: '' }
+     - { name: dpdfnet-24db, defs: '', eval: '--denoise 24' }
+     - { name: dpdfnet-12db, defs: '', eval: '--denoise 12' }
+     - { name: dpdfnet-half, defs: '', eval: '--denoise 24:0.5' }
+  name: accuracy (${{ matrix.name }})
+  steps:
+   - uses: actions/checkout@v4
+   - name: Tools
+     run: |
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
+      pip install -q numpy scipy sherpa-onnx==1.13.6
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt" | head -1)" && git checkout -q FETCH_HEAD
+      cd "$GITHUB_WORKSPACE"
+      cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp "-DENGINE_DEFS=${{ matrix.defs }}" > /dev/null
+      cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
+   - name: Models (as pinned in the app)
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      mkdir -p /tmp/m && cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
+      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ggml-parakeet-ultra-q8_0.bin" | sha256sum -c -
+      curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  silero.bin" | sha256sum -c -
+      curl -sfL -o dpdfnet2.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2.onnx
+      echo "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9  dpdfnet2.onnx" | sha256sum -c -
+   - name: Measure (two sets of recordings, 30 sentences each)
+     run: |
+      curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
+      mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
+      for seed in 7 11; do
+       echo "################ ${{ matrix.name }} · set $seed"
+       python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/head/engine-harness \
+        --sentences 30 --seed $seed --denoise-model /tmp/m/dpdfnet2.onnx ${{ matrix.eval }} | tee -a /tmp/result.txt
+      done
