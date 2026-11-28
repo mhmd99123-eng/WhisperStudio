@@ -1,3 +1,4 @@
+import java.util.zip.ZipFile
 import java.net.URI
 import java.security.MessageDigest
 
@@ -11,8 +12,8 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio"
   minSdk = 31
   targetSdk = 35
-  versionCode = 47
-  versionName = "2.32.1"
+  versionCode = 48
+  versionName = "2.33.0"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=OFF", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
@@ -166,3 +167,43 @@ android.sourceSets.getByName("main").assets.srcDir(speechDetectionAssets)
 android.sourceSets.getByName("main").assets.srcDir(speechModelAssets)
 android.sourceSets.getByName("main").jniLibs.srcDir(sherpaLibraries)
 tasks.named("preBuild") { dependsOn(prepareSpeechDetection, prepareSpeechModels, prepareSherpa) }
+
+// Moonshine's SDK uses ORT 1.23.2, while sherpa uses ORT 1.27.1. Keep each native dependency
+// with its matching SONAME. Same-length dynstr names preserve ELF offsets and page alignment.
+val moonshineOutput = layout.buildDirectory.dir("generated/moonshine")
+val moonshineJar = moonshineOutput.map { it.file("classes.jar") }
+val prepareMoonshine by tasks.registering {
+ val source = "https://repo.maven.apache.org/maven2/ai/moonshine/moonshine-voice/0.1.6/moonshine-voice-0.1.6.aar"
+ val sha = "65282ac1a1381ee99ecf1190f9059c9ef41684e8afb3fea90db8ca150865b52d"
+ inputs.property("source",source)
+ inputs.property("sha256",sha)
+ outputs.dir(moonshineOutput)
+ doLast {
+  val archive = File(temporaryDir,"moonshine.aar")
+  fetchVerified(source,archive,sha,logger)
+  val out = moonshineOutput.get().asFile
+  val libs = out.resolve("jni/arm64-v8a").apply { mkdirs() }
+  val old = "libonnxruntime.so\u0000".toByteArray()
+  val renamed = "libmoonort_123.so\u0000".toByteArray()
+  check(old.size==renamed.size)
+  ZipFile(archive).use { zip ->
+   fun read(name: String) = zip.getInputStream(zip.getEntry(name)).use { it.readBytes() }
+   File(out,"classes.jar").writeBytes(read("classes.jar"))
+   for (name in listOf("libmoonshine-jni.so","libmoonshine.so","libonnxruntime.so")) {
+    val bytes = read("jni/arm64-v8a/$name")
+    var matches=0
+    for (i in 0..bytes.size-old.size) if (bytes[i]==old[0] && old.indices.all { j -> bytes[i+j]==old[j] }) {
+     renamed.copyInto(bytes,i);matches++
+    }
+    if(name!="libmoonshine-jni.so") check(matches>0) { "Moonshine ORT ABI changed" }
+    File(libs,if(name=="libonnxruntime.so") "libmoonort_123.so" else name).writeBytes(bytes)
+   }
+  }
+ }
+}
+android.sourceSets.getByName("main").jniLibs.srcDir(moonshineOutput.map { it.dir("jni") })
+dependencies {
+ implementation(files(moonshineJar).builtBy(prepareMoonshine))
+ implementation("org.apache.commons:commons-compress:1.27.1")
+}
+tasks.named("preBuild") { dependsOn(prepareMoonshine) }

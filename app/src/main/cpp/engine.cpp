@@ -949,3 +949,60 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_whisperstudio_NativeEngine_spe
  env->ReleaseStringUTFChars(vad_model, vad_path);
  return result;
 }
+
+// Segmentation shared by the optional recognizers. It uses the same Silero input and
+// media clock as the GGML engine and reads only the mapped PCM plus model windows.
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_whisperstudio_NativeEngine_modelWindows(
+    JNIEnv *env,jobject,jstring pcm,jstring vad_path,jint sensitivity,jlong resume,jint max_seconds,jlongArray ranges) {
+ const char *path=env->GetStringUTFChars(pcm,nullptr);
+ const char *vad=env->GetStringUTFChars(vad_path,nullptr);
+ jlongArray result=nullptr;
+ try {
+  Mapping audio(path);
+  const size_t total=audio.bytes/4, maximum=static_cast<size_t>(std::clamp<int>(max_seconds,3,20))*16000;
+  const auto from=std::min(total,static_cast<size_t>(std::max<jlong>(resume,0))*16);
+  std::vector<studio::SpeechWindow> windows;
+  if(ranges) {
+   std::vector<jlong> times(static_cast<size_t>(env->GetArrayLength(ranges)));
+   env->GetLongArrayRegion(ranges,0,static_cast<jsize>(times.size()),times.data());
+   for(size_t i=0;i+1<times.size();i+=2) {
+    const auto a=std::min(total,static_cast<size_t>(std::max<jlong>(times[i],0))*16);
+    const auto z=std::min(total,static_cast<size_t>(std::max<jlong>(times[i+1],0))*16);
+    if(z>a+1600) windows.push_back({a,z,true});
+   }
+   if(windows.empty()) throw std::runtime_error("Selected range is outside the audio");
+  } else if(*vad) {
+   auto detector=studio::load_vad(vad,2);
+   auto map=studio::map_speech(detector.get(),audio.data,total,sensitivity,cancelled,[](int){});
+   if(map) {
+    auto regions=studio::hybrid_activity(audio.data,total,map->probabilities,cancelled);
+    regions.insert(regions.end(),map->padded.begin(),map->padded.end());
+    windows=studio::pack_windows(audio.data,total,studio::merge_ranges(std::move(regions),0),3200,8000,maximum);
+   } else windows.push_back({from,total,true});
+  } else windows.push_back({from,total,true});
+  if(cancelled) throw std::runtime_error("Cancelled");
+  std::vector<jlong> values;
+  for(const auto &window:windows) {
+   for(size_t a=std::max(from,window.start); a+1600<window.end;) {
+    auto z=std::min(a+maximum,window.end);
+    if(z<window.end) z=std::max(a+maximum/2,studio::quietest_point(audio.data,z-16000,z));
+    values.push_back(static_cast<jlong>(a/16));values.push_back(static_cast<jlong>(z/16));a=z;
+   }
+  }
+  result=env->NewLongArray(static_cast<jsize>(values.size()));
+  if(result && !values.empty()) env->SetLongArrayRegion(result,0,static_cast<jsize>(values.size()),values.data());
+ } catch(const std::exception &e) {
+  if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),e.what());
+ }
+ env->ReleaseStringUTFChars(pcm,path);env->ReleaseStringUTFChars(vad_path,vad);
+ return result;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_prepareModelWindow(JNIEnv *env,jobject,jfloatArray data,jint flags) {
+ if(!(flags&studio::EnhanceMask)) return;
+ std::vector<float> samples(static_cast<size_t>(env->GetArrayLength(data)));
+ env->GetFloatArrayRegion(data,0,static_cast<jsize>(samples.size()),samples.data());
+ const auto profile=(flags&studio::EnhanceDenoise) ? studio::quiet_noise_profile(samples.data(),samples.size()) : std::vector<float>{};
+ studio::enhance(samples,(flags&studio::EnhanceMask) | ((flags&128) ? studio::EnhanceStrong:0),profile);
+ env->SetFloatArrayRegion(data,0,static_cast<jsize>(samples.size()),samples.data());
+}

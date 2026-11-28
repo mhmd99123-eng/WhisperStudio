@@ -60,7 +60,7 @@ class TranscriptionService : Service() {
         private const val CHANNEL = "transcription"
         private const val DONE_CHANNEL = "transcription_done"
         private const val NOTIFICATION_ID = 1
-        private val engineLock = Mutex()
+        internal val engineLock = Mutex()
         private val engineCancellationLock = Any()
     }
 
@@ -183,7 +183,7 @@ class TranscriptionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!speakersOnly && !bench && (source == null || modelName.isBlank() || !model.isFile)) {
+        if (!speakersOnly && !bench && (source == null || modelName.isBlank() || modelName !in Models.files.value)) {
             Sessions.update { it.copy(status = "اختر ملفاً ونموذجاً مثبتاً أولاً") }
             stopSelf()
             return START_NOT_STICKY
@@ -457,7 +457,7 @@ class TranscriptionService : Service() {
                 runCatching { contentResolver.openFileDescriptor(uri,"r") }.getOrNull() else null
             try {
                 withEngine {
-                    NativeEngine.recoverySource(cached.absolutePath,inputFd?.fd ?: -1,AudioTracks.selected(this,uri))
+                    if(ModernCatalog.get(model.name)==null) NativeEngine.recoverySource(cached.absolutePath,inputFd?.fd ?: -1,AudioTracks.selected(this,uri))
                     infer(run,model,speech)
                 }
             } finally { inputFd?.close() }
@@ -540,8 +540,7 @@ class TranscriptionService : Service() {
         etaOrigin = -1L
         try {
             withEngine {
-                NativeEngine.limitNext(wallMs)
-                infer(Sessions.state.value.copy(selectedModel=file, options=session.options.copy(translate=false)), File(Models.directory,file),speech)
+                infer(Sessions.state.value.copy(selectedModel=file, options=session.options.copy(translate=false)), File(Models.directory,file),speech,wallMs)
             }
             emitRefined(final = !cancelled.get())
             smartNote = "المراجعة · ${Models.label(file)} · $suggested اقتراح ضمن الميزانية."
@@ -625,11 +624,10 @@ class TranscriptionService : Service() {
             val input=if(flags==0) pcm else prepared
             val offset=if(flags==0) 0 else shift
             withEngine {
-                NativeEngine.captureNext(base.path)
-                NativeEngine.transcribe(File(Models.directory,file).absolutePath,input.absolutePath,detector,o.gpu,false,o.sensitivity,flags,o.quality,
+                runRecognizer(File(Models.directory,file).absolutePath,input.absolutePath,detector,o.gpu,false,o.sensitivity,flags,o.quality,
                     if(Models.isEnglishOnly(file)) "en" else o.language,o.threads,o.maxChars,o.lines,o.snap,false,0L,false,o.prompt,
                     o.languages.joinToString(","),longArrayOf(from-offset,to-offset),
-                    object : NativeEngine.Callback {
+                    trace=base,callback=object : NativeEngine.Callback {
                         override fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                             words += Speakers.words(utf8.toString(Charsets.UTF_8)).size
                             confidence.forEach { total += it; count++ }
@@ -668,7 +666,7 @@ class TranscriptionService : Service() {
             input.readFully(bytes)
             clip.writeBytes(bytes)
         }
-        val models = Models.files.value.filter { File(Models.directory, it).isFile }.sortedBy { File(Models.directory, it).length() }
+        val models = Models.files.value.sortedBy { ModernCatalog.get(it)?.size ?: File(Models.directory,it).length() }
         val parts=if(benchmarkSuite) assets.open("benchmark/reference.json").bufferedReader().use { reader ->
             val refs=org.json.JSONArray(reader.readText())
             (0 until refs.length()).map { k -> refs.getJSONObject(k).let { RecognitionScore.Part(it.getString("label"),it.getLong("start"),it.getLong("end"),it.getString("text")) } }
@@ -684,7 +682,6 @@ class TranscriptionService : Service() {
                 val label = "اختبار السرعة ${i + 1}/${models.size} · ${Models.label(name)}"
                 val started = SystemClock.elapsedRealtime()
                 var running = -1L
-                val text = StringBuilder()
                 val timed=ArrayList<RecognitionScore.Word>()
                 val primary=ArrayList<Cue>()
                 val extra=ArrayList<Gap>()
@@ -693,14 +690,12 @@ class TranscriptionService : Service() {
                 var failure = ""
                 try {
                     withEngine {
-                        NativeEngine.transcribe(File(Models.directory, name).absolutePath, clip.absolutePath, detector, o.gpu, o.vad, o.sensitivity, o.engineFlags(gaps=Models.isParakeet(name)), o.quality,
+                        runRecognizer(File(Models.directory, name).absolutePath, clip.absolutePath, detector, o.gpu, o.vad, o.sensitivity, o.engineFlags(gaps=Models.isParakeet(name)), o.quality,
                             if (Models.isEnglishOnly(name)) "en" else o.language, o.threads, o.maxChars, o.lines, o.snap, o.quality>0 && o.vad && o.secondPass, 0L, false, o.prompt,
                             if (Models.isEnglishOnly(name)) "" else o.languages.joinToString(","), null,
-                            object : NativeEngine.Callback {
+                            callback=object : NativeEngine.Callback {
                                 override fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
-                                    if (text.isNotEmpty()) text.append(' ')
                                     val line=utf8.toString(Charsets.UTF_8).trim()
-                                    text.append(line)
                                     val tokens=Speakers.words(line)
                                     primary+=Cue(startMs=start,endMs=end,text=line,words=if(wordTimes.size==tokens.size*2) wordTimes.map { (it-start).toInt().coerceAtLeast(0) } else emptyList())
                                     if(wordTimes.size==tokens.size*2) tokens.forEachIndexed { k,w -> timed+=RecognitionScore.Word(wordTimes[k*2].toLong(),wordTimes[k*2+1].toLong(),w) }
@@ -725,28 +720,46 @@ class TranscriptionService : Service() {
                 checkCancellation()
                 val ended = SystemClock.elapsedRealtime()
                 if (running < 0) running = ended
+                val chronological=primary.sortedBy { it.startMs }.joinToString(" ") { it.text }
                 val details=buildList {
                     add("RTF شامل التجهيز "+String.format(java.util.Locale.US,"%.3f",(ended-started).toDouble()/audioMs.coerceAtLeast(1)))
                     add("التجهيز ${running-started} ms · القراءة ${ended-running} ms · منها الاستعادة ${if(recovery>=0) ended-recovery else 0} ms")
                     add("ذاكرة مرصودة ${peak/1048576} MiB · حالة الحرارة ${getSystemService(PowerManager::class.java).currentThermalStatus}")
                     if(parts.isNotEmpty()) {
                         val ref=parts.joinToString(" "){it.reference}
-                        add("النص الأساسي · "+RecognitionScore.report(ref,text.toString()))
+                        add("النص الأساسي · "+RecognitionScore.report(ref,chronological))
                         val accepted=primary.toMutableList()
                         for(g in Gaps.suggestions(primary,extra,o.maxChars,o.lines)) {
                             accepted.removeAll(Refine.inside(accepted,g.start,g.end).toSet()); accepted.addAll(g.cues)
                         }
                         add("مع كل اقتراحات الاستعادة · "+RecognitionScore.report(ref,accepted.sortedBy { it.startMs }.joinToString(" ") { it.text }))
-                        add(RecognitionScore.suite(parts,timed))
+                        if(timed.isNotEmpty()) add(RecognitionScore.suite(parts,timed))
+                        else add("هذا المحرك يعطي توقيت المقطع. القياس لكل كلمة غير متاح لهذا التشغيل.")
                     }
                 }.joinToString("\n")
-                Bench.add(this,BenchResult(name,running-started,ended-running,audioMs,text.toString(),failure,details))
+                Bench.add(this,BenchResult(name,running-started,ended-running,audioMs,chronological,failure,details))
             }
         } finally { clip.delete() }
     }
 
+    private fun runRecognizer(model: String,pcm: String,detector: String,gpu: Boolean,vad: Boolean,sensitivity: Int,
+                              flags: Int,quality: Int,language: String,threads: Int,maxChars: Int,lines: Int,snap: Boolean,
+                              second: Boolean,resume: Long,translate: Boolean,prompt: String,languages: String,ranges: LongArray?,
+                              wallMs: Long=0,trace: File?=null,callback: NativeEngine.Callback) {
+        val file=File(model)
+        if(ModernCatalog.get(file.name)!=null) {
+            ModernAsr.transcribe(file,File(pcm),if(vad) detector else "",sensitivity,flags,threads,maxChars,lines,
+                resume,ranges,wallMs,trace,cancelled::get,callback)
+        } else {
+            if(trace!=null) NativeEngine.captureNext(trace.path)
+            if(wallMs>0) NativeEngine.limitNext(wallMs)
+            NativeEngine.transcribe(model,pcm,detector,gpu,vad,sensitivity,flags,quality,language,threads,maxChars,lines,snap,
+                second,resume,translate,prompt,languages,ranges,callback)
+        }
+    }
+
     private var recoveryElapsedMs=0L
-    private fun infer(session: StudioState, model: File, pcm: File) {
+    private fun infer(session: StudioState, model: File, pcm: File, wallMs: Long=0) {
         val settings = session.options
         val detector = if (settings.vad) {
             runCatching { provisionDetector() }.getOrDefault("")
@@ -759,7 +772,7 @@ class TranscriptionService : Service() {
             batch.clear()
         }
         try {
-            NativeEngine.transcribe(
+            runRecognizer(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
                 settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else if(settings.language in setOf("multi","auto")) "multi" else settings.language,
@@ -767,7 +780,7 @@ class TranscriptionService : Service() {
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
                 if (Models.isEnglishOnly(session.selectedModel)) "" else settings.languages.joinToString(","),
                 ranges?.let { r -> LongArray(r.size) { r[it] - offsetMs } },
-                object : NativeEngine.Callback {
+                wallMs=wallMs,callback=object : NativeEngine.Callback {
                     override fun onSegment(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val start = clipStart + offsetMs; val end = clipEnd + offsetMs
                         val raw = utf8.toString(Charsets.UTF_8).trim()

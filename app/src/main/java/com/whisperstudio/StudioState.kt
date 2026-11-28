@@ -697,6 +697,8 @@ object NativeEngine {
   * level and background (dBFS), louder-than-background share; null on failure. */
  external fun speechStats(pcm: String, vadModel: String, fromMs: Long, toMs: Long): FloatArray?
  external fun limitNext(milliseconds: Long)
+ external fun modelWindows(pcm: String, vad: String, sensitivity: Int, resume: Long, seconds: Int, ranges: LongArray?): LongArray
+ external fun prepareModelWindow(samples: FloatArray, flags: Int)
  external fun recoverySource(path: String, fd: Int, ordinal: Int)
  external fun captureNext(path: String)
  external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)

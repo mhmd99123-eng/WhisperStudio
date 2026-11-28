@@ -2313,7 +2313,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val assistants by Models.assistants.collectAsStateWithLifecycle()
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
- val specs=Models.catalog+files.filter { f->Models.catalog.none {it.file==f} }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
+ val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
   assistants.filter { f->Models.catalog.none {it.file==f} }.map { ModelSpec(it,it.removeSuffix(".gguf"),"محلي",ModelGroup.Assistant) }
  LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
   item { BatteryBanner() }
@@ -2362,7 +2362,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
          Button(onClick={ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) } }){Text("تنزيل بالمتصفح")}
          OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد الملف")}
         }
-       } else if(m.url!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
+       } else if(m.url!=null || ModernCatalog.get(m.file)!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
       }
      }
     }
@@ -2438,7 +2438,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     }
    }
    if(Models.isParakeet(s.selectedModel)) {
-    Hint("يكتب Ultra الكلام بلغته الأصلية. العربية تحتاج نموذج Whisper متعدد اللغات.")
+    Hint("يكتب Ultra الكلام بلغته الأصلية. يمكن اختيار Qwen3-ASR أو نموذج Whisper متعدد اللغات للعربية.")
     Toggle(Gaps.LABEL,GAP_HINT,o.gapFill,enabled) { v -> set { it.copy(gapFill=v) } }
    }
    val fixed=o.language !in setOf("auto","multi")
@@ -2466,7 +2466,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("اختيار") }
    }
    Hint(if(Models.isParakeet(s.selectedModel)) "Ultra يدعم 25 لغة أوروبية. تصنيف النص تقديري ويترك الكلام القصير دون لغة. لا يوفر مفكّكه قفل لغة. استخدم Whisper للقفل الصوتي." else "تُكتشف اللغة لكل نافذة. اللغة المفضلة ترجّح نتيجة متقاربة وتبقى اللغات الأخرى متاحة.")
-   Toggle("ترجمة إلى الإنجليزية","يكتب الترجمة الإنجليزية بدل النص الأصلي. نماذج Turbo ضعيفة في الترجمة؛ استخدم Small أو Medium أو Large v3.",o.translate,enabled) { v -> set { it.copy(translate=v) } }
+   if(ModernCatalog.get(s.selectedModel)==null) Toggle("ترجمة إلى الإنجليزية","يكتب الترجمة الإنجليزية بدل النص الأصلي. نماذج Turbo ضعيفة في الترجمة؛ استخدم Small أو Medium أو Large v3.",o.translate,enabled) { v -> set { it.copy(translate=v) } }
    OutlinedTextField(value=o.prompt,onValueChange={ v -> set { it.copy(prompt=v.take(300)) } },enabled=enabled,
     label={Text("أسماء ومصطلحات (اختياري)")},placeholder={Text("مثال: WhisperStudio، Samsung، سمو الأمير…")},
     supportingText={Text("يساعد النموذج يكتب الأسماء والمصطلحات صح. اكتب كلمات قليلة مفصولة بفواصل.")},
@@ -2488,6 +2488,11 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      }
     }
     Toggle("السماح بنموذج احتياطي مثبت","يراجع الفجوات والأسطر المشكوك فيها محلياً حسب الميزانية.",o.smart,enabled && o.quality>0) { v -> set { it.copy(smart=v) } }
+    if(o.smart && Models.isParakeet(s.selectedModel) && ModernCatalog.QWEN in files) {
+     FilterChip(selected=o.smartModel==ModernCatalog.QWEN,enabled=enabled,onClick={
+      set { it.copy(smartModel=if(it.smartModel==ModernCatalog.QWEN) "" else ModernCatalog.QWEN) }
+     },label={Text("Qwen3-ASR للمقاطع الصعبة")})
+    }
    }
    Hint(if(Models.isParakeet(s.selectedModel)) when(o.quality) {
     0 -> "قراءة أساسية واحدة على المعالج."

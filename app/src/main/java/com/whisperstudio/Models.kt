@@ -6,13 +6,16 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import java.io.*
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 enum class ModelGroup(val title: String, val note: String) {
  Multilingual("متعددة اللغات", "عربي، روسي، إنجليزي و99 لغة. اختر اللغة من الإعدادات أو اتركها تلقائية."),
+ Modern("نماذج إضافية محلية", "التحميل اختياري. كل نموذج يقرأ الصوت على الجهاز بعد تثبيت ملفاته."),
  Parakeet("Parakeet · NVIDIA", "محرك مختلف عن Whisper: أسرع بكثير، ويعطي توقيت كل كلمة من النموذج نفسه، وما يكتب كلام من الصمت. للإنجليزي والروسي و23 لغة أوروبية، بدون العربي. ما يترجم وما يستخدم قائمة الأسماء."),
  Tuned("مُحسّنة للغة معيّنة", "نماذج مجتمعية مدرّبة على لغة واحدة. مصدرها مرآة مجتمعية، لذا لا توجد بصمة SHA-256 مثبّتة مسبقاً."),
  English("إنجليزي فقط", "أسرع قليلاً وأدق للإنجليزي، لكنها لا تفهم العربية أو الروسية."),
@@ -57,9 +60,9 @@ object Models {
   // Moondream's post-train of v3 (same architecture), converted with whisper.cpp's own Parakeet
   // converter (which reproduces ggml-org's v3 file byte for byte) and quantized to Q8_0.
   ModelSpec("ggml-parakeet-ultra-q8_0.bin","Parakeet Ultra · Q8","~669 MB",ModelGroup.Parakeet,
-   "نسخة مطوّرة من Parakeet v3 (Moondream) بنفس السرعة. في اختباري: أخطاء أقل في الكلام الواضح والواطي والبعيد والضجيج والموسيقى، ومثله تقريباً مع الريح. ينزل من صفحة التطبيق في GitHub بالمتصفح، ثم «استيراد». (CC-BY-4.0)",
+   "نسخة مطوّرة من Parakeet v3 (Moondream) بنفس السرعة. في اختباري: أخطاء أقل في الكلام الواضح والواطي والبعيد والضجيج والموسيقى، ومثله تقريباً مع الريح. يمكن تنزيله داخل التطبيق. (CC-BY-4.0)",
    "https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/ggml-parakeet-ultra-q8_0.bin",
-   "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2", recommended = true, browser = true),
+   "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2", recommended = true),
   official("ggml-tiny.en-q5_1.bin","Tiny.en","~32 MB",ModelGroup.English,"c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"),
   official("ggml-base.en-q5_1.bin","Base.en","~57 MB",ModelGroup.English,"4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"),
   official("ggml-small.en-q5_1.bin","Small.en","~190 MB",ModelGroup.English,"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"),
@@ -70,8 +73,8 @@ object Models {
  )
  /** Language models (GGUF) for the assistant, never offered as transcription models. */
  fun isAssistant(file: String) = file.endsWith(".gguf")
- fun spec(file: String) = catalog.firstOrNull { it.file == file }
- fun isEnglishOnly(file: String) = Regex("""\.en[-.]""").containsMatchIn(file)
+ fun spec(file: String) = catalog.firstOrNull { it.file == file } ?: ModernCatalog.get(file)?.spec
+ fun isEnglishOnly(file: String) = file==ModernCatalog.MOON_EN || Regex("""\.en[-.]""").containsMatchIn(file)
  /** Parakeet (NVIDIA TDT) files run on their own engine. */
  fun isParakeet(file: String) = file.contains("parakeet")
  /** Languages Parakeet TDT v3 understands (it picks among them itself). */
@@ -86,6 +89,7 @@ object Models {
   * Turbo installed; null when it is missing or is the model of the run itself. */
  const val ULTRA = "ggml-parakeet-ultra-q8_0.bin"
  fun multilingualFallback(o: Options): String? {
+  if (o.smartModel==ModernCatalog.QWEN && ModernCatalog.QWEN in files.value) return ModernCatalog.QWEN
   val candidates = files.value.filter { !isParakeet(it) && !isEnglishOnly(it) && spec(it)?.language == null && spec(it)?.group == ModelGroup.Multilingual }
   return o.smartModel.takeIf { it in candidates } ?: candidates.firstOrNull { it.contains("small") } ?: candidates.minByOrNull { File(directory,it).length() }
  }
@@ -114,12 +118,13 @@ object Models {
  fun init(c: Application) {
   context=c
   // Download parts are kept so an interrupted download resumes; imports restart.
-  directory.listFiles()?.filter { it.name.endsWith(".import") }?.forEach { it.delete() }
+  directory.listFiles()?.filter { it.name.endsWith(".import") || it.name.endsWith(".pack-part") }?.forEach { it.deleteRecursively() }
   refresh()
   if (Sessions.state.value.selectedModel.isBlank() && ULTRA in files.value) select(ULTRA)
  }
  fun refresh() {
-  local.value=directory.listFiles()?.filter { it.extension=="bin" }?.map { it.name }?.sorted()?:emptyList()
+  local.value=directory.listFiles()?.filter { (it.isFile && it.extension=="bin") || ModernCatalog.get(it.name)?.installed(it)==true }
+   ?.map { it.name }?.sorted() ?: emptyList()
   languageModels.value=directory.listFiles()?.filter { it.extension=="gguf" }?.map { it.name }?.sorted()?:emptyList()
  }
  /** Bytes already on disk from an interrupted download. */
@@ -134,7 +139,9 @@ object Models {
  fun delete(name: String) {
   if(Sessions.state.value.running) return
   require(File(name).name==name)
-  cancel(name); File(directory,name).delete(); partFile(name).delete(); stateFile(name).delete(); refresh()
+  cancel(name)
+  if(ModernCatalog.get(name)!=null) File(directory,name).deleteRecursively() else File(directory,name).delete()
+  partFile(name).delete(); stateFile(name).delete(); refresh()
   mutable.update { it - name }
   if(Sessions.state.value.selectedModel==name) Sessions.update { it.copy(selectedModel="") }
  }
@@ -179,7 +186,105 @@ object Models {
   * speed); each segment resumes on its own after a drop, and progress is
   * persisted so even a killed app continues where it stopped. The whole file is
   * hashed at the end. Servers without Range support fall back to one stream. */
- fun download(spec: ModelSpec) = launch(spec.file, partFile(spec.file), keepPart = true) { part ->
+ fun download(spec: ModelSpec) {
+  val pack=ModernCatalog.get(spec.file)
+  if(pack==null) downloadSingle(spec) else downloadPack(pack)
+ }
+
+ private fun downloadPack(pack: ModernCatalog.Pack) {
+  val key=pack.spec.file
+  if(jobs[key]?.isActive==true || pack.installed(File(directory,key))) return
+  val staging=File(directory,"$key.pack-part")
+  state(key,ModelTransfer(message="جارٍ البدء",busy=true))
+  DownloadService.start(context)
+  val job=scope.launch(start=CoroutineStart.LAZY) {
+   try {
+    staging.deleteRecursively()
+    check(staging.mkdirs()) { "تعذّر تجهيز مساحة النموذج" }
+    val needs=pack.size + if(pack.contents.isNotEmpty()) 1_100_000_000L else 0L
+    require(directory.usableSpace>needs) { "المساحة المتاحة غير كافية لتنزيل النموذج وفكّه" }
+    var downloaded=0L
+    for(asset in pack.assets) {
+     ensureActive()
+     val dest=File(staging,asset.path)
+     val digest=java.security.MessageDigest.getInstance("SHA-256")
+     var consumed=0L
+     var last=-1
+     val connection=URI(asset.url).toURL().openConnection() as HttpURLConnection
+     connection.connectTimeout=25_000;connection.readTimeout=40_000
+     connection.setRequestProperty("User-Agent","WhisperStudio/2.33 Android")
+     connections[key]=connection
+     try {
+      connection.inputStream.buffered().use { input -> dest.outputStream().buffered().use { out ->
+       val buffer=ByteArray(256*1024)
+       while(true) {
+        ensureActive()
+        val n=input.read(buffer)
+        if(n<0) break
+        consumed+=n
+        require(consumed<=asset.bytes) { "حجم الملف أكبر من المتوقع" }
+        digest.update(buffer,0,n);out.write(buffer,0,n)
+        val percent=((downloaded+consumed)*100/pack.size).toInt()
+        if(percent!=last) { last=percent;state(key,ModelTransfer(percent/100f,"تنزيل · $percent%",true)) }
+       }
+      } }
+     } finally { connections.remove(key);connection.disconnect() }
+     val sha=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+     require(consumed==asset.bytes && sha==asset.sha) { "تعذّر التحقق من ${asset.path}" }
+     downloaded+=consumed
+    }
+    if(pack.contents.isNotEmpty()) {
+     state(key,ModelTransfer(1f,"فك الحزمة والتحقق منها",true))
+     val archive=File(staging,pack.assets.single().path)
+     val written=mutableSetOf<String>()
+     val bz=org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream(archive.inputStream().buffered())
+     org.apache.commons.compress.archivers.tar.TarArchiveInputStream(bz).use { input ->
+      while(true) {
+       ensureActive()
+       val entry=input.nextEntry ?: break
+       val name=entry.name.substringAfter('/')
+       if(name !in pack.contents || !entry.isFile || !written.add(name)) continue
+       val dest=File(staging,name)
+       dest.parentFile?.mkdirs()
+       dest.outputStream().buffered().use { out ->
+        val buffer=ByteArray(256*1024)
+        while(true) { ensureActive();val n=input.read(buffer);if(n<0) break;out.write(buffer,0,n) }
+       }
+      }
+     }
+     check(written==pack.contents) { "ملفات الحزمة ناقصة" }
+     archive.delete()
+    }
+    state(key,ModelTransfer(1f,"اختبار تشغيل النموذج على جهازك",true))
+    TranscriptionService.engineLock.withLock {
+     ensureActive()
+     val memory=android.app.ActivityManager.MemoryInfo().also {
+      context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it)
+     }
+     require(!memory.lowMemory) { "الذاكرة منخفضة. أغلق التطبيقات الأخرى وأعد المحاولة." }
+     ModernAsr.validate(key,staging,context.assets)
+    }
+    ensureActive()
+    File(staging,".verified").writeText(pack.assets.joinToString("\n"){ it.sha })
+    val installed=File(directory,key)
+    if(installed.isDirectory && !pack.installed(installed)) installed.deleteRecursively()
+    check(staging.renameTo(installed)) { "تعذّر تثبيت ملفات النموذج" }
+    refresh()
+    state(key,ModelTransfer(1f,"جاهز",false))
+   } catch(e: CancellationException) {
+    state(key,ModelTransfer(message="أُلغي"))
+   } catch(e: LinkageError) {
+    state(key,ModelTransfer(message="مكتبة النموذج غير متوافقة مع هذا الجهاز"))
+   } catch(e: Exception) {
+    state(key,ModelTransfer(message=if(isActive) e.message ?: "فشل التنزيل" else "أُلغي"))
+   } finally {
+    staging.deleteRecursively();jobs.remove(key);connections.remove(key)?.disconnect()
+   }
+  }
+  jobs[key]=job;job.start()
+ }
+
+ private fun downloadSingle(spec: ModelSpec) = launch(spec.file, partFile(spec.file), keepPart = true) { part ->
   val url=requireNotNull(spec.url) { "لا يوجد مصدر للتنزيل" }
   state(spec.file,ModelTransfer(progressOf(spec.file),"الاتصال بالخادم…",true))
   val total=retrying(spec.file) { probe(url, spec.file) }
