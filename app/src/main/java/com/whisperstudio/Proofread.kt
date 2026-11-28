@@ -203,6 +203,17 @@ object Refine {
   return a.coerceAtLeast(0L) to b
  }
 
+ /** Use the same 500 ms merge as the native engine so a decode window becomes one suggestion. */
+ fun missedRanges(missed: List<Missed>, cues: List<Cue>, contextMs: Long): LongArray {
+  val ranges = missed.map { cover(cues, it.startMs - contextMs, it.endMs + contextMs) }.sortedBy { it.first }
+  val merged = ArrayList<Long>()
+  for ((start, end) in ranges) {
+   if (merged.isNotEmpty() && start - merged.last() <= 500L) merged[merged.lastIndex] = maxOf(merged.last(), end)
+   else { merged += start; merged += end }
+  }
+  return merged.toLongArray()
+ }
+
  /** New cues without the repetition a large model sometimes adds on a short clip: a cue
   * that says its sentence twice, or a cue that repeats the one before it. */
  fun clean(fresh: List<Cue>): List<Cue> {

@@ -47,6 +47,8 @@ class TranscriptionService : Service() {
          * was missed: decoded with care, with its own [EXTRA_BOOST] / [EXTRA_NOISE]. */
         const val EXTRA_REGION = "region"
         const val EXTRA_BOOST = "boost"
+        const val EXTRA_MISSED_BATCH = "missed_batch"
+        const val MISSED_BATCH_LABEL = "تفريغ الكلام المحتمل"
         const val EXTRA_NOISE = "noise"
         /** Speed test: every installed model on the same 30 s of the open file. */
         const val EXTRA_BENCH = "bench"
@@ -97,6 +99,7 @@ class TranscriptionService : Service() {
     /** The run was started for [ranges] (refinement or a picked stretch), not a whole file. */
     private var refineRun = false
     private var region = false
+    private var missedBatch = false
     private var regionBoost = false
     private var regionNoise = 0
     private var bench = false
@@ -127,7 +130,7 @@ class TranscriptionService : Service() {
             if (worker == null) stopSelf() else requestCancellation()
             return START_NOT_STICKY
         }
-        if (worker != null) return START_STICKY
+        if (worker != null) return if (missedBatch) START_NOT_STICKY else START_STICKY
 
         // A null intent means Android killed the process mid-run and restarted this
         // sticky service: continue automatically from the last saved cue (limited,
@@ -152,6 +155,7 @@ class TranscriptionService : Service() {
         ranges = intent?.getLongArrayExtra(EXTRA_RANGES)?.takeIf { it.size >= 2 }
         refineRun = ranges != null
         region = refineRun && intent?.getBooleanExtra(EXTRA_REGION, false) == true
+        missedBatch = region && intent?.getBooleanExtra(EXTRA_MISSED_BATCH, false) == true
         regionBoost = intent?.getBooleanExtra(EXTRA_BOOST, true) == true
         focus = intent?.getStringExtra(EXTRA_FOCUS)?.takeIf { refineRun && !region }
         keep = intent?.getLongArrayExtra(EXTRA_KEEP)?.takeIf { focus != null && it.size == 2 }
@@ -216,6 +220,7 @@ class TranscriptionService : Service() {
                 speakersOnly -> it.copy(running = true, progress = 0, report = null, status = "تمييز المتحدثين")
                 bench -> it.copy(running = true, progress = 0, report = null, status = "اختبار السرعة · تجهيز المقطع")
                 diagnose != null -> it.copy(running = true, progress = 0, report = null, status = "تشخيص الجزء ${Srt.time(diagnose!![0])}")
+                missedBatch -> it.copy(running = true, progress = 0, status = "$MISSED_BATCH_LABEL · تجهيز المقاطع")
                 region -> it.copy(running = true, progress = 0, report = null, status = "تفريغ الجزء ${Srt.time(ranges!![0])} · ${Models.label(modelName)}")
                 focus != null -> it.copy(running = true, progress = 0, status = "${Models.label(modelName)} يقرأ السطر")
                 ranges != null -> it.copy(running = true, progress = 0, report = null, status = "تحسين ${ranges!!.size / 2} جزء · ${Models.label(modelName)}")
@@ -271,6 +276,13 @@ class TranscriptionService : Service() {
                             diagnose != null && cancelled.get() -> it.copy(running = false, status = "أُلغي التشخيص", resumeMs = resume)
                             diagnose != null && error != null -> it.copy(running = false, status = "تعذّر التشخيص: ${error.message.orEmpty()}", resumeMs = resume)
                             diagnose != null -> it.copy(running = false, progress = 100, resumeMs = resume, status = "التشخيص جاهز", report = diagnosisReport)
+                            missedBatch -> it.copy(running = false, resumeMs = resume, progress = if (error == null && !cancelled.get()) 100 else it.progress,
+                                status = "$MISSED_BATCH_LABEL · " + when {
+                                    cancelled.get() -> "أُوقف · $suggested اقتراح للمراجعة"
+                                    error != null -> "تعذّر الإكمال · ${error.message.orEmpty()}"
+                                    suggested > 0 -> "$suggested اقتراح للمراجعة"
+                                    else -> "ما ظهر اقتراح جديد"
+                                })
                             region && cancelled.get() -> it.copy(running = false, status = "أُلغي تفريغ الجزء", resumeMs = resume)
                             region && error != null -> it.copy(running = false, status = "فشل تفريغ الجزء: ${error.message.orEmpty()}", resumeMs = resume)
                             region -> it.copy(running = false, progress = 100, resumeMs = resume, status = when {
@@ -324,7 +336,7 @@ class TranscriptionService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return if (missedBatch) START_NOT_STICKY else START_STICKY
     }
 
     /** Suggestions for re-transcribed stretches that are done: those before the newest cue
@@ -441,14 +453,15 @@ class TranscriptionService : Service() {
             if (bench) { runBench(session, cached); return }
             diagnose?.let { runDiagnosis(session, cached, it); return }
             // A picked stretch uses its own audio preparation.
-            val run = if (region) session.copy(options = session.options.copy(boost = regionBoost, noise = regionNoise)) else session
+            val run = if (region) session.copy(options = session.options.copy(boost = regionBoost, noise = regionNoise,
+                vad = session.options.vad && !missedBatch)) else session
             val o = run.options
             // Dialogue from the centre channel first (same timeline), then the noise choice on it.
             val voice = if (o.dialogue) dialogueAudio(uri, cached) ?: cached else cached
             val speech = when {
                 o.noise != 2 -> voice
                 // AI clean-up of one stretch: only that piece (unless the whole file is already cleaned).
-                region && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.threads(o.threads))
+                region && !missedBatch && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.threads(o.threads))
                 else -> aiCleaned(voice, Cpu.threads(o.threads))
             }
             holesFound.clear()
@@ -884,7 +897,8 @@ class TranscriptionService : Service() {
         val shown = lo + percent.coerceIn(0, 100) * (hi - lo) / 100
         Sessions.update {
             val progress = maxOf(it.progress, shown)
-            if (it.progress == progress && it.status == message) it else it.copy(progress = progress, status = message)
+            val status = if (missedBatch) "$MISSED_BATCH_LABEL · $message" else message
+            if (it.progress == progress && it.status == status) it else it.copy(progress = progress, status = status)
         }
         val now = SystemClock.elapsedRealtime()
         if (now - lastNotificationMs >= 1000 &&

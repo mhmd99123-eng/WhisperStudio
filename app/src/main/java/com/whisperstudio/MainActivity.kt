@@ -710,14 +710,14 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
  * [bench]: speed test of every installed model. */
 private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
                   region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false,
-                  focus: String? = null, keep: LongArray? = null, benchmarkSuite: Boolean = false) {
+                  focus: String? = null, keep: LongArray? = null, benchmarkSuite: Boolean = false, missedBatch: Boolean = false) {
  if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
  val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
   .putExtra(TranscriptionService.EXTRA_BENCH, bench).putExtra("benchmarkSuite",benchmarkSuite)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
   .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
-  .putExtra(TranscriptionService.EXTRA_DIAGNOSE, diagnose)
+  .putExtra(TranscriptionService.EXTRA_DIAGNOSE, diagnose).putExtra(TranscriptionService.EXTRA_MISSED_BATCH, missedBatch)
  if (focus != null && keep != null) intent.putExtra(TranscriptionService.EXTRA_FOCUS, focus).putExtra(TranscriptionService.EXTRA_KEEP, keep)
  runCatching { ContextCompat.startForegroundService(context, intent) }
   .onSuccess {
@@ -980,6 +980,11 @@ private class CueTimeline(private val cues: List<Cue>) {
  // «كلام ممكن ضايع»: stretches where Silero heard speech that got no words, listened to one by
  // one on repeat; the user sends a stretch to be transcribed (a suggestion) or drops it.
  val missed = remember(s.missed, s.cues) { s.missed.filter { m -> !Missing.covered(m, s.cues) } }
+ val batchMissed = remember(missed, s.suggestions) {
+  missed.filterNot { m -> s.suggestions.any { it.isRange && it.start <= m.startMs && it.end >= m.endMs } }
+ }
+ val batchStatus = s.status.startsWith(TranscriptionService.MISSED_BATCH_LABEL)
+ val canTranscribeAll = !s.running && s.selectedModel.isNotBlank() && batchMissed.isNotEmpty()
  val missedNow = missedAt?.takeIf { it in missed }
  fun listen(m: Missed?) {
   missedAt = m
@@ -988,6 +993,13 @@ private class CueTimeline(private val cues: List<Cue>) {
   val from = (m.startMs - Missing.CONTEXT_MS).coerceAtLeast(0)
   Playback.hold.value = from to m.endMs + Missing.CONTEXT_MS
   Playback.playAt?.invoke(from)
+ }
+ fun transcribeAllMissed() {
+  if (!canTranscribeAll) return
+  val ranges = Refine.missedRanges(batchMissed, s.cues, Missing.CONTEXT_MS)
+  listen(null)
+  tools = true
+  start(context, null, ranges = ranges, model = s.selectedModel, region = true, boost = true, noise = s.options.noise, missedBatch = true)
  }
  fun missedAfter(m: Missed) = missed.firstOrNull { it != m && it.startMs >= m.startMs }
  fun nextMissed(m: Missed) { val next = missedAfter(m); listen(next); if (next == null) Toast.makeText(context, "خلصت الأماكن المشكوك فيها", Toast.LENGTH_SHORT).show() }
@@ -1012,7 +1024,8 @@ private class CueTimeline(private val cues: List<Cue>) {
     Toast.makeText(context, "يتفرّغ الجزء · النتيجة تطلع اقتراح تراجعه", Toast.LENGTH_SHORT).show()
     listen(next) },
    onDrop = { val next = missedAfter(missedNow); Sessions.dropMissed(missedNow); listen(next) },
-   onNext = { nextMissed(missedNow) }, onClose = { listen(null) })
+   onNext = { nextMissed(missedNow) }, onClose = { listen(null) },
+   onTranscribeAll = if (canTranscribeAll) ::transcribeAllMissed else null)
   if (quickCue != null) QuickReviewCard(s, quickCue, left = doubtfulCues.size, onAgain = { review(quickCue) }, onRight = { Sessions.confirm(quickCue.id); advance(quickCue) },
    onEdit = { Playback.pause?.invoke(); quickEditing = quickCue }, onNext = { advance(quickCue) }, onClose = { review(null) },
    onAsk = { model, extraBefore, extraAfter ->
@@ -1045,16 +1058,22 @@ private class CueTimeline(private val cues: List<Cue>) {
     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
     if (showTimeline) WaveTimeline(s)
     // A picked stretch (or a refinement) finished: review it right here.
-    if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    if (batchStatus) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+     Text(s.status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+     if (s.running) TextButton(onClick = { context.startService(Intent(context, TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) }) { Text("إيقاف") }
+    } else if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
      maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
-    else if (s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    if ((!s.running || s.progress == 100 && !batchStatus) && s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
      Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
      TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
     }
     if (doubtfulCues.isNotEmpty() && !s.running) OutlinedButton(onClick = { review(doubtfulCues.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: doubtfulCues.first()) },
      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
-    if (missed.isNotEmpty() && !s.running) OutlinedButton(onClick = { listen(missed.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: missed.first()) },
-     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("كلام ممكن ضايع · ${missed.size}") }
+    if (missed.isNotEmpty() && !s.running) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+     OutlinedButton(onClick = { listen(missed.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: missed.first()) },
+      modifier = Modifier.weight(1f)) { Text("كلام ممكن ضايع · ${missed.size}") }
+     Button(enabled = canTranscribeAll, onClick = ::transcribeAllMissed) { Text("فرّغ الكل") }
+    }
    }
   }
   var pulled by remember { mutableFloatStateOf(0f) }
@@ -1094,7 +1113,7 @@ private object Missing {
 /** One stretch where speech may have been missed: it plays on repeat (half a second of context
  * each side). Transcribing it sends it as a picked stretch (careful decode, whisper boost); the
  * result comes back as a suggestion. Nothing is written without the user. */
-@Composable private fun MissedCard(s: StudioState, m: Missed, left: Int, onAgain: ()->Unit, onTranscribe: ()->Unit, onDrop: ()->Unit, onNext: ()->Unit, onClose: ()->Unit) {
+@Composable private fun MissedCard(s: StudioState, m: Missed, left: Int, onAgain: ()->Unit, onTranscribe: ()->Unit, onDrop: ()->Unit, onNext: ()->Unit, onClose: ()->Unit, onTranscribeAll: (()->Unit)?) {
  val pad = PaddingValues(horizontal = 4.dp)
  Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
   Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1114,6 +1133,7 @@ private object Missing {
     OutlinedButton(onClick = onDrop, contentPadding = pad, modifier = Modifier.weight(1.2f)) { Text("ما فيه كلام") }
     OutlinedButton(onClick = onNext, contentPadding = pad, modifier = Modifier.weight(1f)) { Text("التالي") }
    }
+   if (onTranscribeAll != null) TextButton(onClick = onTranscribeAll) { Text("فرّغ الكل للمراجعة") }
   }
  }
 }

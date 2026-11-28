@@ -74,6 +74,14 @@ class ProofreadTest {
   assertEquals("x y", worst.first().text)
  }
 
+ @Test fun missedBatchKeepsDistantGapsSeparateAndReadsTouchedCuesWhole() {
+  val holes = listOf(Missed(12_000, 12_500, 0), Missed(4_900, 5_000, 0),
+   Missed(3_100, 3_500, 0), Missed(200, 700, 0))
+  val cues = listOf(Cue(startMs = 2_400, endMs = 2_750, text = "before"),
+   Cue(startMs = 5_200, endMs = 5_900, text = "after"))
+  assertArrayEquals(longArrayOf(0, 1_200, 2_400, 5_900, 11_500, 13_000), Refine.missedRanges(holes, cues, 500))
+ }
+
  @Test fun refineSuggestionOnlyWhenTheWordsChange() {
   val old = listOf(Cue(startMs = 1000, endMs = 3000, text = "عن طريق بسمة الوجه"))
   assertNull(Refine.suggestion(old, listOf(Cue(startMs = 1000, endMs = 2900, text = "عن طريق\nبسمة الوجه")), 600, 3400, "Turbo"))
