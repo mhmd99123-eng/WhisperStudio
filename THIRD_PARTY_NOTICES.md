@@ -69,3 +69,22 @@ The offline recognition benchmark includes the public inaugural address excerpt 
 synthetic eSpeak NG voices. The whisper, exhalation, noise and music scenarios are constructed
 fixtures. The Arabic and French prompts and the within-sentence switch have their own references.
 Timing references are clip speech boundaries in milliseconds, not hand-aligned word boundaries.
+
+- Moonshine Voice 0.1.6 and its Medium English Streaming and Tiny Arabic Streaming models are
+  MIT-licensed by Useful Sensors, Inc. (Moonshine AI). The Android SDK and its matching ONNX
+  Runtime are bundled, with notices in `app/src/main/assets/licenses`. The two quantized model
+  packs are optional downloads from the official Moonshine CDN. The runtime's ELF library name
+  is made distinct from Sherpa's ONNX Runtime to keep the two versioned dependencies separate.
+  https://github.com/moonshine-ai/moonshine/tree/v0.1.6
+- Qwen3-ASR 0.6B INT8 is the Sherpa-ONNX packaging of the Qwen3-ASR conversion. It is an
+  optional checksum-verified download.
+  https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+- Nemotron Labs Unified ASR 0.6B INT8 uses Pozdnekov Labs' offline Sherpa-ONNX conversion
+  under OpenMDW 1.1. The optional package uses the converter's embedded automatic language
+  bias, and includes NVIDIA's license and copyright notice.
+  https://huggingface.co/pisar/nemotron-unified-asr-0.6b-sherpa-onnx
+- Meta Omnilingual ASR is the Sherpa 300M CTC INT8 conversion. The optional files include
+  the license published with the weights.
+  https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12
+- Apache Commons Compress 1.27.1 decompresses the verified Qwen3-ASR tarball. Apache-2.0.
+  https://commons.apache.org/proper/commons-compress/

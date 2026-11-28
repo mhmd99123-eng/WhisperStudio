@@ -60,5 +60,13 @@ internal object ModernCatalog {
       Asset("tokenizer.bin","https://download.moonshine.ai/model/tiny-streaming-ar/quantized_26_08_24/tokenizer.bin",135726,"3acea39a89cdf44fa11f10bfdd7d05d9015d901999f8c8fa18988f19dcc6b267"),
     )),
  )
+ fun supportedLanguages(key: String) = when(key) {
+  QWEN -> "العربية (ar)، الإنجليزية (en)، الصينية (zh)، الكانتونية (yue)، الألمانية (de)، الفرنسية (fr)، الإسبانية (es)، البرتغالية (pt)، الإندونيسية (id)، الإيطالية (it)، الكورية (ko)، الروسية (ru)، التايلندية (th)، الفيتنامية (vi)، اليابانية (ja)، التركية (tr)، الهندية (hi)، الملايوية (ms)، الهولندية (nl)، السويدية (sv)، الدنماركية (da)، الفنلندية (fi)، البولندية (pl)، التشيكية (cs)، الفلبينية (fil)، الفارسية (fa)، اليونانية (el)، المجرية (hu)، المقدونية (mk)، الرومانية (ro)."
+  NEMOTRON -> "bg، hr، cs، da، nl، en، et، fi، fr، de، el، hu، it، lv، lt، mt، pl، pt، ro، sk، sl، es، sv، ru، uk"
+  OMNI -> "أكثر من 1600 لغة في تحويل Sherpa CTC. من بينها العربية والإنجليزية والفرنسية والإسبانية والألمانية."
+  MOON_EN -> "الإنجليزية (en)"
+  MOON_AR -> "العربية (ar)"
+  else -> null
+ }
  fun get(key: String) = packs.firstOrNull { it.spec.file==key }
 }

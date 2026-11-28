@@ -2342,6 +2342,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        if(m.recommended) Text("موصى به",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.secondary)
       }
       if(m.note.isNotBlank()) Text(m.note,style=MaterialTheme.typography.bodySmall)
+      ModernCatalog.supportedLanguages(m.file)?.let { Explain("اللغات المدعومة",it) }
       Text("${m.size} · ${m.file}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
       if(t?.busy==true) {
        if(t.progress>0) LinearProgressIndicator(progress={t.progress},modifier=Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())

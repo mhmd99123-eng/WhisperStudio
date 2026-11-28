@@ -59,3 +59,38 @@ Validation date: 2026-11-18.
    reopen the exported file, and verify all edits and Unicode text.
 7. Configure a private release signing key and complete release/device validation
    before distributing a production build. Never commit signing credentials.
+
+## 2.32.1 and 2.33.0 host measurements
+
+On 2026-11-28, the pinned 668,757,119-byte Ultra Q8 file ran in the engine harness on x86-64
+Linux with four threads. On the 34.90 s bundled fixture, the 2.31.0 and 2.32.1 smart paths used
+8.47 s and 6.63 s including model initialization, with 18.2% WER and 14.2% CER on the main
+transcript in both cases. The baseline comparison uses each version's normal recovery settings.
+The 2.32.1 fast mode used 6.20 s. On a 418.82 s repetition of the same fixture, the 2.32.1 harness
+finished in 78.24 s with 154 primary cues and zero overlapping primary cues.
+
+The exact 2.33.0 optional model files were exercised in their pinned Linux runtimes. Each run
+used the same 13 isolated 16 kHz mono clips taken from the reference fixture, about 32.70 s in
+total including identical margin around each stimulus. Three clips contain only silence,
+simulated breath, or music. WER and CER use reference words in the model's labeled languages.
+A Linux process peak includes the runtime and is not an Android memory requirement.
+
+| Model | Initialization and inference | WER | CER | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Nemotron Unified 0.6B INT8 | 14.35 s | 22.2% | 15.9% | 2225 MiB |
+| Qwen3-ASR 0.6B INT8 | 19.48 s | 21.2% | 14.9% | 1671 MiB |
+| Moonshine Medium Streaming EN | 17.36 s | 13.7% | 8.9% | 722 MiB |
+| Moonshine Tiny Streaming AR | 2.66 s | 100.0% | 40.0% | 126 MiB |
+| Omnilingual CTC 300M INT8 | 6.04 s | 98.5% | 69.7% | 606 MiB |
+
+The Arabic Tiny WER is based on a single three-word synthetic prompt. Omnilingual decoded its
+upstream test recording, but dropped much of this fixture. Nemotron, Qwen3 and Moonshine Medium
+each returned the full five-word synthetic whisper. On the five-word low-level phrase they
+made one, two and one word error respectively. All five returned zero words for the three
+non-speech clips. Most models still made errors in the English–French mixed prompt.
+
+Android acceptance after download is a separate check: the app opens each verified model
+package and requires text from a known short recording before making it selectable. The
+benchmark in the app runs the installed models in sequence and reports timings, RTF, peak
+observed memory and reference accuracy. Galaxy S23 Ultra performance has to be measured on
+that device. The Linux numbers do not establish an improvement over the user's 6.1× measurement.
