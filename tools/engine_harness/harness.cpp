@@ -127,8 +127,12 @@ int main(int argc, char **argv) {
         }
         ranges = reinterpret_cast<jlongArray>(r);
     }
+    int enhance = num("enhance");
+#if __has_include("hybrid_vad.h")
+    if (flag("adaptive")) enhance |= 256 | 32 | 64 | (20 << 12);
+#endif
     Java_com_whisperstudio_NativeEngine_transcribe(&env, nullptr, str(argv[1]), str(argv[2]), str(argv[3]), JNI_FALSE, flag("vad"),
-        num("sensitivity"), num("enhance"), num("quality"), str(o["language"]), num("threads"), num("maxchars"), num("lines"),
+        num("sensitivity"), enhance, num("quality"), str(o["language"]), num("threads"), num("maxchars"), num("lines"),
         flag("snap"), flag("second"), 0, JNI_FALSE, str(o["prompt"]), str(o["languages"]), ranges, &callbackObject);
     std::fprintf(stderr, "\n");
     if (!pendingError.empty()) { std::printf("{\"type\":\"error\",\"message\":%s}\n", json(pendingError).c_str()); return 1; }

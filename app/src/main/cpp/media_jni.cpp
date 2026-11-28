@@ -56,6 +56,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_decode(J
     return result(env, media::decode_pcm16k(fd, text(env, out), progressFor(env, callback)));
 }
 
+extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_decodeTrack(JNIEnv *env,jobject,jint fd,jstring out,jint ordinal,jboolean dialogue,jobject callback) {
+    return result(env, media::decode_pcm(fd,text(env,out),16000,progressFor(env,callback),dialogue,ordinal));
+}
+
 // The dialogue mix (centre channel first); returns media::kNoCentre for a file without one.
 extern "C" JNIEXPORT jstring JNICALL Java_com_whisperstudio_NativeMedia_decodeDialogue(JNIEnv *env, jobject, jint fd, jstring out, jobject callback) {
     av_log_set_level(AV_LOG_QUIET);

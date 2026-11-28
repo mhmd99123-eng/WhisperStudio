@@ -78,10 +78,16 @@ struct AudioIn {
     int stream = -1;
     AVCodecContext *codec = nullptr;
     explicit AudioIn(int fd) : in(fd) {}
-    std::string open() {
+    std::string open(int ordinal = -1) {
         auto e = in.open(); if (!e.empty()) return e;
         const AVCodec *dec = nullptr;
-        stream = av_find_best_stream(in.fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &dec, 0);
+        if (ordinal < 0) stream = av_find_best_stream(in.fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &dec, 0);
+        else for (unsigned i = 0; i < in.fmt->nb_streams; ++i) {
+            auto *params = in.fmt->streams[i]->codecpar;
+            if (params->codec_type == AVMEDIA_TYPE_AUDIO && ordinal-- == 0) {
+                stream = static_cast<int>(i); dec = avcodec_find_decoder(params->codec_id); break;
+            }
+        }
         if (stream < 0 || !dec) return "no audio stream";
         codec = avcodec_alloc_context3(dec);
         avcodec_parameters_to_context(codec, in.fmt->streams[stream]->codecpar);
@@ -100,22 +106,24 @@ struct AudioIn {
     // MP4/MKV start within a few ms of 0 (codec priming) and players keep that.
     double origin() const { return origin_of(in.fmt); }
     /** Feeds every decoded frame to [onFrame]; returns "" or an error. */
-    std::string run(const Progress &p, const std::function<void(AVFrame *, double)> &onFrame) {
+    std::string run(const Progress &p, const std::function<void(AVFrame *, double)> &onFrame, double until = -1) {
         AVPacket *pkt = av_packet_alloc(); AVFrame *frame = av_frame_alloc();
         const AVStream *s = in.fmt->streams[stream];
         const double total = duration(), start = origin();
         int last = -1;
         std::string error;
+        bool finished = false;
         auto drain = [&]() {
             while (avcodec_receive_frame(codec, frame) == 0) {
                 const int64_t ts = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
                 const double t = ts == AV_NOPTS_VALUE ? -1 : ts * av_q2d(s->time_base) - start;
+                if (until >= 0 && t >= until) { finished = true; av_frame_unref(frame); break; }
                 onFrame(frame, t);
                 if (total > 0 && t >= 0) { const int pc = static_cast<int>(std::min(99.0, t * 100 / total)); if (pc != last) { last = pc; p.report(pc); } }
                 av_frame_unref(frame);
             }
         };
-        while (true) {
+        while (!finished) {
             if (p.stop()) { error = "cancelled"; break; }
             const int r = av_read_frame(in.fmt, pkt);
             if (r == AVERROR_EOF) break;
@@ -123,7 +131,7 @@ struct AudioIn {
             if (pkt->stream_index == stream && avcodec_send_packet(codec, pkt) >= 0) drain();
             av_packet_unref(pkt);
         }
-        if (error.empty()) { avcodec_send_packet(codec, nullptr); drain(); }
+        if (!finished && error.empty()) { avcodec_send_packet(codec, nullptr); drain(); }
         av_frame_free(&frame); av_packet_free(&pkt);
         return error;
     }
@@ -162,9 +170,9 @@ inline bool dialogue_matrix(const AVChannelLayout &in, std::vector<double> &m) {
 // written with positional writes exactly like the MediaCodec path.
 // dialogue: the dialogue mix above; a file without a centre channel returns kNoCentre
 // before anything is written.
-inline std::string decode_pcm(int fd, const std::string &out, int out_rate, const Progress &p, bool dialogue = false) {
+inline std::string decode_pcm(int fd, const std::string &out, int out_rate, const Progress &p, bool dialogue = false, int ordinal = -1) {
     AudioIn a(fd);
-    auto e = a.open(); if (!e.empty()) return e;
+    auto e = a.open(ordinal); if (!e.empty()) return e;
     if (dialogue) {
         std::vector<double> probe;
         if (!dialogue_matrix(a.codec->ch_layout, probe) && a.codec->ch_layout.nb_channels != 2) return kNoCentre;
@@ -181,19 +189,32 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
         if (count <= 0 || position < 0) return;
         const off_t at = static_cast<off_t>(position) * 4;
         ssize_t done = 0; const auto bytes = static_cast<ssize_t>(count) * 4;
-        while (done < bytes) { const ssize_t n = pwrite(ofd, reinterpret_cast<const char *>(data) + done, static_cast<size_t>(bytes - done), at + done); if (n <= 0) break; done += n; }
+        while (done < bytes) { const ssize_t n = pwrite(ofd, reinterpret_cast<const char *>(data) + done, static_cast<size_t>(bytes - done), at + done); if (n <= 0) { e = "cannot write decoded audio"; return; } done += n; }
         written = std::max(written, position + count);
     };
     // Stereo dialogue: the resampler gives stereo, the centre extractor makes it mono; its
     // output has its own position (it trails the input by a few milliseconds).
-    bool stereo = false;
+    bool stereo = false; bool useCentre = false;
+    std::vector<float> mix;
     studio::CentreExtractor centre;
     int64_t centreAt = -1, centreOut = 0;
     auto emitCentre = [&](const float *m, int k) { write_at(centreAt + centreOut, m, k); centreOut += k; };
     auto write = [&](const float *data, int count) {
         if (count <= 0 || next < 0) return;
         if (!stereo) write_at(next, data, count);
-        else { if (centreAt < 0) { centreAt = next; centreOut = 0; } centre.push(data, count, emitCentre); }
+        else if (!useCentre) {
+            mix.resize(count);
+            double sum = 0, power = 0;
+            for (int i=0;i<count;++i) {
+                float l=data[2*i], r=data[2*i+1];
+                mix[i]=(l+r)*0.5f; sum+=mix[i]*mix[i]; power+=0.5*(l*l+r*r);
+            }
+            // Nearly opposite channels would cancel a voice. Pick a stable channel
+            // for this block only when the ordinary mix loses over 12 dB.
+            if (power > 1e-10 && sum < 0.063*power)
+                for (int i=0;i<count;++i) mix[i]=data[2*i];
+            write_at(next,mix.data(),count);
+        } else { if (centreAt < 0) { centreAt = next; centreOut = 0; } centre.push(data, count, emitCentre); }
         next += count;
     };
     auto flush = [&]() {
@@ -202,14 +223,15 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
         uint8_t *outp[1] = {reinterpret_cast<uint8_t *>(buffer.data())};
         int n;
         while ((n = swr_convert(swr, outp, 4096, nullptr, 0)) > 0) write(buffer.data(), n);
-        if (stereo && centreAt >= 0) { centre.finish(emitCentre); centreAt = -1; }
+        if (useCentre && centreAt >= 0) { centre.finish(emitCentre); centreAt = -1; }
     };
     auto reset = [&](const AVFrame *f) {
         flush(); swr_free(&swr);
         AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO, pair = AV_CHANNEL_LAYOUT_STEREO;
         std::vector<double> matrix;
         const bool surround = dialogue && dialogue_matrix(f->ch_layout, matrix);
-        stereo = dialogue && !surround && f->ch_layout.nb_channels == 2;
+        stereo = !surround && f->ch_layout.nb_channels == 2;
+        useCentre = dialogue && stereo;
         swr_alloc_set_opts2(&swr, stereo ? &pair : &mono, AV_SAMPLE_FMT_FLT, out_rate, &f->ch_layout, static_cast<AVSampleFormat>(f->format), f->sample_rate, 0, nullptr);
         av_opt_set_double(swr, "rematrix_maxval", 1.0, 0); // average channels, never clip
         if (surround) swr_set_matrix(swr, matrix.data(), static_cast<int>(matrix.size()));
@@ -217,7 +239,7 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
         av_channel_layout_uninit(&layout); av_channel_layout_copy(&layout, &f->ch_layout);
         rate = f->sample_rate; format = f->format;
     };
-    e = a.run(p, [&](AVFrame *f, double t) {
+    auto decoding = a.run(p, [&](AVFrame *f, double t) {
         if (!swr || rate != f->sample_rate || format != f->format || av_channel_layout_compare(&layout, &f->ch_layout) != 0) reset(f);
         if (t >= 0) {
             const int64_t at = std::llround(t * out_rate);
@@ -234,11 +256,47 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
     });
     flush(); swr_free(&swr); av_channel_layout_uninit(&layout);
     std::fclose(file);
+    if (!decoding.empty()) return decoding;
     if (!e.empty()) return e;
     if (written <= 0) return "no audio decoded";
     p.report(100);
     return "";
 }
+inline bool channel_clip(int fd, int ordinal, int channel, size_t start, size_t end,
+                         const Progress &progress, std::vector<float> &out) {
+    if (fd < 0 || end <= start || end-start > 12*16000) return false;
+    AudioIn input(fd);
+    if (!input.open(ordinal).empty() || input.codec->ch_layout.nb_channels != 2) return false;
+    const auto *stream = input.in.fmt->streams[input.stream];
+    const double from = start/16000.0, to = end/16000.0;
+    const auto pts = static_cast<int64_t>((std::max(0.0,from-0.15)+input.origin())/av_q2d(stream->time_base));
+    if (av_seek_frame(input.in.fmt,input.stream,pts,AVSEEK_FLAG_BACKWARD)<0) return false;
+    avcodec_flush_buffers(input.codec);
+    SwrContext *swr=nullptr;
+    std::vector<float> block;
+    out.assign(end-start,0.f);
+    size_t copied=0;
+    auto read=input.run(progress,[&](AVFrame *f, double t) {
+        if (t < 0 || f->sample_rate <= 0 || f->ch_layout.nb_channels != 2) return;
+        if (!swr) {
+            AVChannelLayout mono=AV_CHANNEL_LAYOUT_MONO;
+            if(swr_alloc_set_opts2(&swr,&mono,AV_SAMPLE_FMT_FLT,16000,&f->ch_layout,
+               static_cast<AVSampleFormat>(f->format),f->sample_rate,0,nullptr)<0) return;
+            double matrix[2]={channel==0?1.:0.,channel==1?1.:0.};
+            if(swr_set_matrix(swr,matrix,2)<0 || swr_init(swr)<0) { swr_free(&swr); return; }
+        }
+        const auto at=std::llround(t*16000)-swr_get_delay(swr,16000);
+        block.resize(std::max(1,swr_get_out_samples(swr,f->nb_samples)));
+        uint8_t *dst[]={reinterpret_cast<uint8_t *>(block.data())};
+        const int n=swr_convert(swr,dst,static_cast<int>(block.size()),const_cast<const uint8_t **>(f->extended_data),f->nb_samples);
+        const auto lo=std::max<int64_t>(0,static_cast<int64_t>(start)-at);
+        const auto hi=std::min<int64_t>(n,static_cast<int64_t>(end)-at);
+        if (hi>lo) { std::copy(block.begin()+lo,block.begin()+hi,out.begin()+(at+lo-start)); copied+=hi-lo; }
+    },to+0.05);
+    swr_free(&swr);
+    return read.empty() && copied >= out.size()/2;
+}
+
 inline std::string decode_pcm16k(int fd, const std::string &out, const Progress &p) { return decode_pcm(fd, out, 16000, p); }
 
 // ---------------------------------------------------------------------------

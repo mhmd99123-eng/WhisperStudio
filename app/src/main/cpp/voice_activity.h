@@ -22,6 +22,7 @@ inline VadModel load_vad(const char *path, int threads) {
 }
 
 struct SpeechMap {
+    std::vector<float> probabilities; // one raw Silero posterior per 512 samples
     std::vector<SpeechWindow> tight;  // close to the spoken words: used to trim cue times
     std::vector<SpeechWindow> padded; // generous: used to choose transcription windows
     std::vector<SpeechWindow> loose;  // "maybe speech", low threshold: rescues quiet and short sounds
@@ -72,13 +73,17 @@ inline std::optional<SpeechMap> map_speech(whisper_vad_context *model, const flo
     for (std::size_t origin = 0; origin < total; origin += block) {
         if (cancelled) return std::nullopt;
         const std::size_t count = std::min(block, total - origin);
-        if (count < 512) break;
+
         // Silero sees a cleaned, level-raised copy so whispers and quiet speech
         // register; recognition later uses its own (gentler) processing.
         copy.assign(pcm + origin, pcm + origin + count);
         highpass(copy.data(), copy.size());
         compress(copy.data(), copy.size(), 0.08f, 6.f);
-        if (!whisper_vad_detect_speech(model, copy.data(), static_cast<int>(count))) return std::nullopt;
+        if (!origin) whisper_vad_reset_state(model);
+        if (!whisper_vad_detect_speech_no_reset(model, copy.data(), static_cast<int>(count))) return std::nullopt;
+        const int frames = whisper_vad_n_probs(model);
+        const float *probs = whisper_vad_probs(model);
+        if (frames > 0 && probs) map.probabilities.insert(map.probabilities.end(), probs, probs + frames);
         using Segments = std::unique_ptr<whisper_vad_segments, decltype(&whisper_vad_free_segments)>;
         Segments a(whisper_vad_segments_from_probs(model, tight), whisper_vad_free_segments);
         Segments b(whisper_vad_segments_from_probs(model, padded), whisper_vad_free_segments);
