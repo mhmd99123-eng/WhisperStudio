@@ -325,7 +325,7 @@ if args.dump:
 # Settings as the app passes them (enhance: 1 level, 2 whisper boost, 16 skip nothing, 32 gap fill,
 # 128 strong boost).
 profiles = {
-    "default": ["sensitivity=1", "enhance=1", "second=1"],
+    "default": ["sensitivity=1", "enhance=1", "second=1", "adaptive=1"],
     # The whisper boost as before (strong, 128): compared with older builds, which read it so.
     # The smart boost is measured against it in the boost lab.
     "whispers": ["sensitivity=2", "enhance=179", "second=1"],

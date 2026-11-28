@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** One model on the same clip: time to get ready (speech map + loading) and to transcribe. */
-data class BenchResult(val model: String, val loadMs: Long, val runMs: Long, val audioMs: Long, val text: String, val error: String = "") {
+data class BenchResult(val model: String, val loadMs: Long, val runMs: Long, val audioMs: Long, val text: String, val error: String = "",val details: String = "") {
  /** Seconds of audio per second of work (×1 = real time). */
  val speed get() = if (runMs > 0) audioMs.toDouble() / runMs else 0.0
  /** Expected time for [minutes] of audio full of speech (pauses are skipped, so usually less). */
@@ -34,7 +34,7 @@ object Bench {
    source = j.optString("source")
    val a = j.getJSONArray("results")
    mutable.value = (0 until a.length()).map { i -> a.getJSONObject(i).let { r ->
-    BenchResult(r.getString("model"), r.getLong("load"), r.getLong("run"), r.getLong("audio"), r.optString("text"), r.optString("error")) } }
+    BenchResult(r.getString("model"), r.getLong("load"), r.getLong("run"), r.getLong("audio"), r.optString("text"), r.optString("error"),r.optString("details")) } }
   }
  }
 
@@ -44,7 +44,7 @@ object Bench {
 
  private fun save(context: Context) = runCatching {
   file(context).writeText(JSONObject().put("source", source).put("results", JSONArray().apply {
-   mutable.value.forEach { put(JSONObject().put("model", it.model).put("load", it.loadMs).put("run", it.runMs).put("audio", it.audioMs).put("text", it.text).put("error", it.error)) }
+   mutable.value.forEach { put(JSONObject().put("model", it.model).put("load", it.loadMs).put("run", it.runMs).put("audio", it.audioMs).put("text", it.text).put("error",it.error).put("details",it.details)) }
   }).toString())
  }
 
@@ -54,9 +54,15 @@ object Bench {
   val last = totalMs - CLIP_MS
   if (cues.isEmpty()) return (totalMs / 10).coerceAtMost(last)
   var best = 0L; var bestCovered = -1L
-  for (c in cues) {
-   val s = c.startMs.coerceIn(0L, last); val e = s + CLIP_MS
-   val covered = cues.sumOf { (minOf(it.endMs, e) - maxOf(it.startMs, s)).coerceAtLeast(0L) }
+  val ordered=cues.sortedBy { it.startMs }
+  // Two moving boundaries across non-overlapping cues, so a feature film does not
+  // rescan its entire transcript for every possible 30-second start.
+  var j=0; var sum=0L
+  for ((i,c) in ordered.withIndex()) {
+   val s=c.startMs.coerceIn(0L,last); val e=s+CLIP_MS
+   while(j<ordered.size && ordered[j].startMs<e) { sum+=(ordered[j].endMs-ordered[j].startMs).coerceAtLeast(0); j++ }
+   val covered=sum-(ordered.getOrNull(j-1)?.endMs?.minus(e) ?: 0L).coerceAtLeast(0)
+   sum-=(c.endMs-c.startMs).coerceAtLeast(0)
    if (covered > bestCovered) { bestCovered = covered; best = s }
   }
   return best

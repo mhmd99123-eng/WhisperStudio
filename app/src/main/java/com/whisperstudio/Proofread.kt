@@ -337,12 +337,13 @@ object Diagnosis {
   val best = maxOf(main, boosted, other ?: 0)
   val speech = stats?.getOrNull(0) ?: -1f
   lines += "الخلاصة: " + when {
-   best == 0 -> "ولا نموذج سمع كلام واضح هنا (همس شديد، أو كلام تحت صوت أعلى منه)."
+   best == 0 -> "ولا نموذج سمع كلمات يمكن التحقق منها بهذه الإعدادات. استمع إلى المدخل وقارنه بالأصل."
    written * 2 < maxOf(main, boosted) && speech in 0f..0.3f -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس Silero ما اعتبره كلام: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء»."
    written * 2 < maxOf(main, boosted) -> "النموذج يسمع الكلام لما يقرأ الجزء لحاله، بس ضاع وقت التفريغ الكامل: «تفريغ الجزء» يجيبه."
    main * 10 < boosted * 7 -> "الصوت واطي هنا: «تقوية الهمس» تجيب كلمات أكثر."
    other != null && other * 10 > maxOf(main, boosted) * 13 && sure.getOrElse(2) { -1 } !in 0..59 -> "${labels.getOrElse(2) { "" }.substringBefore(" +")} يسمع هنا أكثر: «تفريغ الجزء» به يجيب الناقص."
-   else -> "النماذج تسمع هنا نفس الشي تقريباً."
+   other != null && other > maxOf(main,boosted) -> "ظهر نص إضافي غير مؤكد في القراءة البديلة. قارنه بالصوت."
+   else -> "عدد الكلمات وحده ما يكفي لتحديد دقة هذه القراءات."
   }
   return lines.joinToString("\n")
  }

@@ -63,3 +63,9 @@ licenses and notices with any redistributed source or binary package.
 Bundled in `app/src/main/assets/fonts/` from google/fonts (commit cc5661d), each with its OFL text:
 Tajawal Bold (Boutros Fonts / Mourad Boutros), Almarai Bold (Boutros Fonts), Lalezar (Borna Izadpanah),
 Amiri Bold (Khaled Hosny). The fonts are used unmodified to render burned-in subtitles.
+
+The offline recognition benchmark includes the public inaugural address excerpt distributed as
+`samples/jfk.wav` with the pinned whisper.cpp source. The additional spoken prompts are
+synthetic eSpeak NG voices. The whisper, exhalation, noise and music scenarios are constructed
+fixtures. The Arabic and French prompts and the within-sentence switch have their own references.
+Timing references are clip speech boundaries in milliseconds, not hand-aligned word boundaries.

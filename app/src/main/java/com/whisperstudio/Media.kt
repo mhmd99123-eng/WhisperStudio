@@ -10,6 +10,7 @@ object NativeMedia {
  external fun reset()
  external fun cancel()
  /** 16 kHz mono float PCM on the absolute timeline; returns null on success or an error. */
+ external fun decodeTrack(fd: Int, out: String, ordinal: Int, dialogue: Boolean, callback: Progress): String?
  external fun decode(fd: Int, out: String, callback: Progress): String?
  /** Like [decode], with the dialogue mix: 5.1/7.1 centre channel whole, a little of the fronts
   * and surrounds, no LFE; stereo: what both channels share (the middle) kept, what differs

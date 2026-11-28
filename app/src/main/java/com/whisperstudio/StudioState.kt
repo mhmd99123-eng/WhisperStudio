@@ -25,7 +25,7 @@ data class Cue(val id: String = UUID.randomUUID().toString(), val startMs: Long,
  * prompt: names and terms that bias recognition. translate: output English. */
 /** noise: 0 none, 1 steady-noise filter, 2 AI (DPDFNet); [boost] raises whispers (both combine).
  * lines: 1 or 2 per cue. secondPass: re-check quiet sounds that produced no text. */
-data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise: Int = 0, val gpu: Boolean = false, val quality: Int = 1, val language: String = "auto", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true,
+data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise: Int = 0, val gpu: Boolean = false, val quality: Int = 1, val language: String = "multi", val threads: Int = 0, val maxChars: Int = 42, val snap: Boolean = true, val translate: Boolean = false, val prompt: String = "", val lines: Int = 2, val secondPass: Boolean = true,
  /** Languages the video may contain; detection is limited to these when set. */
  val languages: List<String> = emptyList(),
  /** Burned subtitle placement on the video: x -1 (left) … 1 (right), y 0 (top) … 1 (bottom), centre of the text. */
@@ -77,7 +77,7 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Gap fill (Parakeet): after the run, speech that got no words is read again on its own (a
   * quiet voice raised like the whisper boost) and the words found there come back as
   * suggestions. For videos that mix two languages or have quiet voices. */
- val gapFill: Boolean = false,
+ val gapFill: Boolean = true,
  /** Dialogue separation: a 5.1/7.1 film is transcribed from the dialogue mix (centre whole, a
   * little of the fronts and surrounds, no LFE), a stereo one from its middle (what both
   * channels share kept, what differs lowered), instead of the plain average where music and
@@ -86,7 +86,7 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
  val netflixLines: Boolean = false,
  /** Quick review: the model last picked to read a doubtful line again. */
- val quickModel: String = "") {
+ val quickModel: String = "", val recoverySeconds: Int = 20) {
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
   * (the AI filter cleans the audio beforehand). */
@@ -95,7 +95,7 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * fill ([gaps]: the run is a full Parakeet transcription); 64: report the stretches that still
   * have speech but no words ([holes]), listed for the user as «كلام ممكن ضايع» (re-reading them
   * automatically gave false words, so they are only listened to and transcribed on request). */
- fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) = audioFlags() or (if (boost && boostStrong) 128 else 0) or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill) 32 else 0) or (if (holes) 64 else 0)
+ fun engineFlags(forced: Boolean = false, gaps: Boolean = false, holes: Boolean = false) = audioFlags() or (if (boost && boostStrong) 128 else 0) or (if (forced) 8 else 0) or (if (keepAll && vad) 16 else 0) or (if (gaps && gapFill && secondPass && quality > 0 && recoverySeconds > 0) 32 else 0) or (if (holes) 64 else 0) or 256 or (recoverySeconds.coerceIn(0,180) shl 12)
 }
 /** Speech that got no words in the last full run: [sure] is how sure Silero is (0-100). */
 data class Missed(val startMs: Long, val endMs: Long, val sure: Int)
@@ -332,7 +332,7 @@ object Sessions {
  private fun turnsOf(a: JSONArray?)=a?.let { (0 until it.length() step 3).map { i -> Turn(it.getLong(i),it.getLong(i+1),it.getInt(i+2)) } } ?: emptyList()
  private fun cuesOf(a: JSONArray?)=a?.let { (0 until it.length()).map { i -> cueOf(it.getJSONObject(i)) } } ?: emptyList()
 
- private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 3),(if(o.has("noise")) o.optInt("noise",0) else when(legacyEnhance(o)) { 3 -> 1; 4 -> 2; else -> 0 }).coerceIn(0,2),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","auto"),o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
+ private fun optionsOf(o: JSONObject, wasRunning: Boolean)=Options(o.optBoolean("vad",true),o.optInt("sensitivity",1).coerceIn(0, 3),(if(o.has("noise")) o.optInt("noise",0) else when(legacyEnhance(o)) { 3 -> 1; 4 -> 2; else -> 0 }).coerceIn(0,2),o.optBoolean("gpu", false) && !wasRunning,(if(o.has("quality")) o.optInt("quality",1) else if(o.optBoolean("accurate")) 2 else 1).coerceIn(0,2),o.optString("language","multi").let { if (it == "auto") "multi" else it },o.optInt("threads",0).coerceIn(0,8),o.optInt("maxChars",42).coerceIn(0,120),o.optBoolean("snap",true),o.optBoolean("translate"),o.optString("prompt",""),o.optInt("lines",2).coerceIn(1,2),o.optBoolean("secondPass",true),
   o.optString("languages","").split(',').map(String::trim).filter(String::isNotEmpty),
   o.optInt("burnSize",1).coerceIn(0,2),o.optBoolean("burnBox"),o.optDouble("burnX",0.0).toFloat().coerceIn(-1f,1f),
   o.optDouble("burnY",if(o.optBoolean("burnRaised")) 0.75 else 0.88).toFloat().coerceIn(0f,1f),o.optBoolean("autoPerformance2",false),
@@ -350,11 +350,11 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill"),dialogue=o.optBoolean("dialogue"),boostStrong=o.optBoolean("boostStrong"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill",true),dialogue=o.optBoolean("dialogue"),boostStrong=o.optBoolean("boostStrong"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""),recoverySeconds=o.optInt("recoverySeconds",20).coerceIn(0,180))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1
- private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("dialogue",o.dialogue).put("boostStrong",o.boostStrong).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
+ private fun optionsJson(o: Options)=JSONObject().put("vad",o.vad).put("sensitivity",o.sensitivity).put("noise",o.noise).put("whisperBoost",o.boost).put("smart",o.smart).put("smartModel",o.smartModel).put("sleepAfter",o.sleepAfter).put("keepAll",o.keepAll).put("gapFill",o.gapFill).put("recoverySeconds",o.recoverySeconds).put("dialogue",o.dialogue).put("boostStrong",o.boostStrong).put("netflixLines",o.netflixLines).put("quickModel",o.quickModel).put("lines",o.lines).put("secondPass",o.secondPass).put("languages",o.languages.joinToString(",")).put("burnSize",o.burnSize).put("burnBox",o.burnBox).put("burnX",o.burnX.toDouble()).put("burnY",o.burnY.toDouble()).put("autoPerformance2",o.autoPerformance).put("gpu",o.gpu).put("quality",o.quality).put("translate",o.translate).put("prompt",o.prompt).put("language",o.language).put("threads",o.threads).put("maxChars",o.maxChars).put("snap",o.snap)
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnBoxOne",o.burnBoxOne).put("burnShadow",o.burnShadow).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
@@ -696,6 +696,9 @@ object NativeEngine {
  /** Diagnosis of [fromMs, toMs]: speech@medium, maybe@medium, speech@highest, maybe@highest,
   * level and background (dBFS), louder-than-background share; null on failure. */
  external fun speechStats(pcm: String, vadModel: String, fromMs: Long, toMs: Long): FloatArray?
+ external fun limitNext(milliseconds: Long)
+ external fun recoverySource(path: String, fd: Int, ordinal: Int)
+ external fun captureNext(path: String)
  external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)
  interface Callback {
   /** confidence: one value 0-100 per whitespace-separated word of the text. */

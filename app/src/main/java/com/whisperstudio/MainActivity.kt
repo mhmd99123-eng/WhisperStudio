@@ -259,7 +259,7 @@ private fun smartHint(s: StudioState): String {
   else -> "النموذج المختار هو نفسه نموذج التفريغ الذكي · اختر Small أو Base للتفريغ الأساسي."
  }
 }
-private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "متوازن"; else -> "دقيق" }
+private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "ذكي"; else -> "الدقة القصوى" }
 
 /** Bidi-isolated so "start → end" never flips inside Arabic text. */
 private val isolateLtr = Char(0x2066)
@@ -366,7 +366,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
  }
  val diagnosis by DiagnosisResult.text.collectAsStateWithLifecycle()
  diagnosis?.let { text -> AlertDialog(onDismissRequest = { DiagnosisResult.text.value = null }, title = { Text("نتيجة التشخيص") },
-  text = { Box(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(text, style = MaterialTheme.typography.bodyMedium) } },
+  text = { Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState())) { DiagnosticPlayer(); Text(text,style=MaterialTheme.typography.bodyMedium) } },
   confirmButton = { TextButton(onClick = { DiagnosisResult.text.value = null }) { Text("تم") } },
   dismissButton = { TextButton(onClick = { (crashContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Diagnosis", text))
    Toast.makeText(crashContext, "نُسخت النتيجة", Toast.LENGTH_SHORT).show() }) { Text("نسخ") } }) }
@@ -427,6 +427,18 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     // Close: nothing open (the player too); the project stays in «المشاريع».
     if(s.uri!=null) IconButton(enabled=!s.running,onClick={ if(!Sessions.closeProject()) Toast.makeText(context,"انتظر انتهاء العمل الجاري",Toast.LENGTH_SHORT).show() }) {
      Icon(Icons.Filled.Close,contentDescription="إغلاق المشروع") }
+   }
+  }
+  s.uri?.let { source ->
+   val uri=remember(source) { Uri.parse(source) }
+   val tracks by produceState(emptyList<String>(),source) { value=withContext(Dispatchers.IO) { AudioTracks.names(context,uri) } }
+   if(tracks.size>1) {
+    var selected by remember(source) { mutableIntStateOf(AudioTracks.selected(context,uri)) }
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     (listOf("المسار التلقائي")+tracks).forEachIndexed { i,label ->
+      FilterChip(selected==i-1,onClick={ AudioTracks.choose(context,uri,i-1);selected=i-1 },enabled=!s.running,label={Text(label)})
+     }
+    }
    }
   }
   // Several files at once: picked here, transcribed one after another.
@@ -496,7 +508,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    Explain("ⓘ وش تسوي خيارات الصوت؟", listOfNotNull(audioHint(s.options),
     if(s.options.dialogue) "عزل الحوار: يفصل الحوار عن الموسيقى والمؤثرات. في أفلام 5.1 ياخذ القناة المركزية، وفي الستيريو يبقي اللي في المنتصف (الكلام) وينزّل اللي على الجوانب. الهمس في المنتصف ما ينقص." else null).joinToString("\n"))
    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=4.dp)) {
-    FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("تفريغ ذكي")})
+    FilterChip(selected=s.options.smart,enabled=!s.running,onClick={ Sessions.update { it.copy(options=it.options.copy(smart=!it.options.smart)) } },label={Text("مراجعة بنموذج ثانٍ")})
     Folded(if(s.options.smart) smartHint(s) else "نموذج سريع للكل، ثم نموذج ثاني للمشكوك فيه فقط.",Modifier.padding(start=8.dp).weight(1f))
    }
    if(s.options.smart) SmartModelPicker(s)
@@ -677,7 +689,7 @@ private fun startProblem(s: StudioState): String? = when {
  s.uri==null -> "اختر ملف فيديو أو صوت"
  s.selectedModel.isBlank() -> "حمّل نموذجاً من تبويب النماذج"
  s.selectedModel !in Models.files.value -> "النموذج المختار غير مثبت"
- Models.isEnglishOnly(s.selectedModel) && s.options.language !in setOf("auto","en") -> "هذا النموذج إنجليزي فقط · اختر نموذجاً متعدد اللغات"
+ Models.isEnglishOnly(s.selectedModel) && s.options.language !in setOf("auto","multi","en") -> "هذا النموذج إنجليزي فقط · اختر نموذجاً متعدد اللغات"
  Models.isParakeet(s.selectedModel) && s.options.language !in Models.parakeetLanguages + setOf("auto","multi") -> "Parakeet ما يدعم ${languageName(s.options.language)} · اختر نموذج Whisper"
  else -> null
 }
@@ -698,11 +710,11 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
  * [bench]: speed test of every installed model. */
 private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
                   region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false,
-                  focus: String? = null, keep: LongArray? = null) {
+                  focus: String? = null, keep: LongArray? = null, benchmarkSuite: Boolean = false) {
  if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
  val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
-  .putExtra(TranscriptionService.EXTRA_BENCH, bench)
+  .putExtra(TranscriptionService.EXTRA_BENCH, bench).putExtra("benchmarkSuite",benchmarkSuite)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
   .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
   .putExtra(TranscriptionService.EXTRA_DIAGNOSE, diagnose)
@@ -2383,6 +2395,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        if(r.error.isNotEmpty()) Text(r.error,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
        else {
         Text("التجهيز ${Models.duration(r.loadMs/1000)} · 10 دقائق كلام ≈ ${Models.duration(r.estimateSeconds(10))}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(r.details.isNotBlank()) Explain("تفاصيل القياس",r.details)
         Text(r.text.ifBlank { "(لم يكتب شيئاً)" },style=MaterialTheme.typography.bodySmall.copy(textDirection=TextDirection.Content),maxLines=3,overflow=TextOverflow.Ellipsis)
        }
       }
@@ -2394,6 +2407,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth())
     OutlinedButton(onClick={ context.startService(Intent(context,TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) },modifier=Modifier.fillMaxWidth()) { Text("إيقاف الاختبار") }
    } else {
+    OutlinedButton(enabled=!s.running,onClick={start(context,null,bench=true,benchmarkSuite=true)},modifier=Modifier.fillMaxWidth()) { Text("اختبار العينة المرجعية · الدقة والسرعة") }
     Button(enabled=!s.running && s.uri!=null,onClick={ start(context,null,bench=true) },modifier=Modifier.fillMaxWidth()) { Text(if(results.isEmpty()) "ابدأ الاختبار" else "أعد الاختبار") }
     if(s.uri==null) Hint("افتح ملف فيديو أو صوت في تبويب التفريغ أولاً.")
     else if(s.running) Hint("انتظر انتهاء العمل الجاري.")
@@ -2424,41 +2438,65 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
     }
    }
    if(Models.isParakeet(s.selectedModel)) {
-    Hint("Parakeet يحدد اللغة بنفسه (الإنجليزي والروسي و23 لغة أوروبية). الترجمة وقائمة الأسماء خاصة بـ Whisper وما تنطبق عليه.")
+    Hint("يكتب Ultra الكلام بلغته الأصلية. العربية تحتاج نموذج Whisper متعدد اللغات.")
     Toggle(Gaps.LABEL,GAP_HINT,o.gapFill,enabled) { v -> set { it.copy(gapFill=v) } }
    }
-   SettingRow("لغة الكلام", languageName(o.language)) { TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("تغيير") } }
-   Hint(when(o.language) {
-    "auto" -> "«تلقائي» يكتشف اللغة من أول مقطع ثم يثبّتها. للفيديوهات بأكثر من لغة اختر «متعدد اللغات»."
-    "multi" -> "يحدد لغة كل مقطع على حدة ويقطّع على فترات أقصر. أبطأ قليلاً. حدّد اللغات الموجودة بالأسفل لنتيجة أدق."
-    else -> "اللغة محددة يدوياً: الأسرع والأدق إذا كان الملف بلغة واحدة."
-   })
-   if(o.language=="auto" || o.language=="multi") {
-    Text("اللغات الموجودة في الفيديو (اختياري)",style=MaterialTheme.typography.bodyMedium)
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-     languages.drop(2).take(12).forEach { (code,label) ->
-      val on = code in o.languages
-      FilterChip(selected=on,enabled=enabled,onClick={ set { it.copy(languages=if(on) it.languages-code else it.languages+code) } },label={Text(label)})
-     }
+   val fixed=o.language !in setOf("auto","multi")
+   val policy=if(fixed) 2 else if(o.languages.isNotEmpty()) 1 else 0
+   Text("وضع اللغة")
+   Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+    listOf("تلقائي متعدد اللغات","لغة مفضلة","لغة واحدة").forEachIndexed { i,label ->
+     FilterChip(policy==i,onClick={
+      when(i) {
+       0 -> set { it.copy(language="multi",languages=emptyList()) }
+       1 -> set { it.copy(language="multi",languages=listOf(it.languages.firstOrNull() ?: "en")) }
+       else -> {
+        if(Models.isParakeet(s.selectedModel)) {
+         val whisper=Models.multilingualFallback(o)
+         if(whisper==null) { Toast.makeText(context,"قفل لغة واحدة يحتاج Whisper مثبتاً",Toast.LENGTH_SHORT).show();return@FilterChip }
+         Models.select(whisper)
+        }
+        set { it.copy(language=it.languages.firstOrNull() ?: "en",languages=emptyList()) }
+       }
+      }
+     },enabled=enabled,label={Text(label)})
     }
-    Hint(if(o.languages.isEmpty()) "بدون تحديد: كل اللغات واردة." else "الكشف محصور في: ${o.languages.joinToString("، ") { languageName(it) }}. يمنع الخلط بين اللهجات ولغات قريبة.")
    }
+   if(policy!=0) SettingRow(if(fixed) "لغة التفريغ" else "اللغة المفضلة",languageName(if(fixed) o.language else o.languages.first())) {
+    TextButton(enabled=enabled,onClick={pickLanguage=true}) { Text("اختيار") }
+   }
+   Hint(if(Models.isParakeet(s.selectedModel)) "Ultra يدعم 25 لغة أوروبية. تصنيف النص تقديري ويترك الكلام القصير دون لغة. لا يوفر مفكّكه قفل لغة. استخدم Whisper للقفل الصوتي." else "تُكتشف اللغة لكل نافذة. اللغة المفضلة ترجّح نتيجة متقاربة وتبقى اللغات الأخرى متاحة.")
    Toggle("ترجمة إلى الإنجليزية","يكتب الترجمة الإنجليزية بدل النص الأصلي. نماذج Turbo ضعيفة في الترجمة؛ استخدم Small أو Medium أو Large v3.",o.translate,enabled) { v -> set { it.copy(translate=v) } }
    OutlinedTextField(value=o.prompt,onValueChange={ v -> set { it.copy(prompt=v.take(300)) } },enabled=enabled,
     label={Text("أسماء ومصطلحات (اختياري)")},placeholder={Text("مثال: WhisperStudio، Samsung، سمو الأمير…")},
     supportingText={Text("يساعد النموذج يكتب الأسماء والمصطلحات صح. اكتب كلمات قليلة مفصولة بفواصل.")},
     modifier=Modifier.fillMaxWidth(),maxLines=3)
-   if(Models.isEnglishOnly(s.selectedModel) && o.language !in setOf("auto","en")) Text("النموذج الحالي إنجليزي فقط.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+   if(Models.isEnglishOnly(s.selectedModel) && o.language !in setOf("auto","multi","en")) Text("النموذج الحالي إنجليزي فقط.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
   }
   Section("الجودة والسرعة") {
    Text("الوضع",style=MaterialTheme.typography.bodyMedium)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q) }},enabled=enabled,label={Text(qualityName(q))}) }
+    (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q,gapFill=q>0,secondPass=q>0) }},enabled=enabled,label={Text(qualityName(q))}) }
    }
-   Hint(when(o.quality) {
+   var advancedRecovery by rememberSaveable { mutableStateOf(false) }
+   TextButton(onClick={advancedRecovery=!advancedRecovery}) { Text("خيارات الاستعادة المتقدمة") }
+   if(advancedRecovery) {
+    Text("الحد الزمني الإضافي")
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+     listOf(0,5,20,60,120).forEach { budget ->
+      FilterChip(o.recoverySeconds==budget,onClick={set { it.copy(recoverySeconds=budget) }},enabled=enabled,label={Text("$budget ث")})
+     }
+    }
+    Toggle("السماح بنموذج احتياطي مثبت","يراجع الفجوات والأسطر المشكوك فيها محلياً حسب الميزانية.",o.smart,enabled && o.quality>0) { v -> set { it.copy(smart=v) } }
+   }
+   Hint(if(Models.isParakeet(s.selectedModel)) when(o.quality) {
+    0 -> "قراءة أساسية واحدة على المعالج."
+    1 -> "قراءة أساسية واستعادة انتقائية ضمن الميزانية. راجع الكلمات المقترحة في مشاهدة."
+    else -> "يقارن الصوت الخام والمعزّز وقد يجرّب قنوات الستيريو منفصلة داخل الفجوات."
+   } else when(o.quality) {
     0 -> "قراءة واحدة لكل مقطع ونافذة مُرمّز أقصر للمقاطع القصيرة. الأسرع، وقد يخطئ في الكلام غير الواضح."
     1 -> "قراءة واحدة، ويعيد فك المقطع فقط إذا بدا خاطئاً أو مكرراً. أفضل توازن، وهو المقترح."
-    else -> "بحث شعاعي (Beam 5) بين عدة احتمالات. أدق قليلاً وأبطأ بمرتين إلى ثلاث."
+    else -> "بحث شعاعي (Beam 5) بين عدة احتمالات."
    })
    Text("عدد الأنوية · تلقائي يتكيّف مع الخلفية (الآن ${Cpu.performanceCores})",style=MaterialTheme.typography.bodyMedium)
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -2573,9 +2611,9 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  }
  if(pickLanguage) AlertDialog(onDismissRequest={pickLanguage=false},title={Text("لغة الكلام")},text={
   LazyColumn(Modifier.heightIn(max=420.dp)) {
-   items(languages,key={it.first}) { (code,label) ->
-    Row(Modifier.fillMaxWidth().clickable { set { it.copy(language=code) }; pickLanguage=false }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-     RadioButton(selected=o.language==code,onClick=null)
+   items(languages.drop(2),key={it.first}) { (code,label) ->
+    Row(Modifier.fillMaxWidth().clickable { set { if(it.language in setOf("multi","auto")) it.copy(languages=listOf(code)) else it.copy(language=code) }; pickLanguage=false }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+     RadioButton(selected=code==o.language || code in o.languages,onClick=null)
      Text(label,Modifier.padding(start=10.dp).weight(1f))
      Text(code,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }

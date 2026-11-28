@@ -20,7 +20,7 @@ object AudioCache {
   val resolver = context.contentResolver
   val size = runCatching { resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
   val modified = runCatching { resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else -1L } }.getOrNull() ?: -1L
-  val key = java.security.MessageDigest.getInstance("SHA-1").digest("v1|$uri|$size|$modified".toByteArray())
+  val key = java.security.MessageDigest.getInstance("SHA-1").digest("v2|${AudioTracks.selected(context,uri)}|$uri|$size|$modified".toByteArray())
    .joinToString("") { "%02x".format(it.toInt() and 255) }
   return File(File(context.cacheDir, "audio").apply { mkdirs() }, "$key.pcm")
  }
@@ -60,7 +60,7 @@ object AudioDecoder {
  fun decode(context: Context, uri: Uri, output: File, cancelled: ()->Boolean, progress: (Int)->Unit) {
   NativeMedia.reset()
   val error = runCatching {
-   NativeMedia.withFd(context, uri) { fd -> NativeMedia.decode(fd, output.absolutePath) { if (cancelled()) NativeMedia.cancel() else progress(it) } }
+   NativeMedia.withFd(context, uri) { fd -> NativeMedia.decodeTrack(fd, output.absolutePath, AudioTracks.selected(context,uri), false) { if (cancelled()) NativeMedia.cancel() else progress(it) } }
   }.getOrElse { it.message ?: "FFmpeg unavailable" }
   if (error == null && output.length() > 0) return
   if (cancelled()) throw CancellationException("Cancelled")
@@ -72,7 +72,10 @@ object AudioDecoder {
   var decoder: MediaCodec?=null
   try {
    extractor.setDataSource(context,uri,null)
-   val track=(0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true } ?: error("Selected file has no supported audio track")
+   val tracks=(0 until extractor.trackCount).filter { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true }
+   val ordinal=AudioTracks.selected(context,uri)
+   val track=if(ordinal>=0) tracks.getOrNull(ordinal) else tracks.firstOrNull { extractor.getTrackFormat(it).getInteger(MediaFormat.KEY_IS_DEFAULT,0)==1 } ?: tracks.firstOrNull()
+   require(track!=null) { "Selected audio track unavailable" }
    extractor.selectTrack(track)
    val inputFormat=extractor.getTrackFormat(track)
    val duration=if(inputFormat.containsKey(MediaFormat.KEY_DURATION)) inputFormat.getLong(MediaFormat.KEY_DURATION) else 0L
@@ -159,6 +162,16 @@ object AudioDecoder {
           val scale = 1f / (32768f * channels)
           var k = 0
           for (f in 0 until frames) { var sum = 0; repeat(channels) { sum += shorts[k++] }; mono[f] = sum * scale }
+         }
+         if (channels == 2) {
+          var mixed = 0.0; var power = 0.0
+          for (f in 0 until frames) {
+           val left = if (isFloat) interleaved[2*f] else shorts[2*f]/32768f
+           val right = if (isFloat) interleaved[2*f+1] else shorts[2*f+1]/32768f
+           mixed += (mono[f]*mono[f]).toDouble(); power += 0.5*(left*left+right*right)
+          }
+          if (power>1e-10 && mixed < power*0.063)
+           for (f in 0 until frames) mono[f] = if (isFloat) interleaved[2*f] else shorts[2*f]/32768f
          }
          for (f in 0 until frames) { val v = mono[f]; mono[f] = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f }
          val ptsFrame=(info.presentationTimeUs*rate/1_000_000.0).roundToLong()

@@ -84,6 +84,11 @@ object Models {
  val turbo = listOf("ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo.bin")
  /** Model for smart transcription after a run with [selected]: the chosen one, else the best
   * Turbo installed; null when it is missing or is the model of the run itself. */
+ const val ULTRA = "ggml-parakeet-ultra-q8_0.bin"
+ fun multilingualFallback(o: Options): String? {
+  val candidates = files.value.filter { !isParakeet(it) && !isEnglishOnly(it) && spec(it)?.language == null && spec(it)?.group == ModelGroup.Multilingual }
+  return o.smartModel.takeIf { it in candidates } ?: candidates.firstOrNull { it.contains("small") } ?: candidates.minByOrNull { File(directory,it).length() }
+ }
  fun smartModel(o: Options, selected: String): String? {
   val installed = files.value
   return (o.smartModel.takeIf { it.isNotBlank() && it in installed } ?: turbo.firstOrNull { it in installed })?.takeIf { it != selected }
@@ -111,6 +116,7 @@ object Models {
   // Download parts are kept so an interrupted download resumes; imports restart.
   directory.listFiles()?.filter { it.name.endsWith(".import") }?.forEach { it.delete() }
   refresh()
+  if (Sessions.state.value.selectedModel.isBlank() && ULTRA in files.value) select(ULTRA)
  }
  fun refresh() {
   local.value=directory.listFiles()?.filter { it.extension=="bin" }?.map { it.name }?.sorted()?:emptyList()

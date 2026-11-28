@@ -163,7 +163,7 @@ class ProofreadTest {
   // Only the other model hears it.
   assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 70)).contains("Turbo يسمع هنا أكثر"))
   // ...but not when it is unsure of what it heard (music, noise).
-  assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 30)).contains("نفس الشي"))
+  assertTrue(Diagnosis.report(0, 5000, stats, 2, labels, listOf(2, 2, 7), listOf(50, 50, 30)).contains("غير مؤكد"))
   assertTrue(Diagnosis.report(0, 5000, null, 0, labels, listOf(0, 0, 0), listOf(-1, -1, -1)).contains("ولا نموذج سمع"))
  }
 
