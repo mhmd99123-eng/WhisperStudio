@@ -18,6 +18,10 @@
 
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *, jobject, jstring, jstring, jstring, jboolean, jboolean, jint, jint, jint, jstring, jint, jint, jint, jboolean, jboolean, jlong, jboolean, jstring, jstring, jlongArray, jobject);
 
+#if __has_include("diagnostic_trace.h")
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_captureNext(JNIEnv *, jobject, jstring);
+#endif
+
 namespace {
 struct Str : _jobject { std::string s; };
 template <typename T> struct Arr : _jobject { std::vector<T> v; };
@@ -127,6 +131,9 @@ int main(int argc, char **argv) {
         }
         ranges = reinterpret_cast<jlongArray>(r);
     }
+#if __has_include("diagnostic_trace.h")
+    if (!o["capture"].empty()) Java_com_whisperstudio_NativeEngine_captureNext(&env, nullptr, str(o["capture"]));
+#endif
     int enhance = num("enhance");
 #if __has_include("hybrid_vad.h")
     if (flag("adaptive")) enhance |= 256 | 32 | 64 | (20 << 12);

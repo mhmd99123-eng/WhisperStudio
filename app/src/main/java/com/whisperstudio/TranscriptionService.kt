@@ -347,17 +347,6 @@ class TranscriptionService : Service() {
         Sessions.addSuggestions(found)
     }
 
-    /** Refinement with "auto"/"multi": the language the cues there were heard in, when one
-     * clearly dominates. A known language also lets the engine shorten its encoder window. */
-    private fun refineLanguage(session: StudioState): String? {
-        val r = ranges ?: return null
-        if (session.options.language !in setOf("auto", "multi")) return null
-        val langs = ArrayList<String>(); var i = 0
-        while (i + 1 < r.size) { Refine.inside(session.cues, r[i], r[i + 1]).mapNotNullTo(langs) { it.lang.ifBlank { null } }; i += 2 }
-        val top = langs.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return null
-        return top.key.takeIf { top.value * 10 >= langs.size * 9 }
-    }
-
     /** Seconds of work per second of re-transcribed audio, per model, for the next estimate. */
     private fun rememberRefineRate(model: String, r: LongArray) {
         var audio = 0L; var i = 0
@@ -477,8 +466,9 @@ class TranscriptionService : Service() {
             if (mainDone && ranges == null) Sessions.setMissed(holesFound.toList(), append = resumeMs > 0)
             if (mainDone && o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel)) offerGaps(o)
             val hot=getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
-            if (mainDone && o.smart && smartModel == null && Models.isParakeet(model.name) && holesFound.isNotEmpty())
-                smartNote="بقي نشاط بلا نص. العربي خارج لغات Ultra. لم يُستخدم احتياطي متعدد اللغات."
+            if (mainDone && Models.isParakeet(model.name) &&
+                ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
+                smartNote="العربية ولغات أخرى خارج تغطية Ultra. تفريغها يحتاج Whisper متعدد اللغات."
             if (!hot) smartModel?.takeIf { mainDone }?.let { smart(session,it,cached) }
             else if (mainDone && o.smart) smartNote="توقفت المراجعة الإضافية بسبب حرارة الجهاز."
             // Speakers right after a full run (never fails the transcription itself).
@@ -512,13 +502,21 @@ class TranscriptionService : Service() {
      * changed ones come back as suggestions (never fails the transcription itself). */
     private suspend fun smart(session: StudioState, file: String, speech: File) {
         val doubtful = Sessions.state.value.cues.filter { it.doubt.isNotEmpty() }
+            .sortedByDescending { it.doubt.size.toDouble()/it.wordList().size.coerceAtLeast(1) }
         val totalMs=speech.length()/64
         var audioLeft=minOf(totalMs*(if(session.options.quality==2) 20 else 8)/100, session.options.recoverySeconds*1000L)
         if(totalMs<12000) audioLeft=minOf(totalMs/2,session.options.recoverySeconds*1000L)
         val intervals=ArrayList<Pair<Long,Long>>()
         val cues=Sessions.state.value.cues
-        val candidates=holesFound.sortedByDescending { it.sure }.map { it.startMs to it.endMs } +
-            doubtful.map { it.startMs to it.endMs }
+        val holes=holesFound.sortedByDescending { it.sure }
+        val candidates=buildList {
+            // Give both dropped audio and suspect existing text a chance within the same budget.
+            val count=maxOf(holes.size,doubtful.size)
+            for(i in 0 until count) {
+                holes.getOrNull(i)?.let { add(it.startMs to it.endMs) }
+                doubtful.getOrNull(i)?.let { add(it.startMs to it.endMs) }
+            }
+        }
         for ((start,end) in candidates) {
             if(audioLeft<500) break
             val a=(start-200).coerceAtLeast(0)
@@ -647,7 +645,10 @@ class TranscriptionService : Service() {
         }
         val written = Sessions.state.value.cues.filter { it.endMs > from && it.startMs < to }.sumOf { Speakers.words(it.text).size }
         diagnosisReport = Diagnosis.report(from, to, stats, written, readings.map { it.first }, heard.toList(), sure.toList())
-        diagnosisReport += "\n" + listOfNotNull("زمن فك الترميز ${(decodeSeconds*1000).toLong()} ms",
+        MemoryWatch.sample()
+        val reported= session.missed.filter { it.endMs>from && it.startMs<to }
+        diagnosisReport += "\n" + listOfNotNull("فجوات مسجّلة في هذا الجزء · ${reported.size}",
+            "زمن فك الترميز ${(decodeSeconds*1000).toLong()} ms",
             "Silero خام · متوسط ${stats?.getOrNull(7)?.takeIf { it>=0 }} · قمة ${stats?.getOrNull(8)?.takeIf { it>=0 }}",
             "نشاط طيفي مستقل ${((stats?.getOrNull(9) ?: 0f)*100).toInt()}%",
             MemoryWatch.reportLine(this),"حالة الحرارة (Android) ${getSystemService(PowerManager::class.java).currentThermalStatus}",

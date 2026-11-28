@@ -31,6 +31,12 @@ object Waves {
 
  /** Loads (or builds) the waveform for [uri]. Decoding is skipped while other media
   * work runs, because FFmpeg cancellation in the app is shared. */
+ @Synchronized fun invalidate() {
+  job?.cancel()
+  job=null
+  mutable.value=null
+ }
+
  @Synchronized fun load(context: Context, uri: String, busy: Boolean) {
   val current = mutable.value
   if (current?.uri == uri && (current.peaks != null || job?.isActive == true)) return

@@ -436,7 +436,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     var selected by remember(source) { mutableIntStateOf(AudioTracks.selected(context,uri)) }
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      (listOf("المسار التلقائي")+tracks).forEachIndexed { i,label ->
-      FilterChip(selected==i-1,onClick={ AudioTracks.choose(context,uri,i-1);selected=i-1 },enabled=!s.running,label={Text(label)})
+      FilterChip(selected==i-1,onClick={ AudioTracks.choose(context,uri,i-1);Waves.invalidate();selected=i-1 },enabled=!s.running,label={Text(label)})
      }
     }
    }

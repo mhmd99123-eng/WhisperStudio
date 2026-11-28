@@ -26,7 +26,8 @@ namespace media {
 struct Progress {
     std::function<void(int)> report = [](int) {};
     const std::atomic<bool> *cancelled = nullptr;
-    bool stop() const { return cancelled && cancelled->load(); }
+    std::function<bool()> timedOut;
+    bool stop() const { return (cancelled && cancelled->load()) || (timedOut && timedOut()); }
 };
 
 inline std::string err(int code) { char b[128]; av_strerror(code, b, sizeof b); return b; }
@@ -264,9 +265,9 @@ inline std::string decode_pcm(int fd, const std::string &out, int out_rate, cons
 }
 inline bool channel_clip(int fd, int ordinal, int channel, size_t start, size_t end,
                          const Progress &progress, std::vector<float> &out) {
-    if (fd < 0 || end <= start || end-start > 12*16000) return false;
+    if (fd < 0 || end <= start || end-start > 12*16000 || progress.stop()) return false;
     AudioIn input(fd);
-    if (!input.open(ordinal).empty() || input.codec->ch_layout.nb_channels != 2) return false;
+    if (!input.open(ordinal).empty() || input.codec->ch_layout.nb_channels != 2 || progress.stop()) return false;
     const auto *stream = input.in.fmt->streams[input.stream];
     const double from = start/16000.0, to = end/16000.0;
     const auto pts = static_cast<int64_t>((std::max(0.0,from-0.15)+input.origin())/av_q2d(stream->time_base));

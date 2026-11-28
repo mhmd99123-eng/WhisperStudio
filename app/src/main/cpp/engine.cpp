@@ -93,23 +93,24 @@ void emit(Bridge &b, long long start, long long end, const std::string &text, co
 }
 
 // Is this Whisper segment real speech, or text invented over silence/music?
-bool keepSegment(Bridge &b, long long start, long long end, const std::string &text) {
- if (studio::trim(text).empty()) return false;
+const char *rejectionReason(Bridge &b, long long start, long long end, const std::string &text) {
+ if (end <= start) return "توقيت خارج النافذة";
+ if (studio::trim(text).empty()) return "نص فارغ";
  // Second pass: anything the main pass already transcribed is not repeated.
- if (b.rescue && studio::speech_coverage(b.mainCovered, start, end) > 0.5) return false;
+ if (b.rescue && studio::speech_coverage(b.mainCovered, start, end) > 0.5) return "يتداخل مع تفريغ موجود";
  if (b.loose && b.audio) {
   const double maybe = studio::speech_coverage(*b.loose, start, end);
   // No speech-like sound at all and only background level: invented.
-  if (maybe <= 0.0 && studio::rms(b.audio, static_cast<size_t>(start), static_cast<size_t>(end)) < b.floor * 2.5f) return false;
+  if (maybe <= 0.0 && studio::rms(b.audio, static_cast<size_t>(start), static_cast<size_t>(end)) < b.floor * 2.5f) return "نشاط تحت مستوى الخلفية";
   // Known subtitle-credit phrases need solid speech underneath to be kept.
-  if (b.tight && studio::is_boilerplate(text) && studio::speech_coverage(*b.tight, start, end) < 0.35) return false;
+  if (b.tight && studio::is_boilerplate(text) && studio::speech_coverage(*b.tight, start, end) < 0.35) return "عبارة متكررة من النموذج مع دليل صوتي ضعيف";
  }
  // Decoding loops repeat a long line again and again; real short replies
  // ("yes… yes") are kept.
  const std::string t = studio::trim(text);
- if (t == b.last_text && studio::utf8_length(t) >= 12) { if (++b.repeats >= 2) return false; }
+ if (t == b.last_text && studio::utf8_length(t) >= 12) { if (++b.repeats >= 2) return "تكرار من مفكك الترميز"; }
  else { b.last_text = t; b.repeats = 0; }
- return true;
+ return nullptr;
 }
 
 // One recognized segment on the source timeline, with its tokens (word timing, confidence).
@@ -122,9 +123,13 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
  for (const auto &s : segments) {
   if (cancelled) return;
   const long long start = s.start, end = s.end;
-  const bool kept = end > start && keepSegment(b, start, end, s.text);
-  if (b.trace && b.trace->active()) b.trace->notes << (kept ? "خام" : "مستبعد") << " @" << start/16 << "–" << end/16 << " ms " << s.text << "\n";
-  if (!kept) continue;
+  const char *reason = rejectionReason(b, start, end, s.text);
+  if (b.trace && b.trace->active()) {
+   b.trace->notes << (reason ? reason : "نص النموذج") << " @" << start/16 << "–" << end/16 << " ms " << s.text;
+   if (!b.language.empty()) b.trace->notes << " [" << b.language << "]";
+   b.trace->notes << "\n";
+  }
+  if (reason) continue;
   b.covered.push_back({static_cast<size_t>(start), static_cast<size_t>(end), true});
   auto segment = studio::words_of_segment(s.pieces, start, end);
   if (segment.empty()) segment = studio::words_of_segment({{" " + s.text, start, end}}, start, end);
@@ -150,7 +155,7 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
   }
   c.start = s; c.end = e;
  }
- studio::ensure_readable(cues, window_end + 16000);
+ studio::ensure_readable(cues, window_end);
  for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf, c.times); }
 }
 
@@ -325,6 +330,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const auto timeLimit=std::exchange(nextLimit,0);
   auto runDeadline=Clock::now()+std::chrono::milliseconds(timeLimit);
   const auto rawPath = std::exchange(sourcePcm, {});
+  const auto traceStart = Clock::now();
   [[maybe_unused]] const int fd=std::exchange(sourceFd,-1), ordinal=std::exchange(sourceTrack,-1);
   DiagnosticTrace trace(std::exchange(nextTrace, {}));
   Mapping audio(p); const size_t total=audio.bytes/sizeof(float);
@@ -398,6 +404,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
   }
   if(cancelled) throw std::runtime_error("Cancelled");
+  if(trace.active()) trace.notes << "تجهيز المقطع · " << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-traceStart).count() << " ms\n";
   std::vector<float> noise;
   // Loudness above the background: a timing fallback (cues where the speech map found nothing,
   // fixed windows, a picked stretch), and in the second pass a voice the speech model rejected.
@@ -438,6 +445,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // "multi": the language is identified for every window. Shorter windows,
   // cut at pauses, make each window more likely to hold a single language.
   const bool multi = std::string(lang) == "multi";
+  const bool parakeetModel = std::string(m).find("parakeet") != std::string::npos;
   if (partial) {
    // Each requested range as one window (split at quiet points if long).
    for (const auto &r : only) {
@@ -453,7 +461,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    if (padded.empty()) padded.insert(padded.end(), hybrid.begin(), hybrid.end());
    padded = studio::merge_ranges(std::move(padded), 0);
    const size_t pad = STUDIO_PAD_MS > 0 ? size_t(STUDIO_PAD_MS) * 16 : (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
-   windows = multi ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
+   windows = multi && !parakeetModel ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
                    : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, size_t(STUDIO_WINDOW_MAX_S) * 16000);
   } else if (vad) {
    // No Silero: energy gate per fixed window.
@@ -498,6 +506,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if (adaptive && !partial && windows.empty() && !nothingLeft && !loud.empty()) {
    windows = studio::pack_windows(audio.data, total, loud, 4800, 16000, 14*16000);
   }
+  if (adaptive && windows.empty() && loud.empty()) nothingLeft = true;
   if (windows.empty() && !nothingLeft) {
    status(100, "لم يُعثر على كلام في الملف");
    env->DeleteLocalRef(cls);
@@ -524,7 +533,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   if (nothingLeft) break;
   // 3) Model. Parakeet (NVIDIA TDT) files run on their own engine: no language detection,
   // prompt or translation, and greedy decoding with word timing from the model itself.
-  const bool parakeetModel = std::string(m).find("parakeet") != std::string::npos;
   bool hasGpu=false;
   if (gpu && !parakeetModel) {
    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
@@ -537,6 +545,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   cp.flash_attn=!cp.use_gpu;
   status(5,cp.use_gpu?"تحميل النموذج · Vulkan":"تحميل النموذج");
   if(cancelled) throw std::runtime_error("Cancelled");
+  const auto modelStart=Clock::now();
   if (parakeetModel) {
    auto pp = parakeet_context_default_params();
    pp.use_gpu = false;
@@ -549,6 +558,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    if(!ctx && cp.use_gpu) { cp.use_gpu=false; cp.flash_attn=true; gpuFailed(); status(5,"Vulkan غير متاح · المعالج"); ctx=whisper_init_from_file_with_params(m,cp); }
    if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
   }
+  if(trace.active()) trace.notes << "تحميل النموذج · " << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-modelStart).count() << " ms\n";
   // Where each written word is (Parakeet): the second pass and gap fill look between words.
   // A Parakeet window comes back as one segment, so its span says nothing about gaps inside.
   std::vector<studio::SpeechWindow> wordSpans;
@@ -626,6 +636,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    const char *window_language = selected_language;
    if (!window_language && whisper_is_multilingual(ctx) && (multi || !allowed.empty())) {
     window_language = identify(input, sample_count, n_threads);
+    if (trace.active() && window_language) trace.notes << "احتمال اللغة " << window_language << " · " << probs[whisper_lang_id(window_language)] << "\n";
     if (window_language && stop-start >= 24000 && probs[whisper_lang_id(window_language)] >= 0.55f) b.language = window_language;
    }
    // A hand-picked stretch is short: it gets the most careful decode (beam 5, fallback).
@@ -702,6 +713,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    done += range.end - range.start;
   }
 
+  if(trace.active()) trace.notes << "التفريغ · " << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-mainStart).count() << " ms\n";
   // 5) Second pass: sounds that look like speech but produced no text.
   if (rescue && !cancelled) {
    const auto gaps = missed(*b.loose, pk ? wordSpans : b.covered, audio.data, b.floor, from);
@@ -787,17 +799,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     const size_t a = h.start > 8000 ? h.start - 8000 : 0, z = std::min(total, h.end + 8000);
     const size_t cost = std::max<size_t>(z-a, 19200);
     if (adaptive && (cost > remaining || Clock::now() >= deadline)) return out;
-    if (adaptive) remaining -= cost;
     const float *base = original && original->bytes/4 >= z ? original->data : audio.data;
     std::vector<float> buffer;
     if (channel >= 0) {
 #ifndef WS_HARNESS
      media::Progress progress; progress.cancelled=&cancelled;
+     progress.timedOut=[&] { return adaptive && Clock::now()>=deadline; };
      if (!media::channel_clip(fd,ordinal,channel,a,z,progress,buffer)) return out;
 #else
      return out;
 #endif
     } else buffer.assign(base+a,base+z);
+    if (adaptive) remaining -= cost;
     studio::enhance(buffer, chain, noise);
     if (buffer.size() < 16000 * 12 / 10) buffer.resize(16000 * 12 / 10, 0.f);
     auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
