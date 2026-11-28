@@ -94,3 +94,11 @@ package and requires text from a known short recording before making it selectab
 benchmark in the app runs the installed models in sequence and reports timings, RTF, peak
 observed memory and reference accuracy. Galaxy S23 Ultra performance has to be measured on
 that device. The Linux numbers do not establish an improvement over the user's 6.1× measurement.
+
+
+The broader regression run of the initial recovery implementation found increased primary
+WER on overlapping speech (13.9% to 19.4%) and room whispers (7.4% to 14.4%) when the existing
+second pass was bypassed. Version 2.33.1 restores that second pass and its conservative speech
+map for Smart and Maximum Accuracy. The spectral detector is used for the additional bounded
+review and for the empty-map fallback. The 2.32.1 speed figures above describe that tested
+build only. See the Android and engine workflow runs for builds of the new revision.

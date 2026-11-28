@@ -416,9 +416,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // High sensitivity (or the whisper boost): anything clearly louder than the background is
    // "maybe speech" too, so the second pass also checks what the speech model rejected
    // (very high: closer to the background).
+   // Keep the main decoder and the proven second pass on the original speech
+   // map. Spectral evidence widens the independent, budgeted review only.
    maybe = loose;
-   maybe.insert(maybe.end(), hybrid.begin(), hybrid.end());
-   maybe = studio::merge_ranges(std::move(maybe), 0);
    if (sensitivity_index >= 2) {
     const auto l = studio::loud_regions(audio.data, total, sensitivity_index >= 3 ? 2.f : 2.5f);
     maybe.insert(maybe.end(), l.begin(), l.end());
@@ -513,7 +513,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    throw std::runtime_error("No speech found. Raise the sensitivity or turn off silence skipping.");
   }
   size_t speechSamples=0; for (const auto &w : windows) speechSamples += w.end - w.start;
-  const bool rescue = !(adaptive && std::string(m).find("parakeet") != std::string::npos) && second_pass && haveSpeechMap && !partial;
+  const bool rescue = second_pass && haveSpeechMap && !partial;
   // Progress share of the main pass. The second pass gets a share that matches the
   // "maybe speech" outside the main windows, so the bar does not sit at 95%.
   int mainShare = 95;
@@ -792,6 +792,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    std::unique_ptr<Mapping> original;
    if (!rawPath.empty() && rawPath != p) original=std::make_unique<Mapping>(rawPath.c_str());
    const auto holes = wordless(wordSpans, adaptive ? target : std::max<size_t>(60 * 16000, speechSamples / 4));
+   const auto writtenForRecovery = studio::merge_ranges(wordSpans,0);
    // One reading of [h] with context; the words whose middle lies in the stretch.
    struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
    auto hear = [&](const studio::SpeechWindow &h, int chain, int channel = -1) {
@@ -825,6 +826,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
       const std::string word = studio::trim(w.text);
       // Unsure words are left out, as in the second pass (measured: more wrong than right).
       if (word.empty() || (!adaptive && w.p < 0.5f)) continue;
+      if (adaptive && studio::speech_coverage(writtenForRecovery,middle-1600,middle+1600)>0.5) continue;
       if (!out.text.empty()) out.text += ' ';
       out.text += word; out.conf.push_back(w.p); out.times.push_back(w.start); out.times.push_back(w.end);
       if (out.first < 0) out.first = w.start;
