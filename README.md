@@ -259,6 +259,13 @@ account, or audio upload. Internet is used only when downloading a model.
   mixed keeps them, and with 14 s windows gave the best result measured (14.14 -> 12.64 %,
   music under talk 10.0 -> 6.9 %, no words written over laughs and sighs), at some cost on a
   few clean whispers, so it stays a choice for videos with music or noise.
+- **v2.34 GigaAM (Russian)**: a new optional model under Modern, SberDevices' GigaAM, Russian
+  only, through the sherpa-onnx engine already used for noise clean-up (no whisper.cpp change
+  needed). This is the official sherpa-onnx conversion of GigaAM **v2** (~172 MB, int8 encoder),
+  not v3: v3 (which adds punctuation and letter case) has no sherpa-onnx-ready conversion yet, so
+  its output is lowercase with no punctuation. Verified against the model's own published test
+  recording (full, correct Pushkin transcription) before being added; swap to v3 once a verified
+  conversion exists. MIT licensed.
 
 ## Use
 

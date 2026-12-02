@@ -8,6 +8,7 @@ internal object ModernCatalog {
  const val NEMOTRON = "nemotron-unified-0.6b-int8"
  const val MOON_EN = "moonshine-medium-streaming-en"
  const val MOON_AR = "moonshine-tiny-streaming-ar"
+ const val GIGAAM = "gigaam-v2-ru-int8"
 
  data class Asset(val path: String,val url: String,val bytes: Long,val sha: String)
  data class Pack(val spec: ModelSpec,val assets: List<Asset>,val contents: Set<String> = emptySet()) {
@@ -19,8 +20,8 @@ internal object ModernCatalog {
  private const val SHERPA_MODELS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
  private fun archive(repoName: String,bytes: Long,sha: String) = listOf(Asset(
     "bundle.tar.bz2",SHERPA_MODELS+"$repoName.tar.bz2",bytes,sha))
- private fun make(key: String,title: String,note: String,assets: List<Asset>,contains: Set<String> = emptySet()) = Pack(
-    ModelSpec(key,title,"${assets.sumOf { it.bytes }/1_000_000} MB",ModelGroup.Modern,note),assets,contains)
+ private fun make(key: String,title: String,note: String,assets: List<Asset>,contains: Set<String> = emptySet(),language: String? = null) = Pack(
+    ModelSpec(key,title,"${assets.sumOf { it.bytes }/1_000_000} MB",ModelGroup.Modern,note,language=language),assets,contains)
  private const val OMNI_URL = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094/"
  private const val NEMO_URL = "https://huggingface.co/pisar/nemotron-unified-asr-0.6b-sherpa-onnx/resolve/7691099b36bdb2978117a78834442435e55d59f3/"
  val packs = listOf(
@@ -49,6 +50,9 @@ internal object ModernCatalog {
       Asset("streaming_config.json","https://download.moonshine.ai/model/medium-streaming-en/quantized_26_11_02/streaming_config.json",513,"28e83b7a28e91472692a035e0dae3116422ae43aeb2bef5ed822c44ce89b88af"),
       Asset("tokenizer.bin","https://download.moonshine.ai/model/medium-streaming-en/quantized_26_11_02/tokenizer.bin",249974,"6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"),
     )),
+    make(GIGAAM,"GigaAM v2 · روسي متخصص","مخصص للروسية فقط، من SberDevices. أدق من النماذج متعددة اللغات في الروسية، وأخف وأسرع منها (حوالي 172 ميجا). ملاحظة: نص بدون علامات ترقيم ولا حروف كبيرة (أحرف صغيرة فقط). يوصى بذاكرة 3 GB أو أكثر.",
+      archive("sherpa-onnx-nemo-transducer-giga-am-v2-russian-2025-04-19",172422327,"6c4bec4c4a70961fc4ec583bf5506089480a9a649c1816ef96b6e4fb8338cd71"),
+      setOf("encoder.int8.onnx","decoder.onnx","joiner.onnx","tokens.txt"),language="ru"),
     make(MOON_AR,"Moonshine Arabic Tiny Streaming","العربية. يوصى بذاكرة 4 GB أو أكثر.",listOf(
       Asset("adapter.ort","https://download.moonshine.ai/model/tiny-streaming-ar/quantized_26_08_24/adapter.ort",1318472,"9c1278a338b4ff268fc5741be01446d56ca9cba9ff5f4a75c5e1b2c2e2739361"),
       Asset("cross_kv.ort","https://download.moonshine.ai/model/tiny-streaming-ar/quantized_26_08_24/cross_kv.ort",1288120,"e317af289233894f49da429d4561150c2f61ca86c1b9ca91c6edd3fb4fdeecb5"),
@@ -66,6 +70,7 @@ internal object ModernCatalog {
   OMNI -> "أكثر من 1600 لغة في تحويل Sherpa CTC. من بينها العربية والإنجليزية والفرنسية والإسبانية والألمانية."
   MOON_EN -> "الإنجليزية (en)"
   MOON_AR -> "العربية (ar)"
+  GIGAAM -> "الروسية (ru) فقط"
   else -> null
  }
  fun get(key: String) = packs.firstOrNull { it.spec.file==key }

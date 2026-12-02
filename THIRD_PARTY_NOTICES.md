@@ -86,5 +86,12 @@ Timing references are clip speech boundaries in milliseconds, not hand-aligned w
 - Meta Omnilingual ASR is the Sherpa 300M CTC INT8 conversion. The optional files include
   the license published with the weights.
   https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12
+- GigaAM v2 (Russian, NeMo transducer) — MIT, SberDevices/Salute Developers. Official
+  sherpa-onnx conversion (`sherpa-onnx-nemo-transducer-giga-am-v2-russian-2025-04-19`), an
+  optional checksum-verified download. Output is lowercase without punctuation (the model's
+  own limitation); GigaAM v3, which adds punctuation and casing, has no sherpa-onnx-ready
+  conversion yet as of this release.
+  https://github.com/salute-developers/GigaAM ·
+  https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
 - Apache Commons Compress 1.27.1 decompresses the verified Qwen3-ASR tarball. Apache-2.0.
   https://commons.apache.org/proper/commons-compress/

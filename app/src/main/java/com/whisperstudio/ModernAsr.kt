@@ -45,6 +45,9 @@ internal object ModernAsr {
    ModernCatalog.NEMOTRON -> OfflineModelConfig(numThreads=threads,
        tokens=child("tokens.txt"),modelType="nemo_transducer",
        transducer=OfflineTransducerModelConfig(child("encoder.onnx"),child("decoder.onnx"),child("joiner.onnx")))
+   ModernCatalog.GIGAAM -> OfflineModelConfig(numThreads=threads,
+       tokens=child("tokens.txt"),modelType="nemo_transducer",
+       transducer=OfflineTransducerModelConfig(child("encoder.int8.onnx"),child("decoder.onnx"),child("joiner.onnx")))
    ModernCatalog.OMNI -> OfflineModelConfig(numThreads=threads,tokens=child("tokens.txt"),
        omnilingual=OfflineOmnilingualAsrCtcModelConfig(child("model.int8.onnx")))
    else -> error("Unsupported model")
@@ -59,7 +62,8 @@ internal object ModernAsr {
      val result=native.getResult(stream)
      val first=result.timestamps.firstOrNull()?.takeIf { it.isFinite() }?.let { (it*1000).roundToLong() } ?: 0L
      val last=result.timestamps.lastOrNull()?.takeIf { it.isFinite() }?.let { (it*1000).roundToLong()+150 } ?: timeMs
-     val language=result.lang.removeSurrounding("<|","|>").ifBlank { AdaptiveLanguage.detect(result.text) }
+     val language=if(key==ModernCatalog.GIGAAM) "ru" else
+      result.lang.removeSurrounding("<|","|>").ifBlank { AdaptiveLanguage.detect(result.text) }
      listOf(Reading(result.text,language,first,last))
     } finally { stream.release() }
    }
@@ -70,7 +74,7 @@ internal object ModernAsr {
  /** The downloaded files become selectable only after their Android runtime decodes
   * a short known recording. Do this under the same lock as all recognition jobs. */
  fun validate(key: String,folder: File,assets: AssetManager) {
-  val lang=if(key==ModernCatalog.MOON_AR) "ar" else "en"
+  val lang=when(key) { ModernCatalog.MOON_AR -> "ar"; ModernCatalog.GIGAAM -> "ru"; else -> "en" }
   val bytes=assets.open("benchmark/smoke/$lang.pcm16").use { it.readBytes() }
   val pcm=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
   val samples=FloatArray(pcm.remaining()) { pcm.get()/32768f }
