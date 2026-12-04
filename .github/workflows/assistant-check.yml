@@ -1,0 +1,27 @@
+name: Assistant prompts check
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - 'tools/assistant_check.py'
+   - 'app/src/main/assets/assistant/**'
+   - '.github/workflows/assistant-check.yml'
+permissions:
+ contents: read
+jobs:
+ check:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+   - uses: actions/checkout@v4
+   - name: llama-server from the app's llama.cpp tag
+     run: |
+      git clone -q --depth 1 --branch b12538 https://github.com/ggml-org/llama.cpp.git /tmp/llama
+      cmake -S /tmp/llama -B /tmp/llama/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > /dev/null
+      cmake --build /tmp/llama/build --target llama-server -j 4 > /dev/null
+      ls -la /tmp/llama/build/bin/llama-server
+   - name: Prompts on a sample transcript
+     run: >
+      python3 tools/assistant_check.py /tmp/llama/build/bin/llama-server
+      "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+      "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q4_K_M.gguf"

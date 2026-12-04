@@ -1,19 +1,28 @@
 name: Build Android APK
+# One build per push (a pull_request trigger built the same commit a second time).
 on:
  push:
- pull_request:
  workflow_dispatch:
+  inputs:
+   ref:
+    description: 'Older commit to rebuild and add to the development pre-release (nothing is removed)'
+    required: false
+    default: ''
 permissions:
  contents: read
 concurrency:
- group: apk-${{ github.ref }}
+ group: apk-${{ github.ref }}-${{ github.event.inputs.ref }}
  cancel-in-progress: true
 jobs:
  build:
   runs-on: ubuntu-latest
+  permissions:
+   contents: write # the development pre-release
   timeout-minutes: 60
   steps:
    - uses: actions/checkout@v4
+     with:
+      ref: ${{ github.event.inputs.ref }}
    - uses: actions/setup-java@v4
      with:
       distribution: temurin
@@ -25,15 +34,44 @@ jobs:
    - name: Test, lint, and build APK
      run: |
       chmod +x gradlew
-      ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
    - uses: actions/upload-artifact@v4
+     # The account's artifact storage can fill up; the APK is also published below.
+     continue-on-error: true
      with:
-      name: WhisperStudio-debug-arm64
-      path: app/build/outputs/apk/debug/app-debug.apk
+      name: WhisperStudio-arm64
+      path: app/build/outputs/apk/release/app-release.apk
       if-no-files-found: error
       retention-days: 14
+   - name: Publish the APK as the development pre-release
+     if: github.event_name == 'push' && github.ref == 'refs/heads/v2-ui-speed-models'
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+      apk="WhisperStudio-$version.apk"
+      cp app/build/outputs/apk/release/app-release.apk "$apk"
+      gh release view dev >/dev/null 2>&1 || gh release create dev --prerelease --target "$GITHUB_SHA" --title "Development build" --notes "Latest build of the v2 branch."
+      # A published version is never replaced: a change ships only with a new version number.
+      if gh release view dev --json assets --jq '.assets[].name' | grep -qxF "$apk"; then echo "$apk is already published; bump versionName to publish"; exit 0; fi
+      # The newest APK and the previous version are kept, so going back stays one tap away.
+      keep=$(gh release view dev --json assets --jq '.assets[].name' | grep -vxF "$apk" | sort -V | tail -1 || true)
+      for old in $(gh release view dev --json assets --jq '.assets[].name'); do
+       [ "$old" = "$apk" ] || [ "$old" = "$keep" ] || gh release delete-asset dev "$old" --yes
+      done
+      gh release upload dev "$apk" --clobber
+      gh release edit dev --title "WhisperStudio $version (development)" --notes "Build $GITHUB_RUN_NUMBER of the v2 branch, commit ${GITHUB_SHA::7}."
+   - name: Add a rebuilt older version to the development pre-release
+     if: github.event_name == 'workflow_dispatch' && github.event.inputs.ref != ''
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+      cp app/build/outputs/apk/release/app-release.apk "WhisperStudio-$version.apk"
+      gh release upload dev "WhisperStudio-$version.apk" --clobber
    - uses: actions/upload-artifact@v4
      if: always()
+     continue-on-error: true
      with:
       name: validation-reports
       path: |

@@ -42,6 +42,63 @@
       "filename": "ggml-tiny-q5_1.bin",
       "bytes": 32152673,
       "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+    },
+    {
+      "filename": "ggml-medium-q5_0.bin",
+      "bytes": 539212467,
+      "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"
+    },
+    {
+      "filename": "ggml-large-v3-turbo-q8_0.bin",
+      "bytes": 874188075,
+      "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1"
+    },
+    {
+      "filename": "ggml-tiny-q8_0.bin",
+      "bytes": 43537433,
+      "sha256": "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca"
+    },
+    {
+      "filename": "ggml-base-q8_0.bin",
+      "bytes": 81768585,
+      "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9"
+    },
+    {
+      "filename": "ggml-small-q8_0.bin",
+      "bytes": 264464607,
+      "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f"
+    },
+    {
+      "filename": "ggml-medium-q8_0.bin",
+      "bytes": 823369779,
+      "sha256": "42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502"
+    },
+    {
+      "filename": "ggml-large-v3-q5_0.bin",
+      "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"
+    },
+    {
+      "filename": "ggml-small.bin",
+      "bytes": 487601967,
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
     }
-  ]
+  ],
+  "community": {
+    "source": "https://huggingface.co/linkstar612/polyvox-whisper-ggml",
+    "note": "Community q8_0 conversions; no pinned SHA-256. The app validates the GGML header only.",
+    "models": [
+      {
+        "filename": "ggml-coriollon-ru-turbo-q8_0.bin",
+        "language": "ru",
+        "upstream": "coriollon/whisper-large-v3-turbo-russian",
+        "license": "Apache-2.0"
+      },
+      {
+        "filename": "ggml-oddadmix-ar-turbo-q8_0.bin",
+        "language": "ar",
+        "upstream": "oddadmix/whisper-large-v3-turbo-arabic-dialectal",
+        "license": "Apache-2.0"
+      }
+    ]
+  }
 }

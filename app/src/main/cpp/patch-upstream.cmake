@@ -1,5 +1,6 @@
-# Build-system-only fixes for pinned whisper.cpp v1.7.6 Android cross-builds.
-# No inference code changes. Replacements are idempotent across CMake reconfiguration.
+# Build-system-only fixes for whisper.cpp Android cross-builds (written for v1.7.6; on newer
+# releases a pattern that no longer exists is simply left alone). No inference code changes.
+# Replacements are idempotent across CMake reconfiguration.
 set(vulkan_file "${whisper_SOURCE_DIR}/ggml/src/ggml-vulkan/CMakeLists.txt")
 file(READ "${vulkan_file}" vulkan_cmake)
 string(REPLACE "CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=" "CMAKE_ARGS -DCMAKE_MAKE_PROGRAM=\${CMAKE_MAKE_PROGRAM}\n                   -DCMAKE_INSTALL_PREFIX=" vulkan_cmake "${vulkan_cmake}")

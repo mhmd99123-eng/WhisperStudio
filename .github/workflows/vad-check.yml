@@ -1,0 +1,69 @@
+name: VAD check
+# A newer Silero VAD against the one the app ships, on the app's own engine. Both versions are
+# converted to ggml with whisper.cpp's converter (the shipped version must come out identical to
+# its pinned file, which proves the conversion); then the long recordings run with each detector:
+# base = shipped, head = new.
+on:
+ workflow_dispatch:
+  inputs:
+   version:
+    description: 'silero-vad version to test'
+    required: false
+    default: '6.3'
+ push:
+  paths:
+   - '.github/workflows/vad-check.yml'
+   - 'tools/convert_silero.py'
+permissions:
+ contents: read
+jobs:
+ vad:
+  runs-on: ubuntu-latest
+  timeout-minutes: 150
+  env:
+   VERSION: ${{ github.event.inputs.version || '6.3' }}
+  steps:
+   - uses: actions/checkout@v4
+   - uses: actions/setup-python@v5
+     with:
+      python-version: '3.12'
+   - name: Tools and engine
+     run: |
+      sudo apt-get update -qq; for i in 1 2 3; do sudo apt-get install -y -qq --no-install-recommends ffmpeg && break; sleep 10; done
+      pip install -q numpy scipy
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt")" && git checkout -q FETCH_HEAD
+      cd "$GITHUB_WORKSPACE" && cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null && cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
+   - name: Models
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      mkdir -p /tmp/m && cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
+      echo "fa28ec8c6afd9893da9829ec9f2fa908a60bc0fbebd37fd60bbd2f0953076fb2  ggml-parakeet-ultra-q8_0.bin" | sha256sum -c -
+      curl -sfL -o shipped.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  shipped.bin" | sha256sum -c -
+   - name: Convert (whisper.cpp's converter, CPU PyTorch)
+     run: |
+      python3 -m venv /tmp/cv
+      # silero-vad 6.2 imports torchaudio when loaded.
+      /tmp/cv/bin/pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+      # silero-vad 6.2.2 also imports onnxruntime when loaded.
+      /tmp/cv/bin/pip install -q packaging numpy onnxruntime
+      for v in 6.2.0 "$VERSION"; do
+       /tmp/cv/bin/pip install -q --no-deps --force-reinstall "silero-vad==$v"
+       /tmp/cv/bin/python tools/convert_silero.py /tmp/wcpp/models/convert-silero-vad-to-ggml.py "/tmp/m/silero-$v.bin" > /tmp/m/convert-$v.log
+      done
+      sha256sum /tmp/m/*.bin | grep silero; ls -l /tmp/m/silero-*.bin /tmp/m/shipped.bin
+      # The conversion reproduces the shipped file exactly, and the new one has every tensor.
+      cmp /tmp/m/silero-6.2.0.bin /tmp/m/shipped.bin && echo "6.2.0 conversion identical to the shipped file"
+      test "$(stat -c %s "/tmp/m/silero-$VERSION.bin")" = "$(stat -c %s /tmp/m/shipped.bin)"
+   - uses: actions/upload-artifact@v4
+     with:
+      name: ggml-silero-v${{ env.VERSION }}
+      path: /tmp/m/silero-${{ env.VERSION }}.bin
+   - name: Measure (base = shipped detector, head = new)
+     run: |
+      curl -sfL -o /tmp/ls.tgz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o /tmp/ls.tgz https://us.openslr.org/resources/12/test-other.tar.gz
+      mkdir -p /tmp/ls && tar -xzf /tmp/ls.tgz -C /tmp/ls && rm /tmp/ls.tgz
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin "/tmp/m/silero-$VERSION.bin" \
+       --head /tmp/head/engine-harness --base /tmp/head/engine-harness --base-vad /tmp/m/shipped.bin

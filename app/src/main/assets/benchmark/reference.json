@@ -1,0 +1,80 @@
+[
+ {
+  "label": "كلام بشري مسجّل",
+  "start": 400,
+  "end": 11337,
+  "text": "And so my fellow Americans ask not what your country can do for you ask what you can do for your country"
+ },
+ {
+  "label": "همس اصطناعي",
+  "start": 11737,
+  "end": 13219,
+  "text": "Please open the blue door"
+ },
+ {
+  "label": "كلام منخفض",
+  "start": 13619,
+  "end": 15179,
+  "text": "The train leaves at seven"
+ },
+ {
+  "label": "كلام سريع",
+  "start": 15579,
+  "end": 16816,
+  "text": "Bring the red folder back tomorrow"
+ },
+ {
+  "label": "ضوضاء",
+  "start": 17216,
+  "end": 19222,
+  "text": "The bus is waiting outside"
+ },
+ {
+  "label": "متحدث أول",
+  "start": 19622,
+  "end": 20678,
+  "text": "Where is the ticket"
+ },
+ {
+  "label": "متحدث ثانٍ",
+  "start": 21078,
+  "end": 22148,
+  "text": "I left it here"
+ },
+ {
+  "label": "فرنسي",
+  "start": 22548,
+  "end": 23869,
+  "text": "Nous avons perdu le train"
+ },
+ {
+  "label": "عربي",
+  "start": 24269,
+  "end": 25396,
+  "text": "أريد كوب ماء"
+ },
+ {
+  "label": "تبديل داخل جملة",
+  "start": 25796,
+  "end": 28201,
+  "text": "The next stop is la gare centrale"
+ },
+ {
+  "label": "صمت",
+  "start": 28601,
+  "end": 30601,
+  "text": ""
+ },
+ {
+  "label": "محاكاة زفير",
+  "start": 31001,
+  "end": 32501,
+  "text": ""
+ },
+ {
+  "label": "موسيقى بلا كلام",
+  "start": 32901,
+  "end": 34901,
+  "text": ""
+ }
+]

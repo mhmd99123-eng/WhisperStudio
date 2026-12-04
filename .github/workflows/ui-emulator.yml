@@ -1,0 +1,68 @@
+name: UI on emulator
+# The published APK on an Android emulator with a project like a real one (about 600 cues,
+# doubtful words, suggestions): every tab is driven like a user and photographed, and the run
+# is recorded, so layout problems can be seen without a phone. The app itself is not changed.
+on:
+ workflow_dispatch:
+  inputs:
+   apk:
+    description: 'APK file name on the dev release (default: the newest)'
+    required: false
+    default: ''
+ push:
+  paths:
+   - 'tools/ui_check/**'
+   - '.github/workflows/ui-emulator.yml'
+permissions:
+ contents: write
+jobs:
+ ui:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  strategy:
+   fail-fast: false
+   matrix:
+    # The API 33 image cannot run arm64 apps (INSTALL_FAILED_NO_MATCHING_ABIS); 35 can.
+    api: [35]
+  steps:
+   - uses: actions/checkout@v4
+   - name: Enable KVM
+     run: |
+      echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+      sudo udevadm control --reload-rules
+      sudo udevadm trigger --name-match=kvm
+   - name: APK (newest on the dev release)
+     env:
+      GH_TOKEN: ${{ github.token }}
+      WANT: ${{ github.event.inputs.apk }}
+     run: |
+      sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg > /dev/null
+      name="$WANT"
+      if [ -z "$name" ]; then name=$(gh release view dev -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -E '^WhisperStudio-[0-9.]+\.apk$' | sort -V | tail -1); fi
+      echo "APK: $name"
+      gh release download dev -R "$GITHUB_REPOSITORY" -p "$name" -O /tmp/app.apk
+   - name: Run on the emulator
+     uses: reactivecircus/android-emulator-runner@v2
+     with:
+      api-level: ${{ matrix.api }}
+      target: google_apis
+      arch: x86_64
+      profile: pixel_6
+      disable-animations: true
+      emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+      script: bash tools/ui_check/run.sh /tmp/app.apk /tmp/ui
+   # The pictures also go to the ui-shots branch, so they can be read with git alone.
+   - name: Pictures to the ui-shots branch
+     if: always()
+     run: |
+      cd /tmp/ui || exit 0
+      rm -f run.mp4.tmp
+      if [ -f run.mp4 ]; then ffmpeg -loglevel error -y -i run.mp4 -vf "fps=1/4,scale=360:-1" frame-%03d.jpg || true; fi
+      git init -q -b ui-shots . && git add -A ':!run.mp4' && git -c user.name=ui-check -c user.email=ui@check commit -qm "UI check API ${{ matrix.api }} ${{ github.sha }}"
+      git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ui-shots:ui-shots-api${{ matrix.api }}
+   - uses: actions/upload-artifact@v4
+     if: always()
+     with:
+      name: ui-api${{ matrix.api }}
+      path: /tmp/ui
+      retention-days: 7
