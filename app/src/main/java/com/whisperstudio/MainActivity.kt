@@ -985,6 +985,9 @@ private class CueTimeline(private val cues: List<Cue>) {
  }
  val batchStatus = s.status.startsWith(TranscriptionService.MISSED_BATCH_LABEL)
  val canTranscribeAll = !s.running && s.selectedModel.isNotBlank() && batchMissed.isNotEmpty()
+ // The main model (even boosted) already failed on this stretch once (that is why it is here).
+ // A genuinely different, installed model is a real second opinion; the same one rarely helps twice.
+ val missedRetryModel = Models.multilingualFallback(s.options)?.takeIf { it != s.selectedModel } ?: s.selectedModel
  val missedNow = missedAt?.takeIf { it in missed }
  fun listen(m: Missed?) {
   missedAt = m
@@ -999,7 +1002,7 @@ private class CueTimeline(private val cues: List<Cue>) {
   val ranges = Refine.missedRanges(batchMissed, s.cues, Missing.CONTEXT_MS)
   listen(null)
   tools = true
-  start(context, null, ranges = ranges, model = s.selectedModel, region = true, boost = true, noise = s.options.noise, missedBatch = true)
+  start(context, null, ranges = ranges, model = missedRetryModel, region = true, boost = true, noise = s.options.noise, missedBatch = true)
  }
  fun missedAfter(m: Missed) = missed.firstOrNull { it != m && it.startMs >= m.startMs }
  fun nextMissed(m: Missed) { val next = missedAfter(m); listen(next); if (next == null) Toast.makeText(context, "خلصت الأماكن المشكوك فيها", Toast.LENGTH_SHORT).show() }
@@ -1020,7 +1023,7 @@ private class CueTimeline(private val cues: List<Cue>) {
     val (from, to) = Refine.cover(s.cues, (missedNow.startMs - Missing.CONTEXT_MS).coerceAtLeast(0), missedNow.endMs + Missing.CONTEXT_MS)
     val next = missedAfter(missedNow)
     Sessions.dropMissed(missedNow)
-    start(context, null, ranges = longArrayOf(from, to), model = s.selectedModel, region = true, boost = true, noise = s.options.noise)
+    start(context, null, ranges = longArrayOf(from, to), model = missedRetryModel, region = true, boost = true, noise = s.options.noise)
     Toast.makeText(context, "يتفرّغ الجزء · النتيجة تطلع اقتراح تراجعه", Toast.LENGTH_SHORT).show()
     listen(next) },
    onDrop = { val next = missedAfter(missedNow); Sessions.dropMissed(missedNow); listen(next) },

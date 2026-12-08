@@ -266,6 +266,14 @@ account, or audio upload. Internet is used only when downloading a model.
   its output is lowercase with no punctuation. Verified against the model's own published test
   recording (full, correct Pushkin transcription) before being added; swap to v3 once a verified
   conversion exists. MIT licensed.
+- **v2.34.1 missed-speech retry uses a second model**: "كلام ممكن ضايع" (possibly-missed speech)
+  reaches that list only after the main model, boosted, already failed on it once (and, for
+  Parakeet, after the automatic gap-fill pass tried too). Retrying it by hand ("ترجمة" / "فرّغ
+  الكل") used to run the very same model again, which rarely changes the outcome. It now retries
+  with the installed multilingual fallback model instead (the one smart transcription already uses
+  as a second opinion), when one is installed and differs from the main model; otherwise it falls
+  back to the previous behaviour unchanged. The result is still only ever a suggestion to accept or
+  reject — nothing is written automatically.
 
 ## Use
 
