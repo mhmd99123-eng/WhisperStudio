@@ -288,6 +288,14 @@ account, or audio upload. Internet is used only when downloading a model.
   the playback tools and status text, so as those came and went the action rows shifted position or
   scrolled out of reach, looking like the screen "jumped" and the buttons vanished. They now sit in a
   fixed spot right below that box, always in the same place.
+- **v2.34.4 Watch screen can't overflow the bottom bar anymore**: 2.34.3's fix moved two action rows
+  to a fixed spot, but that spot still had no scroll of its own — with a busy project (many doubtful
+  lines, many possibly-missed stretches, the model-choice row) the combined height of the player,
+  cards and tools could still exceed the screen, pushing the last row under the bottom navigation bar
+  where it couldn't be reached or tapped. Everything above the cue list (player, region bar, the
+  missed-speech/quick-review cards, the tools panel and its action rows) is now one scrollable section
+  capped at 70% of the screen height; the cue list below it always keeps real, guaranteed room,
+  whatever is shown above.
 
 ## Use
 

@@ -1019,6 +1019,12 @@ private class CueTimeline(private val cues: List<Cue>) {
   onSave={ val r=it.copy(doubt=emptyList()); Sessions.edit(r); quickEditing=null; review(r) },
   onDelete={ val next=nextAfter(c); Sessions.delete(c.id); quickEditing=null; review(next) },onMerge={Sessions.merge(c.id);quickEditing=null},canMerge=s.cues.lastOrNull()?.id!=c.id) }
  Column(modifier) {
+  // Everything above the cue list scrolls together, capped well short of the full screen, so
+  // no combination of player + cards + tools can ever push the handle or the cue list off
+  // screen or under the bottom bar — it scrolls instead. The cue list below always keeps real
+  // room of its own.
+  val topMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.70f).dp
+  Column(Modifier.heightIn(max = topMax).verticalScroll(rememberScrollState())) {
   MediaPlayer(s)
   RegionBar(s)
   if (missedNow != null && quickCue == null) MissedCard(s, missedNow, left = missed.size, onAgain = { listen(missedNow) },
@@ -1058,24 +1064,21 @@ private class CueTimeline(private val cues: List<Cue>) {
    onKeep = { QuickAsk.state.value = null })
   androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null && missedNow == null) {
    Column {
-    // At most about two fifths of the screen, scrolling inside: status that comes and goes.
-    // The two action rows below sit outside this, in a fixed spot, so they never scroll out
-    // of reach or shift position as this part grows or shrinks.
-    val toolsMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.42f).dp
-    Column(Modifier.heightIn(max = toolsMax).verticalScroll(rememberScrollState())) {
-     PlaybackTools(s, onBurn)
-     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
-     if (showTimeline) WaveTimeline(s)
-     // A picked stretch (or a refinement) finished: review it right here.
-     if (batchStatus) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(s.status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-      if (s.running) TextButton(onClick = { context.startService(Intent(context, TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) }) { Text("إيقاف") }
-     } else if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-      maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
-     if ((!s.running || s.progress == 100 && !batchStatus) && s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-      TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
-     }
+    // This whole block is already inside the scrollable top section above, so nothing here
+    // needs its own height cap: it only ever adds to what can scroll, never pushes anything
+    // off screen.
+    PlaybackTools(s, onBurn)
+    val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
+    if (showTimeline) WaveTimeline(s)
+    // A picked stretch (or a refinement) finished: review it right here.
+    if (batchStatus) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+     Text(s.status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+     if (s.running) TextButton(onClick = { context.startService(Intent(context, TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) }) { Text("إيقاف") }
+    } else if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+    if ((!s.running || s.progress == 100 && !batchStatus) && s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+     Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+     TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
     }
     if (doubtfulCues.isNotEmpty() && !s.running) OutlinedButton(onClick = { review(doubtfulCues.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: doubtfulCues.first()) },
      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
@@ -1097,6 +1100,7 @@ private class CueTimeline(private val cues: List<Cue>) {
     }
    }
   }
+  } // end of the scrollable top section
   var pulled by remember { mutableFloatStateOf(0f) }
   Surface(color=MaterialTheme.colorScheme.surfaceVariant,modifier=Modifier.fillMaxWidth()
    .pointerInput(Unit) {
