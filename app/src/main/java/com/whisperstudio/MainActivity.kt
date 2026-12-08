@@ -987,7 +987,11 @@ private class CueTimeline(private val cues: List<Cue>) {
  val canTranscribeAll = !s.running && s.selectedModel.isNotBlank() && batchMissed.isNotEmpty()
  // The main model (even boosted) already failed on this stretch once (that is why it is here).
  // A genuinely different, installed model is a real second opinion; the same one rarely helps twice.
+ // That pick is automatic; "فرّغ الكل" lets the user override it by hand, model stays until changed.
  val missedRetryModel = Models.multilingualFallback(s.options)?.takeIf { it != s.selectedModel } ?: s.selectedModel
+ val missedFiles by Models.files.collectAsStateWithLifecycle()
+ var missedModelChoice by remember { mutableStateOf<String?>(null) }
+ val missedModel = missedModelChoice?.takeIf { it in missedFiles } ?: missedRetryModel
  val missedNow = missedAt?.takeIf { it in missed }
  fun listen(m: Missed?) {
   missedAt = m
@@ -1002,7 +1006,7 @@ private class CueTimeline(private val cues: List<Cue>) {
   val ranges = Refine.missedRanges(batchMissed, s.cues, Missing.CONTEXT_MS)
   listen(null)
   tools = true
-  start(context, null, ranges = ranges, model = missedRetryModel, region = true, boost = true, noise = s.options.noise, missedBatch = true)
+  start(context, null, ranges = ranges, model = missedModel, region = true, boost = true, noise = s.options.noise, missedBatch = true)
  }
  fun missedAfter(m: Missed) = missed.firstOrNull { it != m && it.startMs >= m.startMs }
  fun nextMissed(m: Missed) { val next = missedAfter(m); listen(next); if (next == null) Toast.makeText(context, "خلصت الأماكن المشكوك فيها", Toast.LENGTH_SHORT).show() }
@@ -1023,7 +1027,7 @@ private class CueTimeline(private val cues: List<Cue>) {
     val (from, to) = Refine.cover(s.cues, (missedNow.startMs - Missing.CONTEXT_MS).coerceAtLeast(0), missedNow.endMs + Missing.CONTEXT_MS)
     val next = missedAfter(missedNow)
     Sessions.dropMissed(missedNow)
-    start(context, null, ranges = longArrayOf(from, to), model = missedRetryModel, region = true, boost = true, noise = s.options.noise)
+    start(context, null, ranges = longArrayOf(from, to), model = missedModel, region = true, boost = true, noise = s.options.noise)
     Toast.makeText(context, "يتفرّغ الجزء · النتيجة تطلع اقتراح تراجعه", Toast.LENGTH_SHORT).show()
     listen(next) },
    onDrop = { val next = missedAfter(missedNow); Sessions.dropMissed(missedNow); listen(next) },
@@ -1053,29 +1057,43 @@ private class CueTimeline(private val cues: List<Cue>) {
    },
    onKeep = { QuickAsk.state.value = null })
   androidx.compose.animation.AnimatedVisibility(visible=tools && quickCue == null && missedNow == null) {
-   // At most about two fifths of the screen, scrolling inside: no button is pushed out of
-   // sight and the transcript below keeps its room.
-   val toolsMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.42f).dp
-   Column(Modifier.heightIn(max = toolsMax).verticalScroll(rememberScrollState())) {
-    PlaybackTools(s, onBurn)
-    val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
-    if (showTimeline) WaveTimeline(s)
-    // A picked stretch (or a refinement) finished: review it right here.
-    if (batchStatus) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-     Text(s.status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-     if (s.running) TextButton(onClick = { context.startService(Intent(context, TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) }) { Text("إيقاف") }
-    } else if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
-    if ((!s.running || s.progress == 100 && !batchStatus) && s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-     Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-     TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
+   Column {
+    // At most about two fifths of the screen, scrolling inside: status that comes and goes.
+    // The two action rows below sit outside this, in a fixed spot, so they never scroll out
+    // of reach or shift position as this part grows or shrinks.
+    val toolsMax = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.42f).dp
+    Column(Modifier.heightIn(max = toolsMax).verticalScroll(rememberScrollState())) {
+     PlaybackTools(s, onBurn)
+     val showTimeline by Playback.timeline.collectAsStateWithLifecycle()
+     if (showTimeline) WaveTimeline(s)
+     // A picked stretch (or a refinement) finished: review it right here.
+     if (batchStatus) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(s.status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+      if (s.running) TextButton(onClick = { context.startService(Intent(context, TranscriptionService::class.java).setAction(TranscriptionService.ACTION_CANCEL)) }) { Text("إيقاف") }
+     } else if (s.running && s.progress < 100) Text(s.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
+     if ((!s.running || s.progress == 100 && !batchStatus) && s.suggestions.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("اقتراحات بانتظار مراجعتك · ${s.suggestions.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+      TextButton(onClick = { suggestionsDialog = true }) { Text("مراجعة") }
+     }
     }
     if (doubtfulCues.isNotEmpty() && !s.running) OutlinedButton(onClick = { review(doubtfulCues.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: doubtfulCues.first()) },
-     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
-    if (missed.isNotEmpty() && !s.running) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
+    if (missed.isNotEmpty() && !s.running) Column(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
      OutlinedButton(onClick = { listen(missed.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: missed.first()) },
-      modifier = Modifier.weight(1f)) { Text("كلام ممكن ضايع · ${missed.size}") }
-     Button(enabled = canTranscribeAll, onClick = ::transcribeAllMissed) { Text("فرّغ الكل") }
+      modifier = Modifier.fillMaxWidth()) { Text("كلام ممكن ضايع · ${missed.size}") }
+     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      var missedPick by remember { mutableStateOf(false) }
+      val missedSorted = remember(missedFiles) { missedFiles.sortedByDescending { java.io.File(Models.directory, it).length() } }
+      Box(Modifier.weight(1f)) {
+       AssistChip(onClick = { missedPick = true }, label = { Text((missedModelChoice?.let { Models.label(it) } ?: "تلقائي") + " ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+       DropdownMenu(expanded = missedPick, onDismissRequest = { missedPick = false }) {
+        DropdownMenuItem(text = { Text("تلقائي · ثاني نموذج مثبت") }, onClick = { missedModelChoice = null; missedPick = false })
+        missedSorted.forEach { f -> DropdownMenuItem(text = { Text(Models.label(f) + if (f == s.selectedModel) " · نموذج التفريغ" else "") }, onClick = { missedModelChoice = f; missedPick = false }) }
+       }
+      }
+      Button(enabled = canTranscribeAll, onClick = ::transcribeAllMissed) { Text("فرّغ الكل") }
+     }
     }
    }
   }

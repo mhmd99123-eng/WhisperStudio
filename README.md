@@ -280,6 +280,14 @@ account, or audio upload. Internet is used only when downloading a model.
   open by default. The Models screen's groups (Multilingual, Parakeet, Modern, …) fold the same
   way, opening by themselves the first time a group holds the model in use. Nothing about what a
   section does changed, only whether it is shown by default.
+- **v2.34.3 pick the model for «فرّغ الكل» by hand, and a steadier Watch screen**: the missed-speech
+  retry picked its fallback model automatically with no way to override it; a model chip next to
+  "فرّغ الكل" now lets the user choose any installed model instead (default stays "تلقائي", the same
+  automatic pick as before — nothing changes unless it is touched). Also: the "مراجعة سريعة" and
+  "كلام ممكن ضايع" action rows on the Watch screen used to sit inside the same small scrolling box as
+  the playback tools and status text, so as those came and went the action rows shifted position or
+  scrolled out of reach, looking like the screen "jumped" and the buttons vanished. They now sit in a
+  fixed spot right below that box, always in the same place.
 
 ## Use
 
