@@ -274,6 +274,12 @@ account, or audio upload. Internet is used only when downloading a model.
   as a second opinion), when one is installed and differs from the main model; otherwise it falls
   back to the previous behaviour unchanged. The result is still only ever a suggestion to accept or
   reject — nothing is written automatically.
+- **v2.34.2 collapsible settings and model groups**: the Settings screen's seven sections (model,
+  quality, silence, speakers, auto-correct, background, privacy) used to all sit open at once; they
+  now fold closed and open on tap, like the burn panel already does, with only "النموذج واللغة"
+  open by default. The Models screen's groups (Multilingual, Parakeet, Modern, …) fold the same
+  way, opening by themselves the first time a group holds the model in use. Nothing about what a
+  section does changed, only whether it is shown by default.
 
 ## Use
 

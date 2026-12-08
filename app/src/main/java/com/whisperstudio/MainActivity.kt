@@ -2338,6 +2338,9 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  var delete by remember {mutableStateOf<String?>(null)}
  val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
   assistants.filter { f->Models.catalog.none {it.file==f} }.map { ModelSpec(it,it.removeSuffix(".gguf"),"محلي",ModelGroup.Assistant) }
+ // Folded by group so the list opens short; a group opens by itself the first time it holds the
+ // model in use, and otherwise remembers whatever the user last chose for it.
+ val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
  LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
   item { BatteryBanner() }
   item {
@@ -2350,12 +2353,18 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    // The context assistant is retired from the menus; an installed one stays listed so it can be deleted.
    val inGroup = specs.filter { it.group == group && (group != ModelGroup.Assistant || it.file in assistants) }
    if (inGroup.isEmpty()) return@forEach
+   val isOpen = expandedGroups[group.name] ?: inGroup.any { it.file == s.selectedModel }
    item(key="h-${group.name}") {
-    Column(Modifier.padding(top=8.dp)) {
-     Text(group.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
+    Column(Modifier.padding(top=8.dp).fillMaxWidth().clickable { expandedGroups[group.name] = !isOpen }) {
+     Row(verticalAlignment=Alignment.CenterVertically) {
+      Text(group.title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary,modifier=Modifier.weight(1f))
+      Text("${inGroup.size}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(end=6.dp))
+      Text(if(isOpen) "▴" else "▾",color=MaterialTheme.colorScheme.primary)
+     }
      Text(group.note,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
    }
+   if (!isOpen) return@forEach
    items(inGroup,key={it.file}) { m ->
     val t=transfers[m.file];val installed=m.file in files || m.file in assistants;val selected=s.selectedModel==m.file
     Card(Modifier.fillMaxWidth(),colors=if(selected) CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer) else CardDefaults.cardColors()) {
@@ -2452,7 +2461,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  var pickModel by remember { mutableStateOf(false) }
  Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
   if(s.running) Text("الإعدادات مقفلة أثناء التفريغ.",color=MaterialTheme.colorScheme.secondary,style=MaterialTheme.typography.bodySmall)
-  Section("النموذج واللغة") {
+  Section("النموذج واللغة", startOpen = true) {
    SettingRow("النموذج", if(s.selectedModel.isBlank()) "لم يُختر" else Models.label(s.selectedModel)) {
     Box {
      TextButton(enabled=enabled,onClick={ if(files.isEmpty()) onModels() else pickModel=true }) { Text(if(files.isEmpty()) "تنزيل" else "تغيير") }
@@ -2651,11 +2660,17 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  },confirmButton={TextButton(onClick={pickLanguage=false}){Text("إغلاق")}})
 }
 
-@Composable private fun Section(title: String, content: @Composable ColumnScope.()->Unit) {
+/** A settings group that folds away when not needed, so the screen opens short; tap the title
+ * to open it. [startOpen] keeps the first, most-used group visible by default. */
+@Composable private fun Section(title: String, startOpen: Boolean = false, content: @Composable ColumnScope.()->Unit) {
+ var open by rememberSaveable(title) { mutableStateOf(startOpen) }
  Card(Modifier.fillMaxWidth()) {
   Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-   Text(title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
-   content()
+   Row(Modifier.fillMaxWidth().clickable { open=!open },verticalAlignment=Alignment.CenterVertically) {
+    Text(title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary,modifier=Modifier.weight(1f))
+    Text(if(open) "▴" else "▾",color=MaterialTheme.colorScheme.primary)
+   }
+   if(open) content()
   }
  }
 }
