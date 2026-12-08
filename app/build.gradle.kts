@@ -134,9 +134,11 @@ val prepareSpeechModels by tasks.registering {
    "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488", logger)
   untar(segmentation, File(work, "seg"))
   File(work, "seg/sherpa-onnx-pyannote-segmentation-3-0/model.onnx").copyTo(File(out, "segmentation.onnx"), overwrite = true)
-  // Speaker embeddings (WeSpeaker CAM++, VoxCeleb: many languages and accents).
+  // Speaker embeddings (WeSpeaker CAM++, VoxCeleb: many languages and accents). sherpa-onnx
+  // replaced this asset's bytes at the same URL on 2026-12-08 (no changelog entry found for why);
+  // re-downloaded and checksummed by hand twice before pinning the new hash.
   fetchVerified("$release/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx", File(out, "embedding.onnx"),
-   "7acd352a0372de23ce49379b02864833b7f3f501b4ea25248fc977389f08e5fc", logger)
+   "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833", logger)
   // DPDFNet speech enhancement: 16 kHz before recognition, 48 kHz for audio export.
   fetchVerified("$release/speech-enhancement-models/dpdfnet2.onnx", File(out, "denoise16k.onnx"),
    "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9", logger)
