@@ -1,0 +1,46 @@
+name: Cohere Transcribe 2 Nano - export feasibility check (isolated test)
+
+# This is an isolated, throwaway experiment. It does NOT build or touch
+# WhisperStudio's app module at all -- it only tries to find out, with a
+# real run on a machine that actually has internet access, whether
+# CohereLabs/cohere-transcribe-2.0-nano can even be exported to ONNX with
+# today's tooling. Nothing here is wired into the main app.
+
+on:
+  push:
+    branches:
+      - cohere-transcribe2-test
+    paths:
+      - "cohere-test-app/**"
+      - ".github/workflows/cohere-transcribe2-test.yml"
+  workflow_dispatch: {}
+
+jobs:
+  try-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install tooling (transformers main branch + optimum + onnx)
+        run: |
+          python -m pip install --upgrade pip
+          pip install "git+https://github.com/huggingface/transformers"
+          pip install "optimum[exporters]" onnx onnxruntime huggingface_hub
+
+      - name: Run feasibility check
+        working-directory: cohere-test-app
+        run: python export_check.py
+
+      - name: Upload whatever ONNX output exists (if any)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-transcribe2-nano-onnx-attempt
+          path: cohere-test-app/onnx-out
+          if-no-files-found: ignore
+          retention-days: 14
