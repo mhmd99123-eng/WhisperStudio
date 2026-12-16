@@ -30,7 +30,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install "git+https://github.com/huggingface/transformers"
-          pip install "optimum[exporters]" onnx onnxruntime huggingface_hub
+          pip install optimum onnx onnxruntime onnxconverter-common huggingface_hub
+          python -m pip show optimum
+          which optimum-cli || true
+          python -c "import optimum.exporters.onnx" && echo "optimum.exporters.onnx importable"
 
       - name: Run feasibility check
         working-directory: cohere-test-app

@@ -55,12 +55,18 @@ def main():
     step("3) Does optimum recognize a task mapping for this model type, "
          "and can it export to ONNX?")
     try:
-        cmd = [
-            sys.executable, "-m", "optimum.exporters.onnx",
-            "--model", MODEL_ID,
-            "--task", "automatic-speech-recognition-with-past",
-            OUT_DIR,
-        ]
+        import shutil
+        cli = shutil.which("optimum-cli")
+        if cli:
+            cmd = [cli, "export", "onnx",
+                   "--model", MODEL_ID,
+                   "--task", "automatic-speech-recognition-with-past",
+                   OUT_DIR]
+        else:
+            cmd = [sys.executable, "-m", "optimum.exporters.onnx",
+                   "--model", MODEL_ID,
+                   "--task", "automatic-speech-recognition-with-past",
+                   OUT_DIR]
         print("running:", " ".join(cmd), flush=True)
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         print(result.stdout[-6000:], flush=True)
