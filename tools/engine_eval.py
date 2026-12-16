@@ -33,6 +33,7 @@ ap.add_argument("--seed", default=23, type=int, help="which sentences and how th
 ap.add_argument("--surround", default="", help="decoder harness (tools/decode_harness): also build 5.1 and stereo films from the music recordings (and talk, in stereo) and decode them with the plain and the dialogue mix")
 ap.add_argument("--denoise", default="", help="ATTEN[:MIX]: clean every recording with DPDFNet (the app's 16 kHz model, ATTEN dB cap) before the engine; MIX < 1 keeps that share of the cleaned sound and the rest of the original")
 ap.add_argument("--denoise-model", default="", help="DPDFNet ONNX model (16 kHz) for --denoise")
+ap.add_argument("--normalize", nargs="?", const="I=-16:TP=-1.5:LRA=11", default="", help="loudness-normalize every recording with FFmpeg's loudnorm (EBU R128) before the engine; optionally override the filter args, e.g. --normalize I=-23:TP=-2:LRA=7")
 ap.add_argument("--dump", default="", help="only build the recordings and write them (pcm path, references) to this JSON file")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
@@ -303,6 +304,13 @@ if args.surround:
     for rec in films: recordings += surround(rec)
     for rec in films + [r for r in recordings if r["name"] == "talk"]: recordings += stereo_film(rec)
 if args.only: recordings = [r for r in recordings if r["name"] in args.only.split(",")]
+if args.normalize:
+    for r in recordings:
+        dest = r["pcm"][:-4] + ".norm.pcm"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "f32le", "-ar", str(RATE), "-ac", "1", "-i", r["pcm"],
+                        "-af", f"loudnorm={args.normalize}", "-f", "f32le", "-ar", str(RATE), "-ac", "1", dest], check=True)
+        r["pcm"] = dest
+        print(f"normalized {r['name']}: loudnorm {args.normalize}")
 if args.denoise:
     import sherpa_onnx
     atten, _, mix = args.denoise.partition(":"); mix = float(mix or 1)

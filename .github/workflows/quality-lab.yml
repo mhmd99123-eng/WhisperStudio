@@ -145,6 +145,9 @@ jobs:
      - { name: window-14s, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '' }
      - { name: window-20s, defs: 'STUDIO_WINDOW_MAX_S=20', eval: '' }
      - { name: 14s-dpdfnet-half, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '--denoise 24:0.5' }
+     # Loudness normalization (FFmpeg loudnorm / EBU R128) before the engine, to see whether it
+     # helps the quiet / whispered words specifically (the "special" WER column).
+     - { name: loudnorm, defs: '', eval: '--normalize' }
   name: accuracy (${{ matrix.name }})
   steps:
    - uses: actions/checkout@v4
