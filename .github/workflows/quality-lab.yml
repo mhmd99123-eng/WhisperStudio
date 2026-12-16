@@ -141,10 +141,14 @@ jobs:
      # music 46.9 -> 33.3 %), 12 dB 14.56 / 9.36, half mixed 14.24 / 9.47.
      # Second round, on new recordings: the window length near 14 s, and with the half mix.
      - { name: app, defs: '', eval: '' }
-     - { name: window-10s, defs: 'STUDIO_WINDOW_MAX_S=10', eval: '' }
-     - { name: window-14s, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '' }
-     - { name: window-20s, defs: 'STUDIO_WINDOW_MAX_S=20', eval: '' }
-     - { name: 14s-dpdfnet-half, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '--denoise 24:0.5' }
+     # TEMP: window-10s/14s/20s and 14s-dpdfnet-half are already measured and documented above;
+     # trimmed out of the matrix for one run to get the loudnorm result faster (same seeds,
+     # sentences and models as always, so the loudnorm measurement itself is unaffected) -- restore
+     # them right after.
+     # - { name: window-10s, defs: 'STUDIO_WINDOW_MAX_S=10', eval: '' }
+     # - { name: window-14s, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '' }
+     # - { name: window-20s, defs: 'STUDIO_WINDOW_MAX_S=20', eval: '' }
+     # - { name: 14s-dpdfnet-half, defs: 'STUDIO_WINDOW_MAX_S=14', eval: '--denoise 24:0.5' }
      # Loudness normalization (FFmpeg loudnorm / EBU R128) before the engine, to see whether it
      # helps the quiet / whispered words specifically (the "special" WER column).
      - { name: loudnorm, defs: '', eval: '--normalize' }
