@@ -31,9 +31,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install "git+https://github.com/huggingface/transformers"
           pip install optimum onnx onnxruntime onnxconverter-common huggingface_hub
+          pip install optimum-onnx || true
           python -m pip show optimum
+          python -m pip show optimum-onnx || true
           which optimum-cli || true
-          python -c "import optimum.exporters.onnx" && echo "optimum.exporters.onnx importable"
+          python -c "import optimum.exporters.onnx" || echo "NOTE: optimum.exporters.onnx not importable -- continuing anyway, export_check.py will report the real error"
 
       - name: Run feasibility check
         working-directory: cohere-test-app
