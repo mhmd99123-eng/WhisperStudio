@@ -416,7 +416,7 @@ def score(rec, items):
 def run(harness, rec, profile, vad):
     started = time.time()
     r = subprocess.run([harness, args.model, rec["pcm"], vad, f"threads={args.threads}"] + profiles[profile],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, errors="replace")
     items = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     errors = [x for x in items if x["type"] == "error"]
     if r.returncode != 0 or errors: print(f"  harness failed on {rec['name']}: {errors or r.stderr[-300:]}")
@@ -458,7 +458,7 @@ def smart_pass(harness, rec, profile, items):
     enhance = int(setting.get("enhance", "1")) & 0b111  # audio preparation only, as the app's smart run
     started = time.time()
     r = subprocess.run([harness, args.smart_model, rec["pcm"], args.vad, f"threads={args.threads}", f"enhance={enhance}", f"sensitivity={setting.get('sensitivity', '1')}", "language=en",
-                        "ranges=" + ";".join(f"{a}-{b}" for a, b in joined)], capture_output=True, text=True)
+                        "ranges=" + ";".join(f"{a}-{b}" for a, b in joined)], capture_output=True, text=True, errors="replace")
     out["seconds_extra"] = time.time() - started
     fresh = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
     fresh = [x for x in fresh if x["type"] == "cue"]
