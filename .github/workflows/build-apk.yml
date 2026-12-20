@@ -31,6 +31,11 @@ jobs:
      run: |
       "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
    - uses: gradle/actions/setup-gradle@v4
+   - name: Speech library (built by sherpa-android.yml)
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      gh release download models -R "$GITHUB_REPOSITORY" -p "sherpa-onnx-$(grep -oP 'val sherpaCommit = "\K[^"]+' app/build.gradle.kts)-android-arm64.tar.bz2" -D libs
    - name: Test, lint, and build APK
      run: |
       chmod +x gradlew

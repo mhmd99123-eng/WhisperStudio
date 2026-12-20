@@ -2,6 +2,7 @@ package com.whisperstudio
 
 import ai.moonshine.voice.JNI
 import ai.moonshine.voice.Transcriber
+import com.k2fsa.sherpa.onnx.OfflineCohereTranscribeModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineOmnilingualAsrCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
@@ -22,7 +23,7 @@ internal object ModernAsr {
  private interface Reader: AutoCloseable {
   fun read(samples: FloatArray,timeMs: Long): List<Reading>
  }
- private fun open(model: File,threads: Int,key: String=model.name): Reader {
+ private fun open(model: File,threads: Int,key: String=model.name,language: String=""): Reader {
   fun child(name: String)=File(model,name).path
   if(key in setOf(ModernCatalog.MOON_EN,ModernCatalog.MOON_AR)) {
    val arabic=key==ModernCatalog.MOON_AR
@@ -48,6 +49,10 @@ internal object ModernAsr {
    ModernCatalog.GIGAAM -> OfflineModelConfig(numThreads=threads,
        tokens=child("tokens.txt"),modelType="nemo_transducer",
        transducer=OfflineTransducerModelConfig(child("encoder.int8.onnx"),child("decoder.onnx"),child("joiner.onnx")))
+   // The language is stated when it is known: automatic detection is weak on short stretches.
+   ModernCatalog.COHERE -> OfflineModelConfig(numThreads=threads,tokens=child("tokens.txt"),
+       cohereTranscribe=OfflineCohereTranscribeModelConfig(child("cohere-encoder.int8.onnx"),child("cohere-decoder.int8.onnx"),
+        language.takeIf { it in ModernCatalog.cohereLanguages } ?: "auto"))
    ModernCatalog.OMNI -> OfflineModelConfig(numThreads=threads,tokens=child("tokens.txt"),
        omnilingual=OfflineOmnilingualAsrCtcModelConfig(child("model.int8.onnx")))
    else -> error("Unsupported model")
@@ -62,9 +67,9 @@ internal object ModernAsr {
      val result=native.getResult(stream)
      val first=result.timestamps.firstOrNull()?.takeIf { it.isFinite() }?.let { (it*1000).roundToLong() } ?: 0L
      val last=result.timestamps.lastOrNull()?.takeIf { it.isFinite() }?.let { (it*1000).roundToLong()+150 } ?: timeMs
-     val language=if(key==ModernCatalog.GIGAAM) "ru" else
+     val spoken=if(key==ModernCatalog.GIGAAM) "ru" else if(key==ModernCatalog.COHERE && language in ModernCatalog.cohereLanguages) language else
       result.lang.removeSurrounding("<|","|>").ifBlank { AdaptiveLanguage.detect(result.text) }
-     listOf(Reading(result.text,language,first,last))
+     listOf(Reading(result.text,spoken,first,last))
     } finally { stream.release() }
    }
    override fun close()=native.release()
@@ -85,9 +90,9 @@ internal object ModernAsr {
   }
  }
 
- fun transcribe(model: File,pcm: File,vad: String,sensitivity: Int,flags: Int,threads: Int,maxChars: Int,lines: Int,
+ fun transcribe(model: File,pcm: File,vad: String,sensitivity: Int,flags: Int,threads: Int,maxChars: Int,lines: Int,language: String,
                 resume: Long,ranges: LongArray?,wallMs: Long,trace: File?,cancelled: ()->Boolean,callback: NativeEngine.Callback) {
-  val started=SystemClock.elapsedRealtime()
+  var started=SystemClock.elapsedRealtime()
   fun checkCancelled() { if(cancelled()) throw CancellationException("Cancelled") }
   fun timedOut()=wallMs>0 && SystemClock.elapsedRealtime()-started>=wallMs
   val limit=when(model.name) { ModernCatalog.QWEN -> 8; ModernCatalog.OMNI -> 10; else -> 14 }
@@ -99,7 +104,8 @@ internal object ModernAsr {
   val captured=if(trace!=null) java.io.ByteArrayOutputStream() else null
   val loading=SystemClock.elapsedRealtime()
   callback.onProgress(5,"تحميل النموذج · ${Models.label(model.name)}")
-  open(model,Cpu.threads(threads).coerceIn(1,8)).use { reader ->
+  open(model,Cpu.threads(threads).coerceIn(1,8),language=language).use { reader ->
+   started=SystemClock.elapsedRealtime() // the time limit is for reading, not for loading
    notes.appendLine("تحميل النموذج · ${SystemClock.elapsedRealtime()-loading} ms")
    RandomAccessFile(pcm,"r").use { file ->
     for(i in windows.indices step 2) {

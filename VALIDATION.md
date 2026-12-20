@@ -102,3 +102,35 @@ second pass was bypassed. Version 2.33.1 restores that second pass and its conse
 map for Smart and Maximum Accuracy. The spectral detector is used for the additional bounded
 review and for the empty-map fallback. The 2.32.1 speed figures above describe that tested
 build only. See the Android and engine workflow runs for builds of the new revision.
+
+## 2.35.0 host measurements
+
+On 2026-12-20, the app's engine (harness on x86-64 Linux, two threads) with Parakeet Ultra Q8 read
+18 mixes, 1942 s in total, made with seeds not used while tuning. Seven human recordings provide the
+voices; whispers and quiet voices are derived from them; the music and the everyday sounds are real
+recordings. The same voices were used while tuning, in other mixes. "Soft" is the word error rate
+of the whispered or quiet lines, "outside" the words written outside the marked speech.
+
+| Run | Normal speech | Soft | Outside | Time |
+| --- | ---: | ---: | ---: | ---: |
+| 2.34.4, default | 2.44% | 43.98% | 18 | 395 s |
+| 2.35.0, default | 2.34% | 28.21% | 35 | 600 s |
+| 2.34.4, smart whisper boost | 2.44% | 33.63% | 13 | 404 s |
+| 2.35.0, smart whisper boost | 2.44% | 25.58% | 19 | 588 s |
+
+| 2.35.0 against 2.34.4, default, soft words | 2.34.4 | 2.35.0 |
+| --- | ---: | ---: |
+| Whispers with everyday sounds | 3.5% | 3.5% |
+| Whispers, music 10 dB louder | 42.6% | 18.4% |
+| Whispers, music 20 dB louder | 95.6% | 67.8% |
+| Quiet voice under music | 31.7% | 20.8% |
+
+Of the 17 more words outside the marked speech, 6 are laughter that is in the sound, 4 are the true
+first word of a line written 0.3 to 0.5 s early, and 7 were invented over music (one phrase of six
+words and one single word, in 32 minutes). The recordings without speech gave no words. The runs
+take about half as long again on these recordings of under two minutes, where the minimum of one
+minute for the extra look applies; on a film it is limited to a quarter of the speech.
+
+The second reader and the automatic writing of a word heard by both models are covered by unit tests
+and by reading the same stretches with the model on Linux. Not verified: the Cohere model and the
+newer sherpa-onnx library on a phone, the time and memory there, and true whispers from a film.

@@ -1,0 +1,42 @@
+name: Speech library for Android
+# Builds sherpa-onnx for arm64 phones from a pinned commit and puts it in the models release.
+# Needed because Cohere Transcribe 2 Nano is read only by sherpa-onnx sources newer than its
+# last release (v2.0.4). When a release includes it, app/build.gradle.kts can go back to the
+# prebuilt archive. The app checks the SHA-256 printed here.
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - '.github/workflows/sherpa-android.yml'
+permissions:
+ contents: write
+env:
+ COMMIT: 37c91a1a513772576449a4d46ac83ddc7e9ced60
+jobs:
+ build:
+  runs-on: ubuntu-latest
+  timeout-minutes: 90
+  steps:
+   - name: Build
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      name="sherpa-onnx-${COMMIT::7}-android-arm64.tar.bz2"
+      # A published archive is never replaced: the app pins its hash.
+      if gh release view models -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qxF "$name"; then
+       gh release download models -R "$GITHUB_REPOSITORY" -p "$name" -D /tmp/have; sha256sum "/tmp/have/$name"; exit 0
+      fi
+      git clone -q https://github.com/k2-fsa/sherpa-onnx /tmp/s && cd /tmp/s && git checkout -q "$COMMIT"
+      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;27.2.12479018' > /dev/null
+      export ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" SHERPA_ONNX_ENABLE_TTS=OFF SHERPA_ONNX_ENABLE_C_API=OFF SHERPA_ONNX_ANDROID_PLATFORM=android-31 LDFLAGS="-Wl,-z,max-page-size=16384"
+      ./build-android-arm64-v8a.sh > /tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
+      lib=build-android-arm64-v8a/install/lib; ls -l $lib
+      readelf=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+      for f in libsherpa-onnx-jni.so libonnxruntime.so; do
+       echo "$f"; $readelf -dW $lib/$f | grep -E 'NEEDED|SONAME'
+       # 16 KB pages, like the rest of the app's libraries.
+       if $readelf -lW $lib/$f | grep LOAD | grep -qv 0x4000; then echo "$f is not aligned to 16 KB pages"; exit 1; fi
+      done
+      mkdir -p /tmp/p/arm64-v8a; cp $lib/libsherpa-onnx-jni.so $lib/libonnxruntime.so /tmp/p/arm64-v8a/; cp LICENSE /tmp/p/
+      tar -cjf "/tmp/$name" -C /tmp/p .; sha256sum "/tmp/$name"
+      gh release upload models "/tmp/$name" -R "$GITHUB_REPOSITORY"

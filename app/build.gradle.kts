@@ -12,8 +12,8 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio"
   minSdk = 31
   targetSdk = 35
-  versionCode = 55
-  versionName = "2.34.4"
+  versionCode = 56
+  versionName = "2.35.0"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=OFF", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
@@ -120,7 +120,11 @@ fun untar(archive: File, into: File) {
  val output = process.inputStream.bufferedReader().readText()
  check(process.waitFor() == 0) { "tar failed: $output" }
 }
-val sherpaVersion = "v1.13.6"
+// Built from this commit by .github/workflows/sherpa-android.yml: Cohere Transcribe 2 Nano is
+// newer than sherpa-onnx's last release. SHA-256 printed by that workflow.
+val sherpaCommit = "37c91a1"
+val sherpaSha256 = "SHA_TO_PIN"
+val sherpaArchive = "sherpa-onnx-$sherpaCommit-android-arm64.tar.bz2"
 val speechModelAssets = layout.buildDirectory.dir("generated/studio-speech-assets")
 val prepareSpeechModels by tasks.registering {
  val release = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
@@ -148,12 +152,15 @@ val prepareSpeechModels by tasks.registering {
 }
 val sherpaLibraries = layout.buildDirectory.dir("generated/sherpa-jni")
 val prepareSherpa by tasks.registering {
- inputs.property("version", sherpaVersion)
+ inputs.property("commit", sherpaCommit)
+ inputs.property("sha256", sherpaSha256)
  outputs.dir(sherpaLibraries)
  doLast {
+  // CI puts the archive here first (with its token, so it also works in a private repository).
+  val local = rootProject.file("libs/$sherpaArchive")
   val archive = File(temporaryDir, "sherpa-android.tar.bz2")
-  fetchVerified("https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-android.tar.bz2", archive,
-   "bb7f891b259f4faee5c55d4cc10d79a3ba2b27416e9320d2c4d044400834d75b", logger)
+  fetchVerified(if (local.isFile) local.toURI().toString() else "https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/$sherpaArchive",
+   archive, sherpaSha256, logger)
   val unpacked = File(temporaryDir, "unpacked").apply { deleteRecursively() }
   untar(archive, unpacked)
   val abi = unpacked.walkTopDown().first { it.isDirectory && it.name == "arm64-v8a" }
@@ -162,7 +169,7 @@ val prepareSherpa by tasks.registering {
   abi.listFiles()!!.filter { it.extension == "so" && it.name != "libc++_shared.so" }.forEach {
    it.copyTo(File(target, it.name), overwrite = true); logger.lifecycle("sherpa-onnx: ${it.name} ${it.length()} bytes")
   }
-  check(File(target, "libsherpa-onnx-jni.so").isFile) { "libsherpa-onnx-jni.so missing from $sherpaVersion" }
+  check(File(target, "libsherpa-onnx-jni.so").isFile) { "libsherpa-onnx-jni.so missing from $sherpaArchive" }
  }
 }
 android.sourceSets.getByName("main").assets.srcDir(speechDetectionAssets)
@@ -170,7 +177,7 @@ android.sourceSets.getByName("main").assets.srcDir(speechModelAssets)
 android.sourceSets.getByName("main").jniLibs.srcDir(sherpaLibraries)
 tasks.named("preBuild") { dependsOn(prepareSpeechDetection, prepareSpeechModels, prepareSherpa) }
 
-// Moonshine's SDK uses ORT 1.23.2, while sherpa uses ORT 1.27.1. Keep each native dependency
+// Moonshine's SDK uses ORT 1.23.2, while sherpa uses ORT 1.28.2. Keep each native dependency
 // with its matching SONAME. Same-length dynstr names preserve ELF offsets and page alignment.
 val moonshineOutput = layout.buildDirectory.dir("generated/moonshine")
 val moonshineJar = moonshineOutput.map { it.file("classes.jar") }

@@ -28,6 +28,34 @@ enum class ModelGroup(val title: String, val note: String) {
 data class ModelSpec(val file: String, val label: String, val size: String, val group: ModelGroup = ModelGroup.Imported,
                      val note: String = "", val url: String? = null, val sha256: String? = null,
                      val language: String? = null, val recommended: Boolean = false, val browser: Boolean = false)
+/** Which installed model reads again what the main one was unsure of (no Android needed, unit-tested). */
+object SecondReader {
+ /** Multilingual Whisper models, the most accurate first; tiny and base read worse than Ultra. */
+ private val order = listOf("large-v3-turbo-q8_0","large-v3-turbo-q5_0","large-v3-turbo","large-v3","medium","small","base","tiny")
+ fun whispers(installed: List<String>, o: Options): List<String> {
+  val all = installed.filter { f -> Models.spec(f)?.let { it.group == ModelGroup.Multilingual && it.language == null } == true }
+  return all.sortedBy { f -> if (f == o.smartModel) -1 else order.indexOfFirst { it in f }.let { if (it < 0) order.size else it } }
+ }
+ /** The languages the run asks for; empty when they are left to the model. */
+ fun asked(o: Options): List<String> = if (o.language !in setOf("multi","auto","")) listOf(o.language) else o.languages
+ fun pick(installed: List<String>, o: Options, selected: String): String? {
+  o.smartModel.takeIf { it.isNotBlank() && it in installed && it != selected }?.let { return it }
+  if (ModernCatalog.COHERE in installed && ModernCatalog.COHERE != selected && asked(o).all { it in ModernCatalog.cohereLanguages }) return ModernCatalog.COHERE
+  return whispers(installed, o).firstOrNull { it != selected }
+ }
+ /** Reads stretches where nobody may be talking. Whisper writes a sentence over almost every
+  * one of them (measured: music, breaths, steps), Cohere and Qwen stay silent. */
+ fun readsSilence(file: String) = file == ModernCatalog.COHERE || file == ModernCatalog.QWEN
+ /** Seconds of work per second of sound before the phone has measured its own. */
+ fun typicalRate(file: String) = when {
+  file == ModernCatalog.COHERE -> 0.4f
+  ModernCatalog.get(file) != null -> 0.8f
+  Models.isParakeet(file) -> 0.2f
+  "turbo" in file || "medium" in file -> 1.5f
+  "large" in file -> 5f
+  else -> 0.5f
+ }
+}
 data class ModelTransfer(val progress: Float = 0f,val message: String = "",val busy: Boolean = false)
 object Models {
  private const val MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -85,18 +113,14 @@ object Models {
  fun shortLabel(file: String) = file.removePrefix("ggml-").removeSuffix(".bin")
  /** Large v3 Turbo, best first: the default for refinement and smart transcription. */
  val turbo = listOf("ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo.bin")
- /** Model for smart transcription after a run with [selected]: the chosen one, else the best
-  * Turbo installed; null when it is missing or is the model of the run itself. */
  const val ULTRA = "ggml-parakeet-ultra-q8_0.bin"
- fun multilingualFallback(o: Options): String? {
-  if (o.smartModel==ModernCatalog.QWEN && ModernCatalog.QWEN in files.value) return ModernCatalog.QWEN
-  val candidates = files.value.filter { !isParakeet(it) && !isEnglishOnly(it) && spec(it)?.language == null && spec(it)?.group == ModelGroup.Multilingual }
-  return o.smartModel.takeIf { it in candidates } ?: candidates.firstOrNull { it.contains("small") } ?: candidates.minByOrNull { File(directory,it).length() }
- }
- fun smartModel(o: Options, selected: String): String? {
-  val installed = files.value
-  return (o.smartModel.takeIf { it.isNotBlank() && it in installed } ?: turbo.firstOrNull { it in installed })?.takeIf { it != selected }
- }
+ /** The second reader of smart transcription after a run with [selected]: the one the user chose,
+  * else Cohere (when it reads every language asked for), else the best multilingual Whisper
+  * installed, Turbo first. Never the model of the run itself. One choice for the hint on the
+  * screen and for the run (2.32-2.34 said Turbo and ran Small). */
+ fun smartModel(o: Options, selected: String): String? = SecondReader.pick(files.value, o, selected)
+ /** The best multilingual Whisper installed (a locked language needs one, Parakeet has no lock). */
+ fun multilingualWhisper(o: Options): String? = SecondReader.whispers(files.value, o).firstOrNull()
  fun select(file: String) {
   val language = spec(file)?.language
   Sessions.update { it.copy(selectedModel = file, options = if (language != null) it.options.copy(language = language) else it.options) }

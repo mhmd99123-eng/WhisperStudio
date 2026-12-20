@@ -37,6 +37,11 @@ jobs:
       mkdir -p app/src/test/java/com/whisperstudio && cp tools/screenshots/ScreensTest.kt app/src/test/java/com/whisperstudio/
       # No native code is needed to draw the screens.
       sed -i 's|^ externalNativeBuild { cmake { path|// &|' app/build.gradle.kts
+   - name: Speech library (built by sherpa-android.yml)
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      gh release download models -R "$GITHUB_REPOSITORY" -p "sherpa-onnx-$(grep -oP 'val sherpaCommit = "\K[^"]+' app/build.gradle.kts)-android-arm64.tar.bz2" -D libs
    - name: Render
      run: |
       chmod +x gradlew

@@ -1,4 +1,4 @@
-// From k2-fsa/sherpa-onnx v1.13.6 (Apache-2.0), kotlin-api/Speaker.kt: the extractor and
+// From k2-fsa/sherpa-onnx commit 37c91a1 (Apache-2.0), kotlin-api/Speaker.kt: the extractor and
 // manager classes only (the sample SpeakerRecognition object is left out).
 package com.k2fsa.sherpa.onnx
 

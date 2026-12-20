@@ -22,7 +22,7 @@ from scipy.signal import butter, lfilter, sosfilt
 ap = argparse.ArgumentParser()
 ap.add_argument("corpus"); ap.add_argument("model"); ap.add_argument("vad")
 ap.add_argument("--head", required=True); ap.add_argument("--base")
-ap.add_argument("--threads", default="4")
+ap.add_argument("--threads", default=str(min(4, os.cpu_count() or 4)))
 ap.add_argument("--profile", action="append", default=[], help="NAME=key=value,key=value (replaces the default profiles)")
 ap.add_argument("--only", default="", help="comma-separated recording names to run")
 ap.add_argument("--base-vad", default="", help="speech detector for the base build (default: the same as head), to compare detector versions")

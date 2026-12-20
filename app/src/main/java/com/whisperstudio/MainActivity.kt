@@ -198,7 +198,7 @@ private fun languageName(code: String) = languages.firstOrNull { it.first == cod
  * music under talk, overlapping voices, whispers in a room): Parakeet Ultra at medium
  * sensitivity was best overall; the whisper boost helps only whispers and rooms; gap fill,
  * "skip nothing" and higher sensitivity gave no gain and worse timing. Smart transcription
- * re-reads the doubtful lines with Turbo as suggestions to listen to before accepting.
+ * re-reads the doubtful lines with a second model (Cohere, else Turbo) as suggestions to listen to before accepting.
  * Every setup uses the dialogue mix (dialogue lab, Nov 2026: better on every 5.1 recording;
  * a file without a centre channel is unchanged). */
 private class Preset(val name: String, val note: String, val boost: Boolean, val smart: Boolean)
@@ -207,7 +207,7 @@ private val presetModels = listOf("ggml-parakeet-ultra-q8_0.bin", "ggml-parakeet
 private val presets = listOf(
  Preset("فيلم عادي","Ultra · حساسية متوسطة · عزل الحوار عن الموسيقى",boost=false,smart=false),
  Preset("همس وأصوات واطية","مثل «فيلم عادي» + تقوية الهمس الذكية · ترفع الواطي وتترك الكلام العالي",boost=true,smart=false),
- Preset("تفريغ ذكي","Ultra للملف كله، وTurbo يعيد قراءة المشكوك فيه كاقتراحات تسمعها قبل القبول",boost=false,smart=true),
+ Preset("تفريغ ذكي","Ultra للملف كله، ونموذج ثانٍ (Cohere أو Turbo) يعيد قراءة المشكوك فيه والأماكن الفاضية كاقتراحات",boost=false,smart=true),
 )
 /** Applies [p]; returns the name of a better model to download, if one is missing. */
 private fun applyPreset(p: Preset): String? {
@@ -216,7 +216,7 @@ private fun applyPreset(p: Preset): String? {
  Sessions.update { s -> s.copy(selectedModel = model ?: s.selectedModel, options = s.options.copy(quality = 1, noise = 0, boost = p.boost, sensitivity = 1,
   secondPass = true, vad = true, keepAll = false, gapFill = false, dialogue = true, boostStrong = false, smart = p.smart, smartModel = if (p.smart) "" else s.options.smartModel)) }
  if (presetModels.first() !in installed) return Models.label(presetModels.first())
- if (p.smart && Models.turbo.none { it in installed }) return Models.label(Models.turbo.first())
+ if (p.smart && ModernCatalog.COHERE !in installed && Models.turbo.none { it in installed }) return Models.label(ModernCatalog.COHERE)
  return null
 }
 /** Noise handling choices; the whisper boost combines with any of them. */
@@ -242,9 +242,9 @@ private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكل
  Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(start=4.dp)) {
   Text("نموذج التفريغ الذكي:",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
   Box {
-   TextButton(enabled=!s.running,onClick={ open=true }) { Text(if(s.options.smartModel.isBlank() || s.options.smartModel !in files) "تلقائي · أفضل Turbo" else Models.label(s.options.smartModel)) }
+   TextButton(enabled=!s.running,onClick={ open=true }) { Text(if(s.options.smartModel.isBlank() || s.options.smartModel !in files) "تلقائي · " + (Models.smartModel(s.options,s.selectedModel)?.let(Models::label) ?: "ما فيه نموذج ثانٍ") else Models.label(s.options.smartModel)) }
    DropdownMenu(expanded=open,onDismissRequest={ open=false }) {
-    DropdownMenuItem(text={Text("تلقائي · أفضل Turbo مثبت")},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel="")) }; open=false })
+    DropdownMenuItem(text={Text("تلقائي · Cohere ثم أفضل Turbo")},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel="")) }; open=false })
     files.filter { it != s.selectedModel }.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel=f)) }; open=false }) }
    }
   }
@@ -255,8 +255,7 @@ private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
  return when {
   model != null -> "بعد التفريغ يعيد المقاطع المشكوك فيها بـ ${Models.label(model)}، وتطلع لك اقتراحات تقبلها أو ترفضها."
-  Models.turbo.none { it in Models.files.value } && s.options.smartModel.isBlank() -> "يحتاج Large v3 Turbo · نزّله من تبويب النماذج."
-  else -> "النموذج المختار هو نفسه نموذج التفريغ الذكي · اختر Small أو Base للتفريغ الأساسي."
+  else -> "يحتاج نموذجًا ثانيًا: نزّل Cohere Transcribe 2 Nano من تبويب النماذج (للروسي: Large v3 Turbo)."
  }
 }
 private fun qualityName(q: Int) = when(q) { 0 -> "سريع"; 1 -> "ذكي"; else -> "الدقة القصوى" }
@@ -988,7 +987,9 @@ private class CueTimeline(private val cues: List<Cue>) {
  // The main model (even boosted) already failed on this stretch once (that is why it is here).
  // A genuinely different, installed model is a real second opinion; the same one rarely helps twice.
  // That pick is automatic; "فرّغ الكل" lets the user override it by hand, model stays until changed.
- val missedRetryModel = Models.multilingualFallback(s.options)?.takeIf { it != s.selectedModel } ?: s.selectedModel
+ // Only one that stays silent where nobody talks (Whisper writes a sentence over almost every such
+ // stretch); without it the main model, which hears more on its own stretch than in the full run.
+ val missedRetryModel = Models.smartModel(s.options, s.selectedModel)?.takeIf(SecondReader::readsSilence) ?: s.selectedModel
  val missedFiles by Models.files.collectAsStateWithLifecycle()
  var missedModelChoice by remember { mutableStateOf<String?>(null) }
  val missedModel = missedModelChoice?.takeIf { it in missedFiles } ?: missedRetryModel
@@ -2507,7 +2508,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        1 -> set { it.copy(language="multi",languages=listOf(it.languages.firstOrNull() ?: "en")) }
        else -> {
         if(Models.isParakeet(s.selectedModel)) {
-         val whisper=Models.multilingualFallback(o)
+         val whisper=Models.multilingualWhisper(o)
          if(whisper==null) { Toast.makeText(context,"قفل لغة واحدة يحتاج Whisper مثبتاً",Toast.LENGTH_SHORT).show();return@FilterChip }
          Models.select(whisper)
         }
@@ -2536,18 +2537,13 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    var advancedRecovery by rememberSaveable { mutableStateOf(false) }
    TextButton(onClick={advancedRecovery=!advancedRecovery}) { Text("خيارات الاستعادة المتقدمة") }
    if(advancedRecovery) {
-    Text("الحد الزمني الإضافي")
+    Text("أقل وقت إضافي (يزيد مع طول الملف إلى خُمس وقت التفريغ)")
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
      listOf(0,5,20,60,120).forEach { budget ->
       FilterChip(o.recoverySeconds==budget,onClick={set { it.copy(recoverySeconds=budget) }},enabled=enabled,label={Text("$budget ث")})
      }
     }
     Toggle("السماح بنموذج احتياطي مثبت","يراجع الفجوات والأسطر المشكوك فيها محلياً حسب الميزانية.",o.smart,enabled && o.quality>0) { v -> set { it.copy(smart=v) } }
-    if(o.smart && Models.isParakeet(s.selectedModel) && ModernCatalog.QWEN in files) {
-     FilterChip(selected=o.smartModel==ModernCatalog.QWEN,enabled=enabled,onClick={
-      set { it.copy(smartModel=if(it.smartModel==ModernCatalog.QWEN) "" else ModernCatalog.QWEN) }
-     },label={Text("Qwen3-ASR للمقاطع الصعبة")})
-    }
    }
    Hint(if(Models.isParakeet(s.selectedModel)) when(o.quality) {
     0 -> "قراءة أساسية واحدة على المعالج."
@@ -2566,11 +2562,11 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Toggle("تفريغ ذكي",smartHint(s),o.smart,enabled) { v -> set { it.copy(smart=v) } }
    if(o.smart) {
     var pickSmart by remember { mutableStateOf(false) }
-    SettingRow("نموذج التفريغ الذكي", if(o.smartModel.isBlank() || o.smartModel !in files) "تلقائي · أفضل Turbo مثبت" else Models.label(o.smartModel)) {
+    SettingRow("نموذج التفريغ الذكي", if(o.smartModel.isBlank() || o.smartModel !in files) "تلقائي · " + (Models.smartModel(o,s.selectedModel)?.let(Models::label) ?: "ما فيه نموذج ثانٍ") else Models.label(o.smartModel)) {
      Box {
       TextButton(enabled=enabled,onClick={ pickSmart=true }) { Text("تغيير") }
       DropdownMenu(expanded=pickSmart,onDismissRequest={pickSmart=false}) {
-       DropdownMenuItem(text={Text("تلقائي · أفضل Turbo مثبت")},onClick={ set { it.copy(smartModel="") }; pickSmart=false })
+       DropdownMenuItem(text={Text("تلقائي · Cohere ثم أفضل Turbo")},onClick={ set { it.copy(smartModel="") }; pickSmart=false })
        files.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ set { it.copy(smartModel=f) }; pickSmart=false }) }
       }
      }
@@ -2750,7 +2746,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Hint("• إذا ضاع كلام هادئ أو همس: فعّل «تقوية الهمس». وللضوضاء الثابتة اختر الضوضاء «عادي». الاثنين يشتغلون مع بعض.")
   Hint("• سمعت كلام ما انكتب وأنت تشاهد؟ اضغط «📍 بداية جزء» تحت الفيديو، ولما يخلص الكلام «🏁 نهاية الجزء»، ثم «فرّغ الجزء» بنموذج أكبر؛ تطلع النتيجة اقتراحاً.")
   Hint("• Silero يفوّت كلام خافت؟ ارفع الحساسية إلى «عالية جداً»، أو فعّل «لا تتخطَّ أي جزء» في الإعدادات؛ الاثنين يحافظون على التوقيت.")
-  Hint("• «تفريغ ذكي»: نموذج سريع (Parakeet Ultra أو Small) يفرّغ الملف كله، ثم النموذج اللي تختاره (Turbo مثلاً) يعيد بس المقاطع المشكوك فيها، وتطلع اقتراحات.")
+  Hint("• «تفريغ ذكي»: Ultra يفرّغ الملف كله، ثم نموذج ثانٍ (Cohere هو الأنسب) يعيد السطور المشكوك فيها والأماكن اللي ما انكتب فيها شي، وتطلع اقتراحات. الكلمة الناقصة تنكتب لحالها فقط إذا سمعها النموذجان.")
+  Hint("• الكلام الواطي تحت موسيقى الفيلم: Ultra يرجع له الآن لحاله في مرور أخير، بدون أي إعداد.")
   Hint("• جزء ضاع منه كلام ومو عارف السبب؟ حدده تحت الفيديو في «مشاهدة» ثم «تشخيص»: تقرير أرقام بس يقول ليش ضاع وإيش يحله، وتقدر تنسخه.")
   Hint("• تبويب «النماذج» ← «اختبار السرعة» يقيس كل نموذج عندك على 30 ثانية من ملفك.")
   Hint("• للإنجليزي جرّب Parakeet من تبويب النماذج: أسرع بكثير من Turbo، وتوقيت كل كلمة من النموذج نفسه.")

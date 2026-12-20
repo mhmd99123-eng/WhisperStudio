@@ -361,4 +361,43 @@ inline void enhance(std::vector<float> &x, int flags, const std::vector<float> &
     else if (flags & EnhanceDenoise) compress(x.data(), x.size(), 0.08f, 4.f);
     else normalize(x.data(), x.size());
 }
+
+// How much a stretch sounds like someone talking, whatever else plays (0..1): the 1-5 kHz band,
+// where whispers and consonants live and music is thinner, is followed in 10 ms frames; talk
+// moves there at syllable speed (2-9 changes a second). The share of that movement.
+inline float voice_score(const float *x, std::size_t n) {
+    constexpr std::size_t hop = 160;
+    const std::size_t frames = n / hop;
+    if (frames < 40) return 0.f;
+    std::vector<float> env(frames);
+    // Two one-pole high-passes at ~1 kHz and a low-pass at ~5 kHz.
+    float l1 = 0, l2 = 0, lp = 0;
+    const float ah = 1.f - std::exp(-2.f * 3.14159265f * 1000.f / 16000.f), al = 1.f - std::exp(-2.f * 3.14159265f * 5000.f / 16000.f);
+    for (std::size_t f = 0; f < frames; ++f) {
+        double e = 0;
+        for (std::size_t i = f * hop; i < (f + 1) * hop; ++i) {
+            l1 += ah * (x[i] - l1); const float h1 = x[i] - l1;
+            l2 += ah * (h1 - l2); const float h2 = h1 - l2;
+            lp += al * (h2 - lp);
+            e += static_cast<double>(lp) * lp;
+        }
+        env[f] = 10.f * std::log10(static_cast<float>(e / hop) + 1e-10f);
+    }
+    double mean = 0; for (float v : env) mean += v; mean /= frames;
+    double all = 0; for (float &v : env) { v -= static_cast<float>(mean); all += static_cast<double>(v) * v; }
+    if (all < 1e-6) return 0.f;
+    // Energy of the envelope between 2 and 9 Hz against its whole (DFT bins, Hann-weighted).
+    double band = 0, whole = 1e-9;
+    const double seconds = frames * 0.01;
+    for (int k = 1; k / seconds <= 25.0; ++k) {
+        double re = 0, im = 0;
+        for (std::size_t f = 0; f < frames; ++f) {
+            const double w = 0.5 - 0.5 * std::cos(2 * 3.14159265358979 * f / frames), a = 2 * 3.14159265358979 * k * f / frames;
+            re += w * env[f] * std::cos(a); im -= w * env[f] * std::sin(a);
+        }
+        const double p = re * re + im * im, hz = k / seconds;
+        whole += p; if (hz >= 2.0 && hz <= 9.0) band += p;
+    }
+    return static_cast<float>(band / whole);
+}
 }

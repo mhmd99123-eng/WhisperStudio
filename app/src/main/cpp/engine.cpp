@@ -92,16 +92,21 @@ void emit(Bridge &b, long long start, long long end, const std::string &text, co
  if (b.env->ExceptionCheck()) cancelled=true;
 }
 
+// Parakeet stays silent over music and noise, so words it is this sure of are kept even where
+// the speech detector heard nothing and they are no louder than what plays around them.
+constexpr float kKeepSure = 0.5f;
+
 // Is this Whisper segment real speech, or text invented over silence/music?
-const char *rejectionReason(Bridge &b, long long start, long long end, const std::string &text) {
+const char *rejectionReason(Bridge &b, long long start, long long end, const std::string &text, float sure = 0.f) {
  if (end <= start) return "توقيت خارج النافذة";
  if (studio::trim(text).empty()) return "نص فارغ";
  // Second pass: anything the main pass already transcribed is not repeated.
  if (b.rescue && studio::speech_coverage(b.mainCovered, start, end) > 0.5) return "يتداخل مع تفريغ موجود";
  if (b.loose && b.audio) {
   const double maybe = studio::speech_coverage(*b.loose, start, end);
-  // No speech-like sound at all and only background level: invented.
-  if (maybe <= 0.0 && studio::rms(b.audio, static_cast<size_t>(start), static_cast<size_t>(end)) < b.floor * 2.5f) return "نشاط تحت مستوى الخلفية";
+  // No speech-like sound at all and only background level: invented. (Film music counts as
+  // background: this rule used to throw away quiet lines Parakeet had read correctly under it.)
+  if (maybe <= 0.0 && !(b.words && sure >= kKeepSure) && studio::rms(b.audio, static_cast<size_t>(start), static_cast<size_t>(end)) < b.floor * 2.5f) return "نشاط تحت مستوى الخلفية";
   // Known subtitle-credit phrases need solid speech underneath to be kept.
   if (b.tight && studio::is_boilerplate(text) && studio::speech_coverage(*b.tight, start, end) < 0.35) return "عبارة متكررة من النموذج مع دليل صوتي ضعيف";
  }
@@ -123,7 +128,9 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
  for (const auto &s : segments) {
   if (cancelled) return;
   const long long start = s.start, end = s.end;
-  const char *reason = rejectionReason(b, start, end, s.text);
+  float sure = 0.f;
+  for (const auto &piece : s.pieces) sure += piece.p / static_cast<float>(s.pieces.size());
+  const char *reason = rejectionReason(b, start, end, s.text, sure);
   if (b.trace && b.trace->active()) {
    b.trace->notes << (reason ? reason : "نص النموذج") << " @" << start/16 << "–" << end/16 << " ms " << s.text;
    if (!b.language.empty()) b.trace->notes << " [" << b.language << "]";
@@ -395,7 +402,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   bool haveSpeechMap=false;
   if (vad && !partial) {
    studio::VadModel detector(nullptr, whisper_vad_free);
-   try { detector = studio::load_vad(vad_path, 2); } catch (const std::exception &) {}
+   try { detector = studio::load_vad(vad_path, 1); } catch (const std::exception &) {}
    if (detector) {
     status(0, "كشف الكلام · Silero");
     auto map = studio::map_speech(detector.get(), audio.data, total, sensitivity_index, cancelled,
@@ -559,6 +566,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    if(!ctx) throw std::runtime_error("Model could not be loaded. Check GGML format and available RAM.");
   }
   if(trace.active()) trace.notes << "تحميل النموذج · " << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-modelStart).count() << " ms\n";
+  if (timeLimit) runDeadline = Clock::now() + std::chrono::milliseconds(timeLimit); // loading is not counted
   // Where each written word is (Parakeet): the second pass and gap fill look between words.
   // A Parakeet window comes back as one segment, so its span says nothing about gaps inside.
   std::vector<studio::SpeechWindow> wordSpans;
@@ -742,7 +750,45 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     rescued += w.end - w.start;
    }
   }
-
+  // 5b) The extra look (Parakeet). Silero does not hear a whisper or a quiet voice under film
+  // music at all (posterior ~0.005 at any sensitivity), while the model reads it when handed the
+  // stretch. So the stretches that still have no words are read too, the ones that move like
+  // talk first (studio::voice_score), bounded by a quarter of the speech (at least a minute).
+  // Only new words the model is sure of are kept, as in the second pass.
+  if (rescue && pk && !cancelled) {
+   constexpr size_t margin = 4000, pad = 6400;
+   auto read = wordSpans;
+   for (auto &w : read) { w.start = w.start > margin ? w.start - margin : 0; w.end += margin; }
+   read = studio::merge_ranges(std::move(read), 0);
+   std::vector<std::pair<float, studio::SpeechWindow>> ranked;
+   auto chunks = [&](size_t a, size_t z) {
+    while (a + 9600 <= z && !cancelled) {
+     size_t end = std::min(z, a + size_t(8 * 16000));
+     if (end < z) { const size_t cut = studio::quietest_point(audio.data, end - 3 * 16000, end); if (cut > a + 16000) end = cut; }
+     if (studio::rms(audio.data, a, end) > 0.0004f) {
+      const float score = studio::voice_score(audio.data + a, end - a);
+      if (score >= 0.10f) ranked.push_back({score, {a, end, true}}); // steady noise, wind, rain: below
+     }
+     a = end;
+    }
+   };
+   size_t cursor = from;
+   for (const auto &w : read) { if (w.start > cursor) chunks(cursor, std::min(w.start, total)); cursor = std::max(cursor, w.end); }
+   chunks(cursor, total);
+   std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &c) { return a.first > c.first; });
+   const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
+   std::vector<studio::SpeechWindow> chosen; size_t planned = 0;
+   for (const auto &[_, w] : ranked) { if (planned >= cap) break; chosen.push_back(w); planned += w.end - w.start; }
+   std::sort(chosen.begin(), chosen.end(), [](const auto &a, const auto &c) { return a.start < c.start; });
+   b.last_text.clear(); b.repeats = 0; b.rescue = true;
+   b.mainCovered = studio::merge_ranges(wordSpans, 0);
+   size_t index = 0;
+   for (const auto &w : chosen) {
+    if (cancelled) break;
+    b.rescueLabel = "تحت الموسيقى " + std::to_string(++index) + "/" + std::to_string(chosen.size());
+    run(w.start > pad ? w.start - pad : 0, std::min(total, w.end + pad), 95, true);
+   }
+  }
   // 6) Gap fill (Parakeet). Two things leave speech without words: in a window with two
   // languages the model tends to carry on in one and drop the words of the other, and a quiet
   // voice next to normal speech stays too faint for it. Stretches with no word near them are
@@ -915,7 +961,7 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_whisperstudio_NativeEngine_spe
   if (z <= a) throw std::runtime_error("Empty diagnostic range");
   float out[10] = {-1, -1, -1, -1, 0, 0, 0, -1, -1, 0};
   studio::VadModel detector(nullptr, whisper_vad_free);
-  try { detector = studio::load_vad(vad_path, 2); } catch (const std::exception &) {}
+  try { detector = studio::load_vad(vad_path, 1); } catch (const std::exception &) {}
   std::vector<studio::SpeechWindow> padded;
   if (detector) {
    const int levels[2] = {1, 3};
@@ -974,7 +1020,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_whisperstudio_NativeEngine_mode
    }
    if(windows.empty()) throw std::runtime_error("Selected range is outside the audio");
   } else if(*vad) {
-   auto detector=studio::load_vad(vad,2);
+   auto detector=studio::load_vad(vad,1);
    auto map=studio::map_speech(detector.get(),audio.data,total,sensitivity,cancelled,[](int){});
    if(map) {
     auto regions=studio::hybrid_activity(audio.data,total,map->probabilities,cancelled);

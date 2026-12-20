@@ -327,6 +327,34 @@ object Gaps {
  }
 }
 
+/** Gap fill checked by a second model that read the same stretch on its own. */
+object Agreement {
+ enum class Verdict { Confirmed, Unheard, Unsure }
+ private val edge = Regex("""^[\p{P}\p{S}]+|[\p{P}\p{S}]+$""")
+ private fun plain(words: List<String>) = words.map { edge.replace(it, "").lowercase() }.filter { it.isNotEmpty() }
+ /** [gap]: the words the main model offered; [heard]: what the other model wrote for a stretch
+  * that contains them. Unheard: it wrote nothing at all there. Confirmed: at least two of the
+  * words, and two thirds of them, stand in the same order close together in [heard]. */
+ fun of(gap: List<String>, heard: List<String>): Verdict {
+  val a = plain(gap); val b = plain(heard)
+  if (b.isEmpty()) return Verdict.Unheard
+  if (a.isEmpty()) return Verdict.Unsure
+  val width = a.size + 2
+  var best = 0
+  for (from in 0..maxOf(0, b.size - 1)) {
+   val part = b.subList(from, minOf(b.size, from + width))
+   var row = IntArray(part.size + 1)
+   for (w in a) {
+    val next = IntArray(part.size + 1)
+    for (j in part.indices) next[j + 1] = if (w == part[j]) row[j] + 1 else maxOf(next[j], row[j + 1])
+    row = next
+   }
+   best = maxOf(best, row.last())
+  }
+  return if (best >= 2 && best * 3 >= a.size * 2) Verdict.Confirmed else Verdict.Unsure
+ }
+}
+
 /** The diagnosis of one stretch as text: numbers only (shares, levels, word counts), no words,
  * so it can be shared; and a one-line reading of what the numbers mean. */
 object Diagnosis {

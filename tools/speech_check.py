@@ -30,7 +30,7 @@ with tarfile.open(seg_tar) as t:
     t.extractall(WORK)
 segmentation = os.path.join(WORK, "sherpa-onnx-pyannote-segmentation-3-0/model.onnx")
 embedding = fetch(f"{R}/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx", "embedding.onnx",
-                  "7acd352a0372de23ce49379b02864833b7f3f501b4ea25248fc977389f08e5fc")
+                  "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833")
 denoise16 = fetch(f"{R}/speech-enhancement-models/dpdfnet2.onnx", "dpdfnet2.onnx",
                   "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9")
 

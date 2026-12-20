@@ -175,7 +175,7 @@ class TranscriptionService : Service() {
         refineModel = Models.label(modelName)
         val model = File(Models.directory, modelName)
         smartModel = if (refineRun || speakersOnly || bench || diagnose != null || !session.options.smart || session.options.quality==0 || session.options.recoverySeconds==0) null
-        else if (Models.isParakeet(modelName)) Models.multilingualFallback(session.options) else Models.smartModel(session.options, modelName)
+        else Models.smartModel(session.options, modelName)
         lo = 0; hi = if (smartModel != null) 75 else 100
         if (speakersOnly && (source == null || session.cues.isEmpty())) {
             Sessions.update { it.copy(status = "فرّغ الملف أولاً ثم ميّز المتحدثين") }
@@ -360,10 +360,10 @@ class TranscriptionService : Service() {
     }
 
     /** Seconds of work per second of re-transcribed audio, per model, for the next estimate. */
-    private fun rememberRefineRate(model: String, r: LongArray) {
+    private fun rememberRefineRate(model: String, r: LongArray, from: Long = runStarted + (decodeSeconds * 1000).toLong()) {
         var audio = 0L; var i = 0
         while (i + 1 < r.size) { audio += r[i + 1] - r[i]; i += 2 }
-        val work = SystemClock.elapsedRealtime() - runStarted - (decodeSeconds * 1000).toLong()
+        val work = SystemClock.elapsedRealtime() - from
         if (audio > 2000 && work > 0) getSharedPreferences("service", MODE_PRIVATE).edit().putFloat("refine_rate_$model", work.toFloat() / audio).apply()
     }
 
@@ -457,7 +457,7 @@ class TranscriptionService : Service() {
                 vad = session.options.vad && !missedBatch)) else session
             val o = run.options
             // Dialogue from the centre channel first (same timeline), then the noise choice on it.
-            val voice = if (o.dialogue) dialogueAudio(uri, cached) ?: cached else cached
+            val voice = if (o.dialogue || AudioTracks.surround(this, uri)) dialogueAudio(uri, cached) ?: cached else cached
             val speech = when {
                 o.noise != 2 -> voice
                 // AI clean-up of one stretch: only that piece (unless the whole file is already cleaned).
@@ -471,7 +471,9 @@ class TranscriptionService : Service() {
             try {
                 withEngine {
                     if(ModernCatalog.get(model.name)==null) NativeEngine.recoverySource(cached.absolutePath,inputFd?.fd ?: -1,AudioTracks.selected(this,uri))
+                    val from=SystemClock.elapsedRealtime()
                     infer(run,model,speech)
+                    mainMs=SystemClock.elapsedRealtime()-from
                 }
             } finally { inputFd?.close() }
 
@@ -482,7 +484,9 @@ class TranscriptionService : Service() {
             if (mainDone && Models.isParakeet(model.name) &&
                 ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
                 smartNote="العربية ولغات أخرى خارج تغطية Ultra. تفريغها يحتاج Whisper متعدد اللغات."
-            if (!hot) smartModel?.takeIf { mainDone }?.let { smart(session,it,cached) }
+            // The second reader gets the separated dialogue too (2.32-2.34 gave it the plain mix,
+            // where a 5.1 film's voice sits under its music).
+            if (!hot) smartModel?.takeIf { mainDone }?.let { smart(session,it,voice) }
             else if (mainDone && o.smart) smartNote="توقفت المراجعة الإضافية بسبب حرارة الجهاز."
             // Speakers right after a full run (never fails the transcription itself).
             if (!refineRun && o.speakersAuto && !cancelled.get() && Sessions.state.value.cues.isNotEmpty()) {
@@ -517,12 +521,21 @@ class TranscriptionService : Service() {
         val doubtful = Sessions.state.value.cues.filter { it.doubt.isNotEmpty() }
             .sortedByDescending { it.doubt.size.toDouble()/it.wordList().size.coerceAtLeast(1) }
         val totalMs=speech.length()/64
-        var audioLeft=minOf(totalMs*(if(session.options.quality==2) 20 else 8)/100, session.options.recoverySeconds*1000L)
-        if(totalMs<12000) audioLeft=minOf(totalMs/2,session.options.recoverySeconds*1000L)
+        // Time for the second reader: a share of what the main pass took, at least the seconds
+        // chosen in the settings (they alone were the limit before: 20 s for a whole film).
+        val wallMs=maxOf(session.options.recoverySeconds*1000L, mainMs*(if(session.options.quality==2) 50 else 20)/100)
+        val rate=getSharedPreferences("service",MODE_PRIVATE).getFloat("refine_rate_$file",0f).takeIf { it>0f } ?: SecondReader.typicalRate(file)
+        var audioLeft=minOf(totalMs*(if(session.options.quality==2) 25 else 12)/100, (wallMs/rate).toLong())
+        if(totalMs<60000) audioLeft=minOf(totalMs/2,(wallMs/rate).toLong())
+        val readsSilence=SecondReader.readsSilence(file)
         val intervals=ArrayList<Pair<Long,Long>>()
         val cues=Sessions.state.value.cues
-        val holes=holesFound.sortedByDescending { it.sure }
+        // Stretches without any words go only to a reader that stays silent where nobody talks.
+        val holes=if(readsSilence) holesFound.sortedByDescending { it.sure } else emptyList()
+        val offered=if(readsSilence) gapsFound.toList() else emptyList()
         val candidates=buildList {
+            // What gap fill heard is checked first: short, and it settles the suggestion.
+            offered.forEach { add(it.start-300 to it.end+300) }
             // Give both dropped audio and suspect existing text a chance within the same budget.
             val count=maxOf(holes.size,doubtful.size)
             for(i in 0 until count) {
@@ -542,8 +555,6 @@ class TranscriptionService : Service() {
         }
         if(intervals.isEmpty()) { smartNote="لا توجد مقاطع مؤهلة للمراجعة ضمن الميزانية."; return }
         ranges=intervals.sortedBy { it.first }.flatMap { listOf(it.first,it.second) }.toLongArray()
-        val wallMs=(session.options.recoverySeconds*1000L-recoveryElapsedMs).coerceAtLeast(0)
-        if(wallMs<250) { ranges=null; smartNote="انتهت ميزانية الاستعادة."; return }
         emitted = BooleanArray(ranges!!.size / 2)
         refined.clear(); suggested = 0
         refineModel = Models.label(file)
@@ -551,12 +562,18 @@ class TranscriptionService : Service() {
         resumeMs = 0L // a resumed run: its stretches start anywhere
         lo = hi; hi = 100
         etaOrigin = -1L
+        val smartStarted = SystemClock.elapsedRealtime()
         try {
             withEngine {
                 infer(Sessions.state.value.copy(selectedModel=file, options=session.options.copy(translate=false)), File(Models.directory,file),speech,wallMs)
             }
+            // Out of time: only what comes before its last line was read for certain.
+            val complete = SystemClock.elapsedRealtime() - smartStarted < wallMs
+            val read = if (complete) intervals else refined.maxOfOrNull { it.startMs }.let { last -> intervals.filter { last != null && it.second <= last } }
+            if (!cancelled.get() && read.isNotEmpty()) rememberRefineRate(file, read.flatMap { listOf(it.first, it.second) }.toLongArray(), smartStarted)
             emitRefined(final = !cancelled.get())
-            smartNote = "المراجعة · ${Models.label(file)} · $suggested اقتراح ضمن الميزانية."
+            val checked = if (offered.isEmpty() || cancelled.get()) "" else settleGaps(session.options, offered, read)
+            smartNote = "المراجعة · ${Models.label(file)} · $suggested اقتراح ضمن الميزانية.$checked"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -566,11 +583,32 @@ class TranscriptionService : Service() {
     }
 
     /** Gap fill: the words heard in speech that got none become suggestions (Watch tab). */
-    private fun offerGaps(o: Options) {
-        val found = Gaps.suggestions(Sessions.state.value.cues, gapsFound, o.maxChars, o.lines, DOUBT_PERCENT)
+    private fun offerGaps(o: Options, gaps: List<Gap> = gapsFound) {
+        val found = Gaps.suggestions(Sessions.state.value.cues, gaps, o.maxChars, o.lines, DOUBT_PERCENT)
         gapAdded = found.size
         Sessions.addSuggestions(found)
         gapNote = if (found.isEmpty()) "سد الثغرات: ما لقى كلام ناقص." else "سد الثغرات: ${found.size} اقتراح بانتظار مراجعتك في «مشاهدة»."
+    }
+
+    /** Gap fill after the second reader read the same stretches: words it heard too are written
+     * (one undo step), stretches where it heard nobody are dropped, the rest stay suggestions. */
+    private fun settleGaps(o: Options, offered: List<Gap>, read: List<Pair<Long, Long>>): String {
+        val verdicts = offered.associateWith { g ->
+            if (read.none { it.first <= g.start && it.second >= g.end }) Agreement.Verdict.Unsure
+            else Agreement.of(g.words, refined.filter { it.endMs > g.start - 300 && it.startMs < g.end + 300 }.sortedBy { it.startMs }.flatMap { Speakers.words(it.text) })
+        }
+        Sessions.rejectSuggestions(Sessions.state.value.suggestions.filter { it.cueId.startsWith("gap:") }.map { it.cueId }.toSet())
+        val sure = verdicts.filterValues { it == Agreement.Verdict.Confirmed }.keys.toList()
+        val unheard = verdicts.count { it.value == Agreement.Verdict.Unheard }
+        if (sure.isNotEmpty()) {
+            val found = Gaps.suggestions(Sessions.state.value.cues, sure, o.maxChars, o.lines, DOUBT_PERCENT)
+            Sessions.addSuggestions(found)
+            Sessions.acceptSuggestions(found.map { it.cueId }.toSet())
+            // The second reader's own version of a line that just got its words is settled too.
+            Sessions.rejectSuggestions(Sessions.state.value.suggestions.filter { s -> s.isRange && s.cueId.startsWith("range:") && found.any { it.start < s.end && it.end > s.start } }.map { it.cueId }.toSet())
+        }
+        offerGaps(o, verdicts.filterValues { it == Agreement.Verdict.Unsure }.keys.toList())
+        return (if (sure.isNotEmpty()) " كلام سمعه النموذجان وانكتب: ${sure.size}." else "") + (if (unheard > 0) " استُبعد لأن النموذج الثاني ما سمع أحدًا: $unheard." else "")
     }
 
     /** The half-mixed clean-up has its own name: an older full clean-up is not reused. */
@@ -606,12 +644,12 @@ class TranscriptionService : Service() {
         require(to-from in 101L..120_000L) { "حدّد جزءاً داخل الصوت بين 0.1 و120 ثانية للتشخيص" }
         val o = session.options
         val main = session.selectedModel
-        val other = Models.multilingualFallback(o)?.takeIf { it != main }
+        val other = Models.smartModel(o, main)
         val folder=DiagnosticAudio.folder(this)
         folder.listFiles()?.forEach { it.delete() }
         val measures=mutableListOf<String>()
         val uri=Uri.parse(session.uri)
-        val voice=if(o.dialogue) dialogueAudio(uri,pcm) ?: pcm else pcm
+        val voice=if(o.dialogue || AudioTracks.surround(this,uri)) dialogueAudio(uri,pcm) ?: pcm else pcm
         val prepared=if(o.noise==2) regionClip(voice,longArrayOf(from,to),Cpu.threads(o.threads)) else voice
         val shift=offsetMs
         report(10, "تشخيص · كشف الكلام ومستوى الصوت")
@@ -761,7 +799,9 @@ class TranscriptionService : Service() {
                               wallMs: Long=0,trace: File?=null,callback: NativeEngine.Callback) {
         val file=File(model)
         if(ModernCatalog.get(file.name)!=null) {
-            ModernAsr.transcribe(file,File(pcm),if(vad) detector else "",sensitivity,flags,threads,maxChars,lines,
+            // A fixed language, or the one most lines are in: the second reader is told it.
+            val spoken=language.takeIf { it !in setOf("multi","auto","") } ?: languages.split(',').singleOrNull()?.takeIf { it.isNotBlank() } ?: mainLanguage()
+            ModernAsr.transcribe(file,File(pcm),if(vad) detector else "",sensitivity,flags,threads,maxChars,lines,spoken,
                 resume,ranges,wallMs,trace,cancelled::get,callback)
         } else {
             if(trace!=null) NativeEngine.captureNext(trace.path)
@@ -771,13 +811,20 @@ class TranscriptionService : Service() {
         }
     }
 
-    private var recoveryElapsedMs=0L
+    /** How long the main pass took, for the second reader's share. */
+    private var mainMs=0L
+    /** The language most of the transcript is in ("" when it is mixed or unknown). */
+    private fun mainLanguage(): String {
+        val time=HashMap<String,Long>()
+        for(c in Sessions.state.value.cues) if(c.lang.isNotBlank()) time.merge(c.lang,c.endMs-c.startMs,Long::plus)
+        val top=time.maxByOrNull { it.value } ?: return ""
+        return if(top.key!="mul" && top.value*10>=time.values.sum()*8) top.key else ""
+    }
     private fun infer(session: StudioState, model: File, pcm: File, wallMs: Long=0) {
         val settings = session.options
         val detector = if (settings.vad) {
             runCatching { provisionDetector() }.getOrDefault("")
         } else ""
-        var recoveryStarted=-1L
         val batch = mutableListOf<Cue>()
         fun flush() {
             if (batch.isEmpty() || destroyed) return
@@ -829,7 +876,6 @@ class TranscriptionService : Service() {
                         if (ranges == null) holesFound += Missed(start + offsetMs, end + offsetMs, sure.coerceIn(0, 100))
                     }
                     override fun onProgress(percent: Int, message: String) {
-                        if (recoveryStarted<0 && message.startsWith("سد الثغرات")) recoveryStarted=SystemClock.elapsedRealtime()
                         flush()
                         if (ranges != null) emitRefined(false)
                         if (!smartPhase) lastNativeStatus = message
@@ -842,7 +888,6 @@ class TranscriptionService : Service() {
                 }
             )
         } finally {
-            if (!smartPhase) recoveryElapsedMs=if(recoveryStarted<0) 0 else SystemClock.elapsedRealtime()-recoveryStarted
             flush()
         }
     }

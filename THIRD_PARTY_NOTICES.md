@@ -35,10 +35,13 @@
   source at build time (`app/src/main/cpp/CMakeLists.txt` has the exact configuration).
   This application's own source is published, so it can be rebuilt and relinked with a
   modified FFmpeg. https://git.ffmpeg.org/ffmpeg.git (tag n7.1)
-- sherpa-onnx v1.13.6 — Apache-2.0, k2-fsa (Xiaomi) and contributors. Prebuilt Android
-  libraries are downloaded at build time; six Kotlin API files are included unmodified
-  under `app/src/main/java/com/k2fsa/sherpa/onnx/`. https://github.com/k2-fsa/sherpa-onnx
-- ONNX Runtime (shipped inside the sherpa-onnx Android libraries) — MIT, Microsoft.
+- sherpa-onnx at commit 37c91a1a513772576449a4d46ac83ddc7e9ced60 (after v2.0.4) — Apache-2.0,
+  k2-fsa (Xiaomi) and contributors. Built unmodified for Android by
+  `.github/workflows/sherpa-android.yml`, published with its license in this repository's
+  `models` release and downloaded at build time; the Kotlin API files the app uses are under
+  `app/src/main/java/com/k2fsa/sherpa/onnx/` (`OfflineRecognizer.kt` without its list of sample
+  models). https://github.com/k2-fsa/sherpa-onnx
+- ONNX Runtime 1.28.2 (shipped beside the sherpa-onnx Android library) — MIT, Microsoft.
   https://github.com/microsoft/onnxruntime
 - pyannote segmentation 3.0 (speaker segmentation, ONNX export by sherpa-onnx) — MIT,
   Hervé Bredin / pyannote. https://huggingface.co/pyannote/segmentation-3.0
@@ -78,6 +81,9 @@ Timing references are clip speech boundaries in milliseconds, not hand-aligned w
   https://github.com/moonshine-ai/moonshine/tree/v0.1.6
 - Qwen3-ASR 0.6B INT8 is the Sherpa-ONNX packaging of the Qwen3-ASR conversion. It is an
   optional checksum-verified download.
+  https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+- Cohere Transcribe 2 Nano INT8 is the sherpa-onnx packaging of Cohere's speech model,
+  Apache-2.0. It is an optional checksum-verified download.
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
 - Nemotron Labs Unified ASR 0.6B INT8 uses Pozdnekov Labs' offline Sherpa-ONNX conversion
   under OpenMDW 1.1. The optional package uses the converter's embedded automatic language

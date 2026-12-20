@@ -1,4 +1,4 @@
-// From k2-fsa/sherpa-onnx v1.13.6 (Apache-2.0), kotlin-api/OfflineSpeakerDiarization.kt. Unmodified.
+// From k2-fsa/sherpa-onnx commit 37c91a1 (Apache-2.0), kotlin-api/OfflineSpeakerDiarization.kt. Unmodified.
 package com.k2fsa.sherpa.onnx
 
 import android.content.res.AssetManager
@@ -18,6 +18,7 @@ data class OfflineSpeakerSegmentationModelConfig(
 data class FastClusteringConfig(
     var numClusters: Int = -1,
     var threshold: Float = 0.5f,
+    var computeConfidence: Boolean = false,
 )
 
 data class OfflineSpeakerDiarizationConfig(
@@ -32,6 +33,7 @@ data class OfflineSpeakerDiarizationSegment(
     val start: Float, // in seconds
     val end: Float, // in seconds
     val speaker: Int, // ID of the speaker; count from 0
+    val confidence: Float, // confidence score in [-1, 1], or -2 if unavailable
 )
 
 class OfflineSpeakerDiarization(

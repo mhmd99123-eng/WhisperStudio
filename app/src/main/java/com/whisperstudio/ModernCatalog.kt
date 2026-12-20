@@ -9,6 +9,9 @@ internal object ModernCatalog {
  const val MOON_EN = "moonshine-medium-streaming-en"
  const val MOON_AR = "moonshine-tiny-streaming-ar"
  const val GIGAAM = "gigaam-v2-ru-int8"
+ const val COHERE = "cohere-transcribe-2-nano-int8"
+ /** Languages Cohere Transcribe 2 Nano reads (no Russian). */
+ val cohereLanguages = setOf("ar","de","el","en","es","fr","it","ja","ko","nl","pl","pt","vi","zh")
 
  data class Asset(val path: String,val url: String,val bytes: Long,val sha: String)
  data class Pack(val spec: ModelSpec,val assets: List<Asset>,val contents: Set<String> = emptySet()) {
@@ -25,6 +28,9 @@ internal object ModernCatalog {
  private const val OMNI_URL = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094/"
  private const val NEMO_URL = "https://huggingface.co/pisar/nemotron-unified-asr-0.6b-sherpa-onnx/resolve/7691099b36bdb2978117a78834442435e55d59f3/"
  val packs = listOf(
+    make(COHERE,"Cohere Transcribe 2 Nano · INT8","القارئ الثاني الموصى به للتفريغ الذكي مع Ultra: يعيد السطور المشكوك فيها والأماكن الفاضية، ونادرًا ما يكتب كلامًا من الصمت. 14 لغة منها الإنجليزية والعربية، بدون الروسية. ما يعطي توقيت كل كلمة، فخله قارئًا ثانيًا لا أساسيًا. يوصى بذاكرة 8 GB أو أكثر. (Apache-2.0)",
+      archive("sherpa-onnx-cohere-transcribe-2.0-nano-int8",515904224,"9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3"),
+      setOf("cohere-encoder.int8.onnx","cohere-decoder.int8.onnx","tokens.txt")),
     make(QWEN,"Qwen3-ASR 0.6B · INT8","30 لغة تشمل العربية والإنجليزية والفرنسية. يوصى بجهاز بذاكرة 8 GB أو أكثر. يقدر يشتغل احتياطيًا للمقاطع المحددة بعد Ultra.",
       archive("sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",878702423,"393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
       setOf("conv_frontend.onnx","encoder.int8.onnx","decoder.int8.onnx","tokenizer/merges.txt","tokenizer/tokenizer_config.json","tokenizer/vocab.json")),
@@ -71,6 +77,7 @@ internal object ModernCatalog {
   MOON_EN -> "الإنجليزية (en)"
   MOON_AR -> "العربية (ar)"
   GIGAAM -> "الروسية (ru) فقط"
+  COHERE -> "الإنجليزية (en)، العربية (ar)، الألمانية (de)، الفرنسية (fr)، الإسبانية (es)، الإيطالية (it)، البرتغالية (pt)، الهولندية (nl)، البولندية (pl)، اليونانية (el)، اليابانية (ja)، الكورية (ko)، الصينية (zh)، الفيتنامية (vi)."
   else -> null
  }
  fun get(key: String) = packs.firstOrNull { it.spec.file==key }

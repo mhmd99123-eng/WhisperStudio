@@ -296,6 +296,36 @@ account, or audio upload. Internet is used only when downloading a model.
   missed-speech/quick-review cards, the tools panel and its action rows) is now one scrollable section
   capped at 70% of the screen height; the cue list below it always keeps real, guaranteed room,
   whatever is shown above.
+- **v2.35 quiet lines under film music, and a real second reader**. Measured on 18 new mixes
+  not used for tuning (32 min: human voices, some lowered to whispers or a quiet voice, under real
+  music and everyday sounds), default settings, 2.34.4 -> 2.35:
+  wrong words in whispers and quiet lines 44.0 -> 28.2 %, in normal speech 2.4 -> 2.3 %. The price:
+  one invented phrase and one invented word over music in the 32 minutes. Whispers under music 10 dB louder 43 -> 18 %,
+  20 dB louder 96 -> 68 %: those are mostly still lost. With the smart whisper boost 33.6 -> 25.6 %.
+  The whispers are made from normal voices, and speed and accuracy on the phone itself are not
+  measured yet. Details in VALIDATION.md.
+  - *Why lines were lost*: the speech detector does not hear a whisper under music at any
+    sensitivity, and lines Parakeet had read correctly were thrown away because the detector heard
+    nothing and they were no louder than the music. Words the model is sure of are now kept.
+  - *Extra look (Parakeet, automatic)*: stretches that still have no words and move like talk are
+    read once more on their own, at most a quarter of the speech in the file (at least a minute), so
+    runs with much music take longer.
+  - *Smart transcription uses the model it names*: the screen said Turbo while the run used Small.
+    One choice now serves both: the chosen model, else Cohere, else the best Whisper (Turbo first).
+    Its time follows the length of the run (a fifth of it, half at maximum accuracy) instead of
+    a fixed few seconds, loading the model is not counted, and it hears the same dialogue mix as
+    the main model.
+  - *Cohere Transcribe 2 Nano* (optional, 516 MB, Apache-2.0, 14 languages, no Russian): the second
+    reader for doubtful lines and for stretches with no words, where Whisper writes a sentence over
+    almost everything and Cohere stays silent. It gives no word times, so it is not the main model.
+  - *A missing word is written by itself only when both models heard it* (one undo step takes it
+    back); if the second reader hears nothing the suggestion is dropped; anything else stays a
+    suggestion.
+  - 5.1 files always use the dialogue mix. Speech detection runs on one thread: twice as fast on
+    the test machine, and two threads could stall when the processor was busy.
+  - sherpa-onnx is built from a pinned commit (`sherpa-android.yml`), since no release reads the
+    Cohere model yet.
+  - Measured and left out: Spleeter (whispers under music got far worse, 2 -> 35 % and 8 -> 72 %).
 
 ## Use
 
