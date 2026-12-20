@@ -758,7 +758,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // stretch. So the stretches that still have no words are read too, the ones that move like
   // talk first (studio::voice_score), bounded by a quarter of the speech (at least a minute).
   // Only new words the model is sure of are kept, as in the second pass.
-  if (rescue && pk && !cancelled) {
+  // Not with the strong boost: it lifts them in the main pass already (four sets: nothing gained,
+  // a few invented words).
+  if (rescue && pk && !(flags & studio::EnhanceStrong) && !cancelled) {
    constexpr size_t margin = 4000, pad = 6400;
    auto read = wordSpans;
    for (auto &w : read) { w.start = w.start > margin ? w.start - margin : 0; w.end += margin; }

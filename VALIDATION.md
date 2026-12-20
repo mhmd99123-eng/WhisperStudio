@@ -105,31 +105,47 @@ build only. See the Android and engine workflow runs for builds of the new revis
 
 ## 2.35.0 host measurements
 
-On 2026-12-20, the app's engine (harness on x86-64 Linux, two threads) with Parakeet Ultra Q8 read
-18 mixes, 1942 s in total, made with seeds not used while tuning. Seven human recordings provide the
-voices; whispers and quiet voices are derived from them; the music and the everyday sounds are real
-recordings. The same voices were used while tuning, in other mixes. "Soft" is the word error rate
-of the whispered or quiet lines, "outside" the words written outside the marked speech.
+2026-12-20, the app's engine on x86-64 Linux with Parakeet Ultra Q8, 2.34.4 against 2.35.0.
 
-| Run | Normal speech | Soft | Outside | Time |
+Project lab (`tools/engine_eval.py`, LibriSpeech test-other, seeds 23, 31, 59 and 71, four threads,
+default settings). Mean word error rate; "special" counts the whispered, quiet or overlapped words.
+The 2.34.4 engine ran with one detector thread so that a busy machine could not stall it.
+
+| Recording | WER 2.34.4 | WER 2.35.0 | Special 2.34.4 | Special 2.35.0 | Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Talk | 4.5% | 4.5% | | | 25 -> 26 s |
+| Whispers | 6.2% | 6.2% | 9.0% | 9.0% | 24 -> 25 s |
+| Quiet voice | 3.9% | 3.9% | 4.3% | 4.3% | 24 -> 25 s |
+| Music under talk | 5.5% | 5.5% | | | 26 -> 30 s |
+| Overlapping voices | 16.3% | 16.4% | 19.9% | 20.1% | 22 -> 22 s |
+| Whispers in a room | 13.5% | 9.6% | 22.9% | 14.8% | 24 -> 30 s |
+| Whispers under music | 49.1% | 23.9% | 94.6% | 42.4% | 13 -> 27 s |
+| Sounds without words | 7.5% | 7.0% | | | 14 -> 24 s |
+
+No words were written over the wordless sounds by either version. The check's own gate reports the
+later start of cues in "whispers under music" (73 -> 335 ms on seed 23): they are lines the old
+version did not write at all. With the strong boost the extra look gained nothing and wrote a few
+words over sounds, so it is off there and the output is that of 2.34.4.
+
+Second set: 18 mixes, 1942 s, two threads, seeds not used while tuning. Seven human recordings give
+the voices (the same as while tuning, in other mixes); whispers and quiet voices are derived from
+them; music and everyday sounds are real recordings. "Outside" counts words outside the marked speech.
+
+| Run | Normal speech | Whispered or quiet | Outside | Time |
 | --- | ---: | ---: | ---: | ---: |
 | 2.34.4, default | 2.44% | 43.98% | 18 | 395 s |
-| 2.35.0, default | 2.34% | 28.21% | 35 | 600 s |
+| 2.35.0, default | 2.34% | 28.13% | 32 | 477 s |
 | 2.34.4, smart whisper boost | 2.44% | 33.63% | 13 | 404 s |
-| 2.35.0, smart whisper boost | 2.44% | 25.58% | 19 | 588 s |
+| 2.35.0, smart whisper boost | 2.44% | 25.50% | 17 | 539 s |
 
-| 2.35.0 against 2.34.4, default, soft words | 2.34.4 | 2.35.0 |
-| --- | ---: | ---: |
-| Whispers with everyday sounds | 3.5% | 3.5% |
-| Whispers, music 10 dB louder | 42.6% | 18.4% |
-| Whispers, music 20 dB louder | 95.6% | 67.8% |
-| Quiet voice under music | 31.7% | 20.8% |
+By scene, default: whispers with everyday sounds 3.5 -> 3.5%, with music 10 dB louder 42.6 -> 18.4%,
+20 dB louder 95.6 -> 67.6%, quiet voice under music 31.7 -> 20.8%. Of the 14 more words outside, 6 are
+laughter that is in the sound, 2 are the true first word of a line written 0.3 to 0.5 s early and 6
+are one phrase invented over music. Recordings without speech gave no words.
 
-Of the 17 more words outside the marked speech, 6 are laughter that is in the sound, 4 are the true
-first word of a line written 0.3 to 0.5 s early, and 7 were invented over music (one phrase of six
-words and one single word, in 32 minutes). The recordings without speech gave no words. The runs
-take about half as long again on these recordings of under two minutes, where the minimum of one
-minute for the extra look applies; on a film it is limited to a quarter of the speech.
+loudnorm (EBU R128, -16 LUFS) before the engine, seeds 23 and 31: special words in "whispers under
+music" 51.4 -> 54.1% and 21.2 -> 24.8% by default, 25.2 -> 41.4% and 16.8 -> 18.6% with the strong
+boost; whispers in a room also worse. Left out.
 
 The second reader and the automatic writing of a word heard by both models are covered by unit tests
 and by reading the same stretches with the model on Linux. Not verified: the Cohere model and the
