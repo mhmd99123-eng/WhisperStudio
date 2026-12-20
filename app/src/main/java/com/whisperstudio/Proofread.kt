@@ -231,15 +231,99 @@ object Refine {
  /** A suggestion for one stretch, or null when the new text adds nothing (or is clearly
   * longer than what was said, which is a repetition rather than a correction). A stretch the
   * user picked because speech was missed is not [strict]: much more text is the point there. */
- fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String, strict: Boolean = true): Suggestion? {
-  val cues = clean(fresh)
-  if (cues.isEmpty()) return null
+ fun suggestion(old: List<Cue>, fresh: List<Cue>, start: Long, end: Long, model: String, strict: Boolean = true, maxChars: Int = 0, lines: Int = 2): Suggestion? {
+  val heard = clean(fresh)
+  if (heard.isEmpty()) return null
   val before = old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }
-  val after = cues.joinToString(" ") { Proofread.flat(it.text) }
-  val a = Speakers.words(before); val b = Speakers.words(after)
+  val a = Speakers.words(before); val b = heard.flatMap { Speakers.words(Proofread.flat(it.text)) }
   if (a == b) return null
   if (strict && a.isNotEmpty() && b.size > a.size * 9 / 5 + 4) return null
+  // Far fewer words than are written: the model missed speech there, it does not correct it.
+  if (strict && a.size >= 4 && b.size * 2 < a.size) return null
+  // A correction goes into the lines that are there. Only a stretch the user picked and a model
+  // that times its own words replace them as a whole.
+  val cues = if (old.isNotEmpty() && (strict || heard.any { !it.timed() })) Weave.into(old, heard, start, end, maxChars, lines) else heard
+  val after = cues.joinToString(" ") { Proofread.flat(it.text) }
+  if (a == Speakers.words(after)) return null
   return Suggestion("range:$start", before, after, start, end, cues, model)
+ }
+}
+
+/** New words put into the lines that are already there: every line keeps its place and times, and
+ * only the words that differ change. (Replacing the lines by the new reading's own ones joined
+ * short lines into long ones: 650 lines became 460, and speech the second model had missed went
+ * with them.) */
+internal object Weave {
+ /** A word on the source timeline; [origin]: its place in the line it was in, -1 for a new one. */
+ class W(val text: String, val start: Long, val end: Long, val doubt: Boolean = false, val origin: Int = -1)
+ private val sentenceEnd = Regex("""[.!?\u2026\u061F]["')\]»”]*$""")
+
+ /** A line's words on the timeline: its own word timing, otherwise spread by letters. */
+ fun wordsOf(c: Cue): List<W> {
+  val ws = c.wordList()
+  if (c.timed()) return ws.mapIndexed { i, w -> W(w, c.startMs + c.words[2 * i], c.startMs + c.words[2 * i + 1], i in c.doubt, i) }
+  return spread(ws, c.startMs, c.endMs).mapIndexed { i, w -> W(w.text, w.start, w.end, i in c.doubt, i) }
+ }
+ private fun spread(ws: List<String>, from: Long, to: Long): List<W> {
+  val total = ws.sumOf { it.length + 1 }.coerceAtLeast(1); val span = (to - from).coerceAtLeast(0)
+  var before = 0
+  return ws.map { w -> val a = from + span * before / total; before += w.length + 1; W(w, a, from + span * before / total) }
+ }
+ private fun typical(ws: List<String>) = ws.sumOf { it.length + 1 } * 65L
+
+ /** [c] with [ws] as its words (split when they no longer fit); itself when nothing changed. */
+ fun line(c: Cue, ws: List<W>, maxChars: Int, lines: Int): List<Cue> {
+  if (ws.isEmpty() || (ws.size == c.wordList().size && ws.indices.all { ws[it].origin == it })) return listOf(c)
+  val start = minOf(c.startMs, ws.first().start); val end = maxOf(c.endMs, ws.last().end, start + 1)
+  val span = (end - start).toInt()
+  var at = 0
+  val timing = if (c.text.isNotBlank() && !c.timed()) emptyList() else ws.flatMap { w ->
+   val a = (w.start - start).toInt().coerceIn(at, span); val z = (w.end - start).toInt().coerceIn(a, span); at = a; listOf(a, z) }
+  val turn = if (c.turn > 0) ws.indexOfFirst { it.origin >= c.turn }.coerceAtLeast(0) else 0
+  val text = ws.joinToString(" ") { it.text }
+  val made = c.copy(startMs = start, endMs = end, text = if (c.text.isBlank()) text else Proofread.layout(c.text, text, lines, maxChars), words = timing,
+   doubt = ws.indices.filter { ws[it].doubt }, turn = turn, speaker2 = if (turn > 0) c.speaker2 else -1, ai = false, before = "")
+  return Srt.split(made, maxChars, lines)
+ }
+
+ /** [fresh] (a new reading of [from, to]) woven into [old], the lines there. A line the new
+  * reading has no words for stays: that a model heard nothing does not show nothing was said. */
+ fun into(old: List<Cue>, fresh: List<Cue>, from: Long, to: Long, maxChars: Int, lines: Int): List<Cue> {
+  val cues = old.sortedBy { it.startMs }
+  val owner = ArrayList<Int>(); val all = ArrayList<W>()
+  cues.forEachIndexed { k, c -> wordsOf(c).forEach { owner += k; all += it } }
+  if (all.isEmpty()) return fresh
+  val filled = List(cues.size) { ArrayList<W>() }
+  val added = ArrayList<Cue>()
+  var p = 0
+  for (seg in Refine.segments(all.map { it.text }, fresh.flatMap { it.wordList() })) {
+   if (seg.same) { filled[owner[p]] += all[p].let { W(it.text, it.start, it.end, false, it.origin) }; p++; continue }
+   val k = seg.old.size; val n = seg.new.size
+   if (k > 0) {
+    // In place of the words it differs from; over several lines, each gets its share.
+    seg.new.indices.groupBy { owner[p + it * k / n] }.forEach { (line, mine) ->
+     val there = (p until p + k).filter { owner[it] == line }
+     val words = mine.map { seg.new[it] }
+     filled[line] += if (words.size == there.size) words.indices.map { W(words[it], all[there[it]].start, all[there[it]].end) } else spread(words, all[there.first()].start, all[there.last()].end)
+    }
+    p += k; continue
+   }
+   // Words where none were written: inside a line, or between two.
+   val left = if (p > 0) owner[p - 1] else -1; val right = if (p < all.size) owner[p] else -1
+   if (left == right) { filled[left] += spread(seg.new, all[p - 1].end, maxOf(all[p - 1].end, all[p].start)); continue }
+   val open = if (left >= 0) cues[left].endMs else minOf(from, cues[right].startMs); val close = if (right >= 0) cues[right].startMs else maxOf(to, cues[left].endMs)
+   val need = typical(seg.new)
+   if (n >= 2 && close - open >= 1000) {
+    val long = minOf(close - open - 160, maxOf(900L, need))
+    val a = if (left < 0) close - 80 - long else open + 80
+    added += line(Cue(startMs = a, endMs = a + long, text = "", lang = cues[maxOf(left, 0)].lang), spread(seg.new, a, a + long), maxChars, lines)
+   } else if (left >= 0 && (right < 0 || !sentenceEnd.containsMatchIn(cues[left].text.trim()))) {
+    val a = maxOf(all[p - 1].end, minOf(cues[left].endMs, all[p - 1].end)); filled[left] += spread(seg.new, a, maxOf(cues[left].endMs, minOf(close - 80, a + need)))
+   } else {
+    val z = all[p].start; filled[right] += spread(seg.new, minOf(cues[right].startMs, maxOf(open + 80, z - need)), z)
+   }
+  }
+  return (cues.flatMapIndexed { k, c -> line(c, filled[k], maxChars, lines) } + added).sortedBy { it.startMs }
  }
 }
 
@@ -252,26 +336,10 @@ data class Gap(val start: Long, val end: Long, val words: List<String>, val time
  * until the user accepts it. */
 object Gaps {
  const val LABEL = "سد الثغرات"
- private class W(val text: String, val start: Long, val end: Long, val doubt: Boolean)
  private val edge = Regex("""^[\p{P}\p{S}]+|[\p{P}\p{S}]+$""")
  private fun bare(word: String) = edge.replace(word, "").lowercase()
 
- /** A cue's words on the source timeline: its own word timing when it lines up, otherwise
-  * spread over the cue by letters. */
- private fun wordsOf(c: Cue): List<W> {
-  val ws = c.wordList()
-  if (c.timed()) return ws.mapIndexed { i, w -> W(w, c.startMs + c.words[2 * i], c.startMs + c.words[2 * i + 1], i in c.doubt) }
-  val total = ws.sumOf { it.length + 1 }.coerceAtLeast(1)
-  val span = c.endMs - c.startMs
-  var before = 0
-  return ws.mapIndexed { i, w ->
-   val a = c.startMs + span * before / total
-   before += w.length + 1
-   W(w, a, c.startMs + span * before / total, i in c.doubt)
-  }
- }
-
- private fun wordsOf(g: Gap, doubtPercent: Int): List<W> {
+ private fun wordsOf(g: Gap, doubtPercent: Int): List<Weave.W> {
   val n = g.words.size
   val timed = g.times.size == n * 2
   val sure = g.confidence.size == n
@@ -279,7 +347,7 @@ object Gaps {
   return g.words.mapIndexed { i, w ->
    val a = if (timed) g.times[2 * i] else g.start + span * i / n
    val z = if (timed) g.times[2 * i + 1] else g.start + span * (i + 1) / n
-   W(w, a, maxOf(a, z), sure && g.confidence[i] < doubtPercent)
+   Weave.W(w, a, maxOf(a, z), sure && g.confidence[i] < doubtPercent)
   }
  }
 
@@ -299,25 +367,35 @@ object Gaps {
   for (group in groups) {
    // Exactly the cues that accepting replaces (same rule as acceptSuggestions).
    val old = Refine.inside(cues, group.start, group.end).sortedBy { it.startMs }
-   val existing = old.flatMap(::wordsOf)
+   val existing = old.flatMap(Weave::wordsOf)
    // A word the main pass already wrote at that moment is not added twice.
    val fresh = group.gaps.flatMap { wordsOf(it, doubtPercent) }
     .filterNot { f -> existing.any { e -> bare(e.text) == bare(f.text) && kotlin.math.abs(e.start - f.start) < 500 } }
    if (fresh.none { bare(it.text).isNotEmpty() }) continue
-   val all = (existing + fresh).sortedBy { it.start }
-   val previousEnd = sorted.lastOrNull { it.endMs <= group.start && it !in old }?.endMs ?: 0L
-   val nextStart = sorted.firstOrNull { it.startMs >= group.end && it !in old }?.startMs ?: Long.MAX_VALUE
-   val start = maxOf(previousEnd, minOf(old.firstOrNull()?.startMs ?: Long.MAX_VALUE, all.first().start))
-   // A cue of only new words stays on screen long enough to read (not past the next cue).
-   val end = minOf(nextStart, maxOf(old.lastOrNull()?.endMs ?: 0L, all.last().end, start + if (old.isEmpty()) 900 else 1))
-   if (end <= start) continue
-   val span = (end - start).toInt()
-   val base = old.firstOrNull() ?: Cue(startMs = start, endMs = end, text = "")
-   val merged = base.copy(id = java.util.UUID.randomUUID().toString(), startMs = start, endMs = end,
-    text = all.joinToString(" ") { it.text },
-    words = all.flatMap { listOf((it.start - start).toInt().coerceIn(0, span), (it.end - start).toInt().coerceIn(0, span)) },
-    doubt = all.indices.filter { all[it].doubt }, refined = false, speaker2 = -1, turn = 0, overlap = false, ai = false, before = "")
-   val laid = Srt.split(merged, maxChars, lines)
+   // Every word goes into the line it was said in; the ones said between lines become a line of
+   // their own (a lone one joins the line next to it). No line is joined with another.
+   val inLine = HashMap<Int, MutableList<Weave.W>>(); val between = ArrayList<MutableList<Weave.W>>()
+   for (w in fresh.filter { bare(it.text).isNotEmpty() || it.text.isNotBlank() }) {
+    val middle = (w.start + w.end) / 2
+    val k = old.indexOfFirst { middle in it.startMs..it.endMs }
+    if (k >= 0) inLine.getOrPut(k) { ArrayList() } += w
+    else if (between.isNotEmpty() && w.start - between.last().last().end <= 800 && old.none { it.startMs >= between.last().last().end && it.startMs < w.start }) between.last() += w
+    else between += mutableListOf(w)
+   }
+   val own = between.filter { part ->
+    if (part.size > 1 || old.isEmpty()) return@filter true
+    val k = old.indices.minByOrNull { minOf(kotlin.math.abs(old[it].endMs - part[0].start), kotlin.math.abs(old[it].startMs - part[0].end)) }!!
+    if (minOf(kotlin.math.abs(old[k].endMs - part[0].start), kotlin.math.abs(old[k].startMs - part[0].end)) > 800) return@filter true
+    inLine.getOrPut(k) { ArrayList() } += part[0]; false
+   }
+   val laid = (old.flatMapIndexed { k, c -> inLine[k]?.let { Weave.line(c, (Weave.wordsOf(c) + it).sortedBy { w -> w.start }, maxChars, lines) } ?: listOf(c) } +
+    own.flatMap { part ->
+     val a = maxOf(sorted.lastOrNull { it.startMs <= part.first().start }?.endMs ?: 0L, part.first().start)
+     // It stays on screen long enough to read (not past the next line).
+     val z = minOf(sorted.firstOrNull { it.startMs > a }?.startMs ?: Long.MAX_VALUE, maxOf(part.last().end, a + 900))
+     if (z <= a) emptyList() else Weave.line(Cue(startMs = a, endMs = z, text = ""), part.map { Weave.W(it.text, it.start.coerceIn(a, z), it.end.coerceIn(a, z), it.doubt) }, maxChars, lines)
+    }).sortedBy { it.startMs }
+   if (laid.isEmpty()) continue
    val before = old.joinToString(" ") { Proofread.flat(it.text) }
    val after = laid.joinToString(" ") { Proofread.flat(it.text) }
    if (Speakers.words(before) == Speakers.words(after)) continue

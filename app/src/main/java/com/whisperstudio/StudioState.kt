@@ -507,7 +507,9 @@ object Sessions {
    for(s in stretches) {
     val old=Refine.inside(cues,s.start,s.end)
     if(old.sortedBy { it.startMs }.joinToString(" ") { Proofread.flat(it.text) }!=s.before) continue
-    val fresh=s.cues.filter(Srt::validate).map { it.copy(refined=true) }.let { if(turns.isEmpty()) it else Speakers.assign(it,turns) }
+    // Never fewer lines than there were: suggestions saved by 2.35.0 and before joined them.
+    val offered=s.cues.filter(Srt::validate).let { if(it.isNotEmpty() && it.size<old.size) Weave.into(old,it,s.start,s.end,state.value.options.maxChars,state.value.options.lines).filter(Srt::validate) else it }
+    val fresh=offered.map { if(it in old) it else it.copy(refined=true) }.let { if(turns.isEmpty()) it else Speakers.assign(it,turns) }
     cues=(cues-old.toSet()+fresh).sortedBy(Cue::startMs)
    }
    cues

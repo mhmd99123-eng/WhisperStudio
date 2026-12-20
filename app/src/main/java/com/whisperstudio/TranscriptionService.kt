@@ -351,7 +351,7 @@ class TranscriptionService : Service() {
             val k = i / 2
             if (k < emitted.size && !emitted[k] && (final || r[i + 1] < newest)) {
                 emitted[k] = true
-                Refine.suggestion(Refine.inside(Sessions.state.value.cues, r[i], r[i + 1]), Refine.inside(refined, r[i], r[i + 1]), r[i], r[i + 1], refineModel, strict = !region)?.let { found += it }
+                Refine.suggestion(Refine.inside(Sessions.state.value.cues, r[i], r[i + 1]), Refine.inside(refined, r[i], r[i + 1]), r[i], r[i + 1], refineModel, strict = !region, maxChars = Sessions.state.value.options.maxChars, lines = Sessions.state.value.options.lines)?.let { found += it }
             }
             i += 2
         }

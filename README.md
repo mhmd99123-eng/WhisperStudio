@@ -332,6 +332,13 @@ account, or audio upload. Internet is used only when downloading a model.
     loudnorm (whispers under music with the strong boost 25 -> 41 % and 17 -> 19 %), and
     TheWhisper Turbo (a little better than Turbo on overlapping voices, but it runs on inventing
     text over whispers: 252 % wrong words on one set). The phone's NPU is not tried yet.
+- **v2.35.1 accepting a correction no longer joins lines**: the second model returns one block of
+  text for a stretch, without word times. Accepting it replaced the short lines there by a few long
+  ones (one user's 650 lines became 460), and lines the second model had not heard went with them.
+  Corrections are now put word by word into the lines that are there, which keep their times; a line
+  the second model has no words for stays; words said in a pause get a line of their own; a reading
+  with less than half the words is not offered. Gap-fill suggestions work the same way, and
+  suggestions saved by older versions are treated so when accepted.
 
 ## Use
 
