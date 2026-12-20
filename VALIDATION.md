@@ -125,7 +125,8 @@ The 2.34.4 engine ran with one detector thread so that a busy machine could not 
 No words were written over the wordless sounds by either version. The check's own gate reports the
 later start of cues in "whispers under music" (73 -> 335 ms on seed 23): they are lines the old
 version did not write at all. With the strong boost the extra look gained nothing and wrote a few
-words over sounds, so it is off there and the output is that of 2.34.4.
+words over sounds, so it is off there; the output is that of 2.34.4 but for a short word now and then
+that is kept because the model is sure of it ("oh" and "hello" under music on seed 23, 5.2 -> 6.0%).
 
 Second set: 18 mixes, 1942 s, two threads, seeds not used while tuning. Seven human recordings give
 the voices (the same as while tuning, in other mixes); whispers and quiet voices are derived from
