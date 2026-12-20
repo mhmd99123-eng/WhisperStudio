@@ -1,0 +1,91 @@
+name: Lab prepare
+# Measurement material for 2.35 (lab branch only; nothing here reaches the app by itself):
+# test speech and music, Whisper models to compare, and sherpa-onnx built for Android.
+on:
+ push:
+  branches: [lab-2.35]
+  paths: ['.github/workflows/lab-prepare.yml']
+permissions:
+ contents: write
+env:
+ GH_TOKEN: ${{ github.token }}
+jobs:
+ release:
+  runs-on: ubuntu-latest
+  steps:
+   - run: |
+      nproc; free -g | head -2
+      gh release view lab-data -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create lab-data -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "Lab material (temporary)" --notes "Measurement material for 2.35. Temporary."
+ speech:
+  needs: release
+  runs-on: ubuntu-latest
+  timeout-minutes: 40
+  steps:
+   - run: |
+      cd /tmp
+      curl -sfL -o test-other.tar.gz https://www.openslr.org/resources/12/test-other.tar.gz || curl -sfL -o test-other.tar.gz https://us.openslr.org/resources/12/test-other.tar.gz
+      ls -l test-other.tar.gz
+      gh release upload lab-data test-other.tar.gz -R "$GITHUB_REPOSITORY" --clobber
+ music:
+  needs: release
+  runs-on: ubuntu-latest
+  timeout-minutes: 45
+  steps:
+   - run: |
+      cd /tmp; mkdir m
+      # MUSAN (public domain / CC): the archive is read as a stream; some real music and noises are kept.
+      (curl -sfL https://www.openslr.org/resources/17/musan.tar.gz || curl -sfL https://us.openslr.org/resources/17/musan.tar.gz) | timeout 2000 tar -xz -C m --wildcards 'musan/music/fma/*' 'musan/music/hd-classical/music-hd-000[0-4]*' 'musan/noise/free-sound/noise-free-sound-0[0-3]*' || true
+      find m -name '*.wav' | wc -l; cat m/musan/music/fma/ANNOTATIONS | head -5 || true
+      sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg >/dev/null
+      mkdir k; for f in $(find m/musan/music -name '*.wav' | sort | head -90); do ffmpeg -nostdin -loglevel error -t 150 -i $f -c:a flac k/$(basename $f .wav).flac; done
+      mkdir -p k/noise; for f in $(find m/musan/noise -name '*.wav' | sort | head -300); do ffmpeg -nostdin -loglevel error -t 20 -i $f -c:a flac k/noise/$(basename $f .wav).flac; done
+      find m -name 'ANNOTATIONS' -exec sh -c 'cp "$1" k/$(echo "$1" | tr / _)' _ {} \;
+      find m -name 'LICENSE*' -exec sh -c 'cp "$1" k/$(echo "$1" | tr / _)' _ {} \;
+      tar -cf musan-part.tar -C k .; ls -l musan-part.tar
+      gh release upload lab-data musan-part.tar -R "$GITHUB_REPOSITORY" --clobber
+ whisper:
+  needs: release
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+   - run: |
+      cd /tmp
+      curl -sfL -o ggml-large-v3-turbo-q8_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin
+      echo "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1  ggml-large-v3-turbo-q8_0.bin" | sha256sum -c -
+      gh release upload lab-data ggml-large-v3-turbo-q8_0.bin -R "$GITHUB_REPOSITORY" --clobber
+      pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      pip install -q transformers safetensors numpy huggingface_hub
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git wcpp && cd wcpp && git fetch -q --depth 1 origin d1be6fde11ac6e0407606b4e42fe72d34add8037 && git checkout -q FETCH_HEAD && cd ..
+      cmake -S wcpp -B wcpp/build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF >/dev/null && cmake --build wcpp/build -j 4 > /dev/null
+      git clone -q --depth 1 https://github.com/openai/whisper.git
+      python3 - <<'PY'
+      from huggingface_hub import HfApi, snapshot_download
+      r = "TheStageAI/thewhisper-large-v3-turbo"
+      i = HfApi().model_info(r, files_metadata=True)
+      print("revision", i.sha)
+      for s in i.siblings:
+          if "/" not in s.rfilename: print(s.rfilename, s.size)
+      print(snapshot_download(r, revision=i.sha, local_dir="/tmp/tw", allow_patterns=["*.json", "*.txt", "model*.safetensors", "README.md", "LICENSE*"], ignore_patterns=["*/*"]))
+      PY
+      ls -l tw; mkdir out; python3 wcpp/models/convert-h5-to-ggml.py tw whisper out | tail -5
+      ls -l out; ls wcpp/build/bin | head -40
+      Q=$(ls wcpp/build/bin/*quantize* | grep -v parakeet | head -1); $Q out/ggml-model.bin ggml-thewhisper-turbo-q8_0.bin q8_0 | tail -5
+      sha256sum ggml-thewhisper-turbo-q8_0.bin; ls -l ggml-thewhisper-turbo-q8_0.bin
+      wcpp/build/bin/whisper-cli -m ggml-thewhisper-turbo-q8_0.bin -f wcpp/samples/jfk.wav -t $(nproc) | tail -5
+      gh release upload lab-data ggml-thewhisper-turbo-q8_0.bin -R "$GITHUB_REPOSITORY" --clobber
+ sherpa:
+  needs: release
+  runs-on: ubuntu-latest
+  timeout-minutes: 90
+  steps:
+   - run: |
+      git clone -q https://github.com/k2-fsa/sherpa-onnx /tmp/s && cd /tmp/s && git checkout -q 37c91a1a513772576449a4d46ac83ddc7e9ced60
+      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;27.2.12479018' > /dev/null
+      export ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" SHERPA_ONNX_ENABLE_TTS=OFF SHERPA_ONNX_ENABLE_C_API=OFF SHERPA_ONNX_ANDROID_PLATFORM=android-31 LDFLAGS="-Wl,-z,max-page-size=16384"
+      ./build-android-arm64-v8a.sh > /tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
+      ls -l build-android-arm64-v8a/install/lib
+      R=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+      for f in build-android-arm64-v8a/install/lib/*.so; do echo $f; $R -lW $f | grep LOAD; $R -dW $f | grep -E 'NEEDED|SONAME'; done
+      mkdir -p /tmp/p/arm64-v8a; cp build-android-arm64-v8a/install/lib/libsherpa-onnx-jni.so build-android-arm64-v8a/install/lib/libonnxruntime.so /tmp/p/arm64-v8a/; cp LICENSE /tmp/p/
+      tar -cjf /tmp/sherpa-onnx-37c91a1-android-arm64.tar.bz2 -C /tmp/p .; sha256sum /tmp/sherpa-onnx-37c91a1-android-arm64.tar.bz2
+      gh release upload lab-data /tmp/sherpa-onnx-37c91a1-android-arm64.tar.bz2 -R "$GITHUB_REPOSITORY" --clobber
