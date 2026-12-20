@@ -52,5 +52,5 @@ jobs:
      with:
       name: screenshots
       path: app/src/test/snapshots/images
-      if-no-files-found: warn
+      if-no-files-found: error
       retention-days: 7

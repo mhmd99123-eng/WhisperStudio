@@ -56,7 +56,9 @@ class ScreensTest {
  @Test fun transcribeOpened() = shot("transcribe_opened") { TranscribeScreen(opened, Modifier.fillMaxSize(), {}, {}, {}) }
  @Test fun transcribeRunning() = shot("transcribe_running") { TranscribeScreen(running, Modifier.fillMaxSize(), {}, {}, {}) }
  @Test fun transcribeDone() = shot("transcribe_done") { TranscribeScreen(done, Modifier.fillMaxSize(), {}, {}, {}) }
+ @Test fun transcribeSmart() = shot("transcribe_smart") { TranscribeScreen(opened.copy(options = opened.options.copy(smart = true)), Modifier.fillMaxSize(), {}, {}, {}) }
+ @Test fun models() = shot("models") { ModelsScreen(Modifier.fillMaxSize(), opened) }
  @Test fun settings() = shot("settings") { SettingsScreen(opened, Modifier.fillMaxSize(), {}) }
- @Test fun missedCard() = shot("missed_card") { MissedCard(done, done.missed.first(), left = 2, {}, {}, {}, {}, {}) }
+ @Test fun missedCard() = shot("missed_card") { MissedCard(done, done.missed.first(), left = 2, {}, {}, {}, {}, {}, {}) }
  @Test fun cueList() = shot("cue_list") { CueList(done, Modifier.fillMaxSize(), editable = false, onSelect = {}) }
 }
