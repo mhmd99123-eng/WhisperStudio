@@ -147,6 +147,12 @@ loudnorm (EBU R128, -16 LUFS) before the engine, seeds 23 and 31: special words 
 music" 51.4 -> 54.1% and 21.2 -> 24.8% by default, 25.2 -> 41.4% and 16.8 -> 18.6% with the strong
 boost; whispers in a room also worse. Left out.
 
+TheWhisper Large v3 Turbo (TheStage AI), converted to GGML Q8 and run as the main model in the same
+engine, default settings. Seed 23, Turbo against TheWhisper: talk 3.5 and 3.8%, whispers 8.7 and 11.9%,
+overlapping voices 9.1 and 9.1%, whispers in a room 26.4 and 55.8%. On seed 31 it repeated or invented
+text over whispers (252.5% and 110.3% wrong words). Left out. The conversion is ours, so this does not
+judge the model in its own runtime.
+
 The second reader and the automatic writing of a word heard by both models are covered by unit tests
 and by reading the same stretches with the model on Linux. Not verified: the Cohere model and the
 newer sherpa-onnx library on a phone, the time and memory there, and true whispers from a film.

@@ -329,7 +329,9 @@ account, or audio upload. Internet is used only when downloading a model.
   - sherpa-onnx is built from a pinned commit (`sherpa-android.yml`), since no release reads the
     Cohere model yet.
   - Measured and left out: Spleeter (whispers under music got far worse, 2 -> 35 % and 8 -> 72 %)
-    and loudnorm (whispers under music with the strong boost 25 -> 41 % and 17 -> 19 %).
+    loudnorm (whispers under music with the strong boost 25 -> 41 % and 17 -> 19 %), and
+    TheWhisper Turbo (a little better than Turbo on overlapping voices, but it runs on inventing
+    text over whispers: 252 % wrong words on one set). The phone's NPU is not tried yet.
 
 ## Use
 
