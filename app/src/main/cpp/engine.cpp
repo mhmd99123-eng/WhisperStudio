@@ -66,6 +66,7 @@ struct Bridge {
  std::vector<studio::SpeechWindow> covered;               // source ranges that produced text
  std::vector<studio::SpeechWindow> mainCovered;           // sorted snapshot, used by the second pass
  bool rescue = false;
+ bool lookingHard = false;                                // the extra look: stretches where talk is only likely
  std::string language;                                    // language of the current window
  std::string rescueLabel;                                 // "3/12" during the second pass
  std::vector<studio::SpeechWindow> *words = nullptr;      // gap fill only: where each written word is
@@ -634,6 +635,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     if (cancelled) return;
     auto segments = parakeetSegments(pk, static_cast<int64_t>(start), static_cast<int64_t>(stop));
     if (second) segments = newWordsOnly(segments, b.mainCovered);
+    // A lone short word ("oh", "you") is what the model writes when there is nothing to read.
+    if (b.lookingHard) segments.erase(std::remove_if(segments.begin(), segments.end(), [](const Segment &s) { return s.text.find(' ') == std::string::npos; }), segments.end());
     if (!segments.empty() && !b.language.empty()) languageSamples[b.language] += stop - start;
     layoutAndEmit(b, segments, static_cast<int64_t>(stop));
     return;
@@ -780,7 +783,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    std::vector<studio::SpeechWindow> chosen; size_t planned = 0;
    for (const auto &[_, w] : ranked) { if (planned >= cap) break; chosen.push_back(w); planned += w.end - w.start; }
    std::sort(chosen.begin(), chosen.end(), [](const auto &a, const auto &c) { return a.start < c.start; });
-   b.last_text.clear(); b.repeats = 0; b.rescue = true;
+   b.last_text.clear(); b.repeats = 0; b.rescue = b.lookingHard = true;
    b.mainCovered = studio::merge_ranges(wordSpans, 0);
    size_t index = 0;
    for (const auto &w : chosen) {
@@ -788,6 +791,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     b.rescueLabel = "تحت الموسيقى " + std::to_string(++index) + "/" + std::to_string(chosen.size());
     run(w.start > pad ? w.start - pad : 0, std::min(total, w.end + pad), 95, true);
    }
+   b.lookingHard = false;
   }
   // 6) Gap fill (Parakeet). Two things leave speech without words: in a window with two
   // languages the model tends to carry on in one and drop the words of the other, and a quiet
