@@ -123,7 +123,7 @@ fun untar(archive: File, into: File) {
 // Built from this commit by .github/workflows/sherpa-android.yml: Cohere Transcribe 2 Nano is
 // newer than sherpa-onnx's last release. SHA-256 printed by that workflow.
 val sherpaCommit = "37c91a1"
-val sherpaSha256 = "SHA_TO_PIN"
+val sherpaSha256 = "c146fe9dbeb3ea5cdf2812782f386cad15e021d10fef47a43b662bd71b2e4bd9"
 val sherpaArchive = "sherpa-onnx-$sherpaCommit-android-arm64.tar.bz2"
 val speechModelAssets = layout.buildDirectory.dir("generated/studio-speech-assets")
 val prepareSpeechModels by tasks.registering {
