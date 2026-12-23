@@ -12,19 +12,29 @@ jobs:
   runs-on: ubuntu-latest
   timeout-minutes: 60
   steps:
-   - name: List and fetch
+   - name: Fetch
      run: |
-      pip install -q huggingface_hub
-      cat > /tmp/l.py <<'P'
-      from huggingface_hub import HfApi, hf_hub_download
-      a=HfApi()
-      for r in ["altunenes/parakeet-rs","FireRedTeam/FireRedVAD","nvidia/Nemotron-3-Diarization","CohereLabs/cohere-transcribe-2.0-nano","abid1010/parakeet-ultra-onnx"]:
-       try:
-        i=a.model_info(r,files_metadata=True); print("###",r,i.sha,i.gated,(i.card_data or {}).get("license"),(i.card_data or {}).get("license_name"))
-        for f in i.siblings:
-         if r!="altunenes/parakeet-rs" or any(k in f.rfilename.lower() for k in ("multitalker","diar","readme","license")): print("  ",f.rfilename,f.size)
-        try: print("--- README"); print(open(hf_hub_download(r,"README.md")).read()[:7000])
-        except Exception as e: print("no readme",e)
-       except Exception as e: print("###",r,"ERR",e)
+      pip install -q huggingface_hub onnx onnxruntime
+      cat > /tmp/f.py <<'P'
+      from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+      import os,shutil
+      R="6dc29320cd91b7f89552bd27cf2042faebc65f70"
+      for f in ["multitalker-parakeet-ultra/README.md","nemotron-3-diarization/README.md","nemotron-3-diarization/LICENSE","cohere-transcribe-2.0-nano/README.md"]:
+       print("=====",f); print(open(hf_hub_download("altunenes/parakeet-rs",f,revision=R)).read())
+      for f in HfApi().model_info("altunenes/parakeet-rs",revision=R,files_metadata=True).siblings:
+       if "cohere" in f.rfilename: print("  ",f.rfilename,f.size)
+      os.makedirs("/tmp/a",exist_ok=True)
+      for k in ("VAD","AED"):
+       for n in ("cmvn.ark","model.pth.tar"): shutil.copy(hf_hub_download("FireRedTeam/FireRedVAD",k+"/"+n,revision="7990aaccc6b7aec1e527743bd30201f2c4a03b8c"),f"/tmp/a/firered-{k}-{n}")
+      shutil.copy(hf_hub_download("altunenes/parakeet-rs","nemotron-3-diarization/nemotron3_diar_v3.onnx",revision=R),"/tmp/a/")
+      d=snapshot_download("altunenes/parakeet-rs",revision=R,allow_patterns=["multitalker-parakeet-ultra/*"],local_dir="/tmp/mt")+"/multitalker-parakeet-ultra"
+      for n in ("decoder_joint-model.onnx","vocab.txt"): shutil.copy(d+"/"+n,"/tmp/a/mt-ultra-"+n)
+      import onnx,collections
+      m=onnx.load(d+"/encoder-model.onnx",load_external_data=False)
+      print("IN",[(i.name,[x.dim_value or x.dim_param for x in i.type.tensor_type.shape.dim]) for i in m.graph.input]); print("OUT",[(i.name,[x.dim_value or x.dim_param for x in i.type.tensor_type.shape.dim]) for i in m.graph.output])
+      print(collections.Counter(n.op_type for n in m.graph.node).most_common(30)); print({k.key:k.value[:300] for k in m.metadata_props})
+      from onnxruntime.quantization import quantize_dynamic,QuantType
+      quantize_dynamic(d+"/encoder-model.onnx","/tmp/a/mt-ultra-encoder.int8.onnx",weight_type=QuantType.QInt8,per_channel=True,op_types_to_quantize=["MatMul"])
+      quantize_dynamic(d+"/decoder_joint-model.onnx","/tmp/a/mt-ultra-decoder_joint.int8.onnx",weight_type=QuantType.QInt8,op_types_to_quantize=["MatMul"])
       P
-      python3 /tmp/l.py
+      python3 /tmp/f.py; ls -l /tmp/a; gh release upload lab-data /tmp/a/* --clobber -R "$GITHUB_REPOSITORY"
