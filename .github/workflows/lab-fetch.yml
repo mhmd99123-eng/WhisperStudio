@@ -1,0 +1,30 @@
+name: Lab fetch
+on:
+ push:
+  branches: [lab-2.35]
+  paths: ['.github/workflows/lab-fetch.yml']
+permissions:
+ contents: write
+env:
+ GH_TOKEN: ${{ github.token }}
+jobs:
+ list:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+   - name: List and fetch
+     run: |
+      pip install -q huggingface_hub
+      cat > /tmp/l.py <<'P'
+      from huggingface_hub import HfApi, hf_hub_download
+      a=HfApi()
+      for r in ["altunenes/parakeet-rs","FireRedTeam/FireRedVAD","nvidia/Nemotron-3-Diarization","CohereLabs/cohere-transcribe-2.0-nano","abid1010/parakeet-ultra-onnx"]:
+       try:
+        i=a.model_info(r,files_metadata=True); print("###",r,i.sha,i.gated,(i.card_data or {}).get("license"),(i.card_data or {}).get("license_name"))
+        for f in i.siblings:
+         if r!="altunenes/parakeet-rs" or any(k in f.rfilename.lower() for k in ("multitalker","diar","readme","license")): print("  ",f.rfilename,f.size)
+        try: print("--- README"); print(open(hf_hub_download(r,"README.md")).read()[:7000])
+        except Exception as e: print("no readme",e)
+       except Exception as e: print("###",r,"ERR",e)
+      P
+      python3 /tmp/l.py
