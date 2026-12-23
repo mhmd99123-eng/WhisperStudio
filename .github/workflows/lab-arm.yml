@@ -1,0 +1,62 @@
+name: Lab ARM
+on:
+ push:
+  branches: [lab-2.35]
+  paths: ['.github/workflows/lab-arm.yml']
+permissions:
+ contents: read
+env:
+ GH_TOKEN: ${{ github.token }}
+jobs:
+ arm:
+  runs-on: ubuntu-24.04-arm
+  timeout-minutes: 60
+  steps:
+   - uses: actions/setup-python@v5
+     with: { python-version: '3.12' }
+   - shell: bash {0}
+     run: |
+      lscpu | grep -E "Model name|^CPU\(s\)|Flags"
+      pip install -q onnxruntime==1.28.0 onnx numpy || pip install -q onnxruntime onnx numpy; pip list 2>/dev/null | grep -i onnx
+      mkdir /tmp/m; cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p overlap-ultra-int8.tar; tar -xf overlap-ultra-int8.tar --strip-components=1; rm overlap*.tar
+      gh release download lab-data -R "$GITHUB_REPOSITORY" -p nemotron3_diar_v3.onnx; ls -l
+      cat > /tmp/t.py <<'P'
+      import onnxruntime as ort, numpy as np, time, onnx, sys
+      from onnxruntime.quantization import quantize_dynamic, QuantType
+      from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer, DefaultWeightOnlyQuantConfig
+      rng=np.random.default_rng(0)
+      def S(p,t,o={}):
+       s=ort.SessionOptions(); s.intra_op_num_threads=t
+       for k,v in o.items(): s.add_session_config_entry(k,v)
+       return ort.InferenceSession(p,s,providers=["CPUExecutionProvider"])
+      mel=(rng.normal(size=(1,2000,128))*3-8).astype("f4")
+      z=np.zeros((1,0,512),"f4"); I=lambda *a:np.array(a,"i8")
+      feed=dict(chunk=mel,chunk_lengths=I(2000),spkcache=z,spkcache_lengths=I(0),fifo=z,fifo_lengths=I(0))
+      def bench(name,p,f,outs,o={}):
+       for t in (1,4):
+        s=S(p,t,o); s.run(outs,f); a=time.time(); n=0
+        while time.time()-a<4 or n<2: s.run(outs,f); n+=1
+        print(f"RES {name:44s} threads {t}: {1000*(time.time()-a)/n:7.0f} ms per 20 s",flush=True); del s
+      D="nemotron3_diar_v3.onnx"
+      bench("diar int8 (app)","voices.int8.onnx",feed,["preds_hires"])
+      bench("diar fp32",D,feed,["preds_hires"])
+      bench("diar fp32 fastmath bf16",D,feed,["preds_hires"],{"mlas.enable_gemm_fastmath_arm64_bfloat16":"1"})
+      for pc,w in ((False,QuantType.QInt8),(False,QuantType.QUInt8),(True,QuantType.QUInt8)):
+       quantize_dynamic(D,"q.onnx",weight_type=w,per_channel=pc,op_types_to_quantize=["MatMul"]); bench(f"diar int8 {w} per_channel={pc}","q.onnx",feed,["preds_hires"])
+      for bits in (8,4):
+       try:
+        q=MatMulNBitsQuantizer(onnx.load(D),bits=bits,algo_config=DefaultWeightOnlyQuantConfig(block_size=32,is_symmetric=True,accuracy_level=4,bits=bits)); q.process(); q.model.save_model_to_file(f"n{bits}.onnx"); bench(f"diar MatMulNBits {bits}",f"n{bits}.onnx",feed,["preds_hires"])
+       except Exception as e: print("RES nbits",bits,repr(e)[:300])
+      T=2000; B=250
+      f2=dict(audio_signal=rng.normal(size=(1,128,T)).astype("f4"),length=I(T),spk_targets=np.ones((1,B),"f4"),bg_spk_targets=np.zeros((1,B),"f4"),speaker_gate=np.ones(1,"f4"))
+      bench("reader encoder int8 (app)","encoder.int8.onnx",f2,["outputs"])
+      s=ort.SessionOptions(); s.intra_op_num_threads=4; s.enable_profiling=True
+      for p,f,o in (("voices.int8.onnx",feed,["preds_hires"]),("encoder.int8.onnx",f2,["outputs"])):
+       x=ort.InferenceSession(p,s,providers=["CPUExecutionProvider"]); [x.run(o,f) for _ in range(3)]; import json,collections
+       c=collections.Counter()
+       for e in json.load(open(x.end_profiling())):
+        if e.get("cat")=="Node" and e["name"].endswith("_kernel_time"): c[e["args"]["op_name"]]+=e["dur"]/3000
+       print("RES ops",p,[(k,round(v)) for k,v in c.most_common(9)])
+      P
+      sed -i 's/^      //' /tmp/t.py; python3 /tmp/t.py
