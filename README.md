@@ -366,6 +366,8 @@ account, or audio upload. Internet is used only when downloading a model.
     same whatever its length, so the app is slower than that test. Fast mode reads up to 20 s: 16
     windows instead of 27 for the 183 s clip.
   - The whole app has not been timed on the phone yet.
+  - 2.37.1 leaves out LiteRT's Google Play delivery, which had brought WorkManager and a
+    start-at-boot permission along (2.37.0 was published with them for a few minutes).
 
 ## Use
 
