@@ -127,6 +127,7 @@ object Models {
   Sessions.update { it.copy(selectedModel = file, options = if (language != null) it.options.copy(language = language) else it.options) }
  }
  private lateinit var context: Application
+ val app: Application get() = context
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
  private val jobs=ConcurrentHashMap<String,Job>()
  private val connections=ConcurrentHashMap<String,HttpURLConnection>()

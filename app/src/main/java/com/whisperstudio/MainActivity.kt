@@ -2361,7 +2361,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
  val tools by Models.tools.collectAsStateWithLifecycle()
- val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+ModernCatalog.tools.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
+ val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+ModernCatalog.usableTools.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
   assistants.filter { f->Models.catalog.none {it.file==f} }.map { ModelSpec(it,it.removeSuffix(".gguf"),"محلي",ModelGroup.Assistant) }
  // Folded by group so the list opens short; a group opens by itself the first time it holds the
  // model in use, and otherwise remembers whatever the user last chose for it.
@@ -2542,6 +2542,9 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
     (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q,gapFill=q>0,secondPass=q>0) }},enabled=enabled,label={Text(qualityName(q))}) }
    }
+   val npuTools by Models.tools.collectAsStateWithLifecycle()
+   if(NpuEncoder.supported) Toggle("شريحة NPU مع Ultra",if(ModernCatalog.NPU in npuTools) "Ultra يقرأ على شريحة الذكاء بدل المعالج: أسرع وأبرد. إذا وقفت الشريحة يكمّل المعالج من نفس المكان."
+     else "يحتاج تنزيل «تسريع Ultra · شريحة NPU» من تبويب النماذج.",o.npu && ModernCatalog.NPU in npuTools,enabled && ModernCatalog.NPU in npuTools) { v -> set { it.copy(npu=v) } }
    var advancedRecovery by rememberSaveable { mutableStateOf(false) }
    TextButton(onClick={advancedRecovery=!advancedRecovery}) { Text("خيارات الاستعادة المتقدمة") }
    if(advancedRecovery) {

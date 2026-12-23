@@ -84,6 +84,7 @@ internal object ModernAsr {
   val bytes=assets.open("benchmark/smoke/$lang.pcm16").use { it.readBytes() }
   val pcm=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
   val samples=FloatArray(pcm.remaining()) { pcm.get()/32768f }
+  if(key==ModernCatalog.NPU) { NpuEncoder.validate(Models.app,File(folder,NpuEncoder.FILE));return }
   if(key==ModernCatalog.OVERLAP) { OverlapModels.validate(folder,samples);return }
   open(folder,3,key).use { reader ->
    require(reader.read(samples,samples.size/16L).any { reading -> reading.text.any { it.isLetter() } }) {

@@ -19,7 +19,7 @@ android {
  }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
- kotlinOptions { jvmTarget = "17" }
+ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
  externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
  // One fixed debug key for every build (CI runners otherwise generate a new one each
  // time, and Android refuses to install an update signed with a different key).
@@ -45,7 +45,12 @@ android {
   // installs over a debug build.
   release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
  }
- packaging { jniLibs { useLegacyPackaging = false } }
+ // Unpacked at install: the NPU opens its own library (libQnnHtpV73Skel.so) as a file.
+ packaging { jniLibs {
+  useLegacyPackaging = true
+  // Only Hexagon v73 (Snapdragon 8 Gen 2), the chip NpuEncoder's model is compiled for.
+  excludes += listOf("V66", "V68", "V69", "V75", "V79", "V81").flatMap { v -> listOf("**/libQnnHtp$v*.so", "**/libQnnDsp$v*.so") } + listOf("**/libQnnDsp.so", "**/libQnnGpu.so")
+ } }
  // Models are memory-mapped/copied as is; compressing them only slows the build and install.
  androidResources { noCompress += listOf("bin", "onnx") }
 }
@@ -64,6 +69,11 @@ dependencies {
  implementation("androidx.media3:media3-effect:1.6.1")
  implementation("androidx.media3:media3-common:1.6.1")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+ // Parakeet Ultra's encoder on the NPU (NpuEncoder): LiteRT, its Qualcomm part, and Qualcomm's
+ // runtime in the version the encoder was compiled with.
+ implementation("com.google.ai.edge.litert:litert:2.3.0")
+ implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.0")
+ implementation("com.qualcomm.qti:qnn-runtime:2.50.0")
  testImplementation("junit:junit:4.13.2")
 }
 

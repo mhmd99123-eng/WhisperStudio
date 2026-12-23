@@ -56,6 +56,8 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
   * (Speakers.STYLE_*); a colour per voice when burning; how readily similar voices are told apart (0-2). */
  /** Two voices at once are read one by one after a run ([Overlap]; needs its model). */
  val overlap: Boolean = true,
+ /** Ultra's encoder runs on the phone's NPU when its file is installed ([NpuEncoder]). */
+ val npu: Boolean = true,
  val speakersAuto: Boolean = false, val speakerCount: Int = 0, val speakerStyle: Int = Speakers.STYLE_DASHES,
  val speakerColors: Boolean = false, val speakerSplit: Int = 1,
  /** Burn: colour the word being spoken (needs word timing). */
@@ -348,7 +350,7 @@ object Sessions {
     burnTextScale=(if(o.has("burnTextScale")) o.optDouble("burnTextScale",1.0).toFloat() else SubtitleLook.sizes[o.optInt("burnSize",1).coerceIn(0,2)]/SubtitleLook.sizes[1]).coerceIn(0.5f,1.8f),
     burnBoxColor=o.optInt("burnBoxColor",d.burnBoxColor),burnBoxWide=o.optBoolean("burnBoxWide"),burnBoxOne=o.optBoolean("burnBoxOne"),burnShadow=o.optBoolean("burnShadow"),burnTrashSource=o.optBoolean("burnTrashSource"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
-    overlap=o.optBoolean("overlap",true),speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
+    overlap=o.optBoolean("overlap",true),npu=o.optBoolean("npu",true),speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
@@ -360,7 +362,7 @@ object Sessions {
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnBoxOne",o.burnBoxOne).put("burnShadow",o.burnShadow).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
-  .put("overlap",o.overlap).put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
+  .put("overlap",o.overlap).put("npu",o.npu).put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
  fun init(c: Application) {
@@ -716,6 +718,8 @@ object NativeEngine {
  external fun prepareModelWindow(samples: FloatArray, flags: Int)
  /** First and last ms of talk in the samples (voice network), or null. */
  external fun voiceSpan(samples: FloatArray): LongArray?
+ /** An object with encode(FloatArray, Int): FloatArray? that does Parakeet's encoder in the next runs; null: the engine. */
+ external fun encoder(encoder: Any?)
  external fun recoverySource(path: String, fd: Int, ordinal: Int)
  external fun captureNext(path: String)
  external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)

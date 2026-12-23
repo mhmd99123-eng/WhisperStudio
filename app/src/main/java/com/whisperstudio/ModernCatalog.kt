@@ -11,6 +11,8 @@ internal object ModernCatalog {
  const val GIGAAM = "gigaam-v2-ru-int8"
  /** Not a transcription model: finds voices that talk at once and reads each on its own ([Overlap]). */
  const val OVERLAP = "overlap-ultra-int8"
+ /** Parakeet Ultra's encoder for the NPU of one chip ([NpuEncoder]). */
+ const val NPU = "npu-ultra-sm8550"
  const val COHERE = "cohere-transcribe-2-nano-int8"
  /** Languages Cohere Transcribe 2 Nano reads (no Russian). */
  val cohereLanguages = setOf("ar","de","el","en","es","fr","it","ja","ko","nl","pl","pt","vi","zh")
@@ -20,8 +22,8 @@ internal object ModernCatalog {
   val size = assets.sumOf { it.bytes }
   fun installed(folder: File) = folder.isDirectory && File(folder,".verified").readableMarker() &&
       (if(contents.isEmpty()) assets.map { it.path } else contents).all { File(folder,it).length()>0 }
-  /** The pack is one file of the app's own releases: resumable, and can be imported by hand. */
-  val single get() = assets.singleOrNull()?.takeIf { it.path.endsWith(".tar") }
+  /** The pack is one plain file (or one plain tar): resumable, and can be imported by hand. */
+  val single get() = assets.singleOrNull()?.takeIf { contents.isEmpty() || it.path.endsWith(".tar") }
   private fun File.readableMarker() = isFile && runCatching { readText()==assets.joinToString("\n"){ it.sha } }.getOrDefault(false)
  }
  private const val SHERPA_MODELS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
@@ -85,11 +87,17 @@ internal object ModernCatalog {
   else -> null
  }
  /** Helpers of a transcription; never offered where a model is chosen. */
+ private const val NPU_URL = "https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU/resolve/291615b16e648b262c3fa3538f9b95b73fd5a69c/parakeet_ultra_encoder_30s_f16_Qualcomm_SM8550.tflite"
  val tools = listOf(Pack(ModelSpec(OVERLAP,"الأصوات المتداخلة · Ultra","1072 MB",ModelGroup.Tools,
     "إذا تكلم شخصان بنفس الوقت، يقرأ كل صوت لحاله ويكتبهم سطرين في نفس المقطع. يشتغل بعد التفريغ على أماكن التداخل فقط. للإنجليزي والروسي و23 لغة أوروبية، بدون العربي. يحتاج ذاكرة 8 GB أو أكثر.",
     "https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/overlap-ultra-int8.tar"),
     listOf(Asset("bundle.tar","https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/overlap-ultra-int8.tar",1072261120,"716a83882f741f3d70474b3f0b3bcb5c03337e17d2a50d9354d25cdde8390051")),
-    setOf("voices.int8.onnx","voices.int8.data","encoder.int8.onnx","encoder.int8.data","decoder_joint.onnx","vocab.txt","LICENSES.txt")))
+    setOf("voices.int8.onnx","voices.int8.data","encoder.int8.onnx","encoder.int8.data","decoder_joint.onnx","vocab.txt","LICENSES.txt")),
+   Pack(ModelSpec(NPU,"تسريع Ultra · شريحة NPU","1246 MB",ModelGroup.Tools,
+    "يخلي Parakeet Ultra يشتغل على شريحة الذكاء في الجوال بدل المعالج: أسرع وأبرد وبنفس الدقة. لشريحة Snapdragon 8 Gen 2 فقط (S23 Ultra). يحتاج نموذج Parakeet Ultra مثبت معه.",NPU_URL),
+    listOf(Asset("encoder.tflite",NPU_URL,1246028096,"b5db5b4e5ff014c9d6227ec21bb742421e04733259809cb2c8a351e46c12da37"))))
+ /** What this phone can use. */
+ val usableTools get() = tools.filter { it.spec.file!=NPU || NpuEncoder.supported }
  fun isTool(key: String) = tools.any { it.spec.file==key }
  fun get(key: String) = (packs+tools).firstOrNull { it.spec.file==key }
 }

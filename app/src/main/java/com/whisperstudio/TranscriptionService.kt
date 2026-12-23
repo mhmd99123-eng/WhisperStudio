@@ -92,6 +92,8 @@ class TranscriptionService : Service() {
     private var voicesOnly = false
     @Volatile private var overlapNote: String? = null
     @Volatile private var overlapFixed = 0
+    /** What the NPU did in this run (null: it was not used). */
+    @Volatile private var npuNote: String? = null
     private val passName get() = if (voicesOnly) "قراءة الأصوات المتداخلة" else "تمييز المتحدثين"
     @Volatile private var speakerNote: String? = null
     /** Gap fill: words the engine heard in speech that got none (main run), and what was offered. */
@@ -169,7 +171,7 @@ class TranscriptionService : Service() {
         regionNoise = intent?.getIntExtra(EXTRA_NOISE, 0)?.coerceIn(0, 2) ?: 0
         voicesOnly = intent?.getBooleanExtra(EXTRA_VOICES, false) == true && !autoResume
         speakersOnly = (voicesOnly || intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true) && !autoResume
-        overlapNote = null; overlapFixed = 0
+        overlapNote = null; overlapFixed = 0; npuNote = null
         bench = intent?.getBooleanExtra(EXTRA_BENCH, false) == true && !autoResume && !refineRun
         benchmarkSuite=bench && intent?.getBooleanExtra("benchmarkSuite",false)==true
         diagnose = intent?.getLongArrayExtra(EXTRA_RANGES)?.takeIf { it.size >= 2 && intent.getBooleanExtra(EXTRA_DIAGNOSE, false) && !autoResume }
@@ -317,7 +319,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), voices, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -825,6 +827,7 @@ class TranscriptionService : Service() {
                 val details=buildList {
                     add("RTF شامل التجهيز "+String.format(java.util.Locale.US,"%.3f",(ended-started).toDouble()/audioMs.coerceAtLeast(1)))
                     add("التجهيز ${running-started} ms · القراءة ${ended-running} ms · منها الاستعادة ${if(recovery>=0) ended-recovery else 0} ms")
+                    npuNote?.let { add(it);npuNote=null }
                     add("ذاكرة مرصودة ${peak/1048576} MiB · حالة الحرارة ${getSystemService(PowerManager::class.java).currentThermalStatus}")
                     if(parts.isNotEmpty()) {
                         val ref=parts.joinToString(" "){it.reference}
@@ -843,6 +846,15 @@ class TranscriptionService : Service() {
         } finally { clip.delete() }
     }
 
+    /** The NPU for Parakeet Ultra when it is installed, wanted and worth loading; never a reason to fail. */
+    private fun openNpu(model: String,ms: Long,callback: NativeEngine.Callback): NpuEncoder? {
+        if(!Sessions.state.value.options.npu || !NpuEncoder.supported || !NpuEncoder.fits(model) || ModernCatalog.NPU !in Models.tools.value || (ms<NpuEncoder.WORTH_MS && !bench)) return null
+        callback.onProgress(5,"تحميل النموذج · NPU")
+        return try { NpuEncoder.open(this,File(File(Models.directory,ModernCatalog.NPU),NpuEncoder.FILE)) }
+        catch(e: Exception) { npuNote="NPU ما اشتغلت، والتفريغ تم على المعالج (${e.message.orEmpty().take(120)}).";null }
+        catch(e: LinkageError) { npuNote="NPU ما اشتغلت، والتفريغ تم على المعالج.";null }
+    }
+
     private fun runRecognizer(model: String,pcm: String,detector: String,gpu: Boolean,vad: Boolean,sensitivity: Int,
                               flags: Int,quality: Int,language: String,threads: Int,maxChars: Int,lines: Int,snap: Boolean,
                               second: Boolean,resume: Long,translate: Boolean,prompt: String,languages: String,ranges: LongArray?,
@@ -856,8 +868,12 @@ class TranscriptionService : Service() {
         } else {
             if(trace!=null) NativeEngine.captureNext(trace.path)
             if(wallMs>0) NativeEngine.limitNext(wallMs)
-            NativeEngine.transcribe(model,pcm,detector,gpu,vad,sensitivity,flags,quality,language,threads,maxChars,lines,snap,
-                second,resume,translate,prompt,languages,ranges,callback)
+            val npu=openNpu(file.name,ranges?.let { r -> (1 until r.size step 2).sumOf { r[it]-r[it-1] } } ?: (File(pcm).length()/64-resume),callback)
+            try {
+                NativeEngine.encoder(npu)
+                NativeEngine.transcribe(model,pcm,detector,gpu,vad,sensitivity,flags,quality,language,threads,maxChars,lines,snap,
+                    second,resume,translate,prompt,languages,ranges,callback)
+            } finally { NativeEngine.encoder(null); npu?.let { it.report()?.let { note -> npuNote=note }; it.close() } }
         }
     }
 
