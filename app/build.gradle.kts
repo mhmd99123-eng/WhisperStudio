@@ -74,6 +74,8 @@ dependencies {
  implementation("com.google.ai.edge.litert:litert:2.3.0")
  implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.0")
  implementation("com.qualcomm.qti:qnn-runtime:2.50.0")
+ // LiteRT brings an old Fragment along (unused here); activity results need a newer one.
+ constraints { implementation("androidx.fragment:fragment:1.8.6") }
  testImplementation("junit:junit:4.13.2")
 }
 
