@@ -14,16 +14,6 @@ jobs:
      with: { python-version: '3.12' }
    - shell: bash {0}
      run: |
-      pip install -q huggingface_hub
-      python3 - <<'P'
-      from huggingface_hub import HfApi,hf_hub_download
-      A=HfApi()
-      for r in ("timmyboy26/parakeet-ultra-LiteRT-NPU","litert-community/parakeet-ultra"):
-       i=A.model_info(r,files_metadata=True); print("REV",r,i.sha)
-       for f in i.siblings: print("FILE",f.rfilename,f.size,f.lfs.sha256 if f.lfs else None)
-       for f in i.siblings:
-        if (f.size or 0)<80000 and not f.rfilename.endswith((".gitattributes",".wav",".tflite")): print("=====",f.rfilename); print(open(hf_hub_download(r,f.rfilename,revision=i.sha),errors="replace").read())
-      P
       G=https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert
-      curl -s $G/group-index.xml; curl -s $G/litert/2.3.0/litert-2.3.0.pom | grep -A4 "<dependency>"; curl -sL $G/litert/2.3.0/litert-2.3.0.aar -o l.aar; unzip -l l.aar
-      curl -s https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.50.0/qnn-runtime-2.50.0.aar -o q.aar; unzip -l q.aar
+      for p in litert litert-api litert-npu-runtime-qualcomm; do curl -sL $G/$p/2.3.0/$p-2.3.0.aar -o $p.aar; echo "=== $p"; unzip -l $p.aar | grep -E "so|jar"; unzip -p $p.aar AndroidManifest.xml; unzip -qo $p.aar classes.jar -d $p; done
+      for p in litert litert-api litert-npu-runtime-qualcomm; do for c in $(unzip -l $p/classes.jar | grep -oE "[A-Za-z/$]+\.class" | grep -E "litert/(CompiledModel|Environment|Accelerator|TensorBuffer|BuiltinNpu|NpuAccel|NpuCompat|LiteRtException|Model)" ); do javap -cp litert/classes.jar:litert-api/classes.jar:litert-npu-runtime-qualcomm/classes.jar -public "$(echo ${c%.class} | tr / .)"; done; done
