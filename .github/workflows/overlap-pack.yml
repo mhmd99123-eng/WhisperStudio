@@ -1,0 +1,32 @@
+name: Overlapping voices pack
+# Makes the model pack of the app's "الأصوات المتداخلة" (tools/overlap_pack.py) and puts it in the
+# models release. The app checks the size and SHA-256 printed here.
+on:
+ workflow_dispatch:
+ push:
+  paths:
+   - 'tools/overlap_pack.py'
+   - '.github/workflows/overlap-pack.yml'
+permissions:
+ contents: write
+jobs:
+ pack:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+   - uses: actions/checkout@v4
+   - uses: actions/setup-python@v5
+     with: { python-version: '3.12' }
+   - name: Make and publish
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      name=overlap-ultra-int8.tar
+      # A published pack is never replaced: the app pins its hash.
+      if gh release view models -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qxF "$name"; then
+       gh release download models -R "$GITHUB_REPOSITORY" -p "$name" -D /tmp/have; sha256sum "/tmp/have/$name"; exit 0
+      fi
+      pip install -q onnx==1.24.0 onnxruntime==1.29.0 huggingface_hub
+      df -h / | tail -1
+      python3 tools/overlap_pack.py "/tmp/$name"
+      gh release upload models "/tmp/$name" -R "$GITHUB_REPOSITORY"
