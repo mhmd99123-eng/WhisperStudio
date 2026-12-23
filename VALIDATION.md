@@ -185,3 +185,22 @@ the limit without the 60 s floor, so that the choice matters): whispers under mu
 sounds without words 8.0 -> 7.2%, every other set the same. Left out; the engine is that of 2.35.1.
 
 Not verified: the pass on a phone (time, memory and heat), films, and languages other than English.
+
+## 2.37.0 host measurements
+
+2026-12-23. The NPU cannot run here; `tools/encoder_pipe.py` stands in for it with the same encoder
+(the 16-bit model the chip's file is compiled from) run by LiteRT on the CPU, behind the same door in
+the engine. engine_eval, seeds 23 and 71, 32 results each, mean WER (%):
+
+| Settings | Own encoder, 14 s | NPU model, 14 s | 20 s | 28 s |
+| --- | ---: | ---: | ---: | ---: |
+| default | 8.80 | 8.97 | 9.45 | 9.24 |
+| whispers | 8.76 | 9.14 | 9.24 | 8.92 |
+| whispers recording only | 4.9 | 4.9 | 5.9 | 6.2 |
+| whispers in a room only | 7.9 | 8.1 | 9.5 | 9.6 |
+
+Hence 14 s windows, and 20 s in fast mode only. Without the NPU the engine's output is byte for byte
+that of 2.35.1 on the 183 s clip. An encoder that stops after 0 or 5 windows: the run finishes on the
+CPU with all its lines.
+
+Not verified: the app's own run on the phone (time, memory, and behaviour in the background).

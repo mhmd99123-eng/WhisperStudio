@@ -353,6 +353,19 @@ account, or audio upload. Internet is used only when downloading a model.
   - Measured and left out: the same detector choosing where the engine looks again. Under a tight time
     limit whispers under music got worse (39.6 -> 44.3 %), and nothing else changed much.
   - The phone's NPU cannot be measured without the phone; it is not part of this version.
+- **v2.37 Parakeet Ultra on the phone's NPU** (Snapdragon 8 Gen 2 only: Galaxy S23 Ultra). *تسريع
+  Ultra · شريحة NPU* (optional, 1.25 GB) does the model's sound encoder on the Hexagon chip through
+  LiteRT; the words are still written by the app's own engine, with every pass it has. If the chip
+  does not load or stops answering, the CPU does that window and the ones after it, and the report
+  says so. Not used for less than a minute of sound (loading takes 2 s). On by default once installed;
+  the switch is in *الجودة والسرعة*.
+  - Measured on the user's S23 Ultra with the test app: 331-334 ms for a window of up to 30 s, 60
+    times real time with full 30 s windows, steady for two minutes at thermal status 0, 4.27 % WER
+    on 468 words, the same as on a computer.
+  - The app reads windows of at most 14 s because whispers need it, and a window costs the NPU the
+    same whatever its length, so the app is slower than that test. Fast mode reads up to 20 s: 16
+    windows instead of 27 for the 183 s clip.
+  - The whole app has not been timed on the phone yet.
 
 ## Use
 

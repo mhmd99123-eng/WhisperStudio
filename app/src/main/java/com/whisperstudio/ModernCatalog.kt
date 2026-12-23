@@ -94,7 +94,7 @@ internal object ModernCatalog {
     listOf(Asset("bundle.tar","https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/overlap-ultra-int8.tar",1072261120,"716a83882f741f3d70474b3f0b3bcb5c03337e17d2a50d9354d25cdde8390051")),
     setOf("voices.int8.onnx","voices.int8.data","encoder.int8.onnx","encoder.int8.data","decoder_joint.onnx","vocab.txt","LICENSES.txt")),
    Pack(ModelSpec(NPU,"تسريع Ultra · شريحة NPU","1246 MB",ModelGroup.Tools,
-    "يخلي Parakeet Ultra يشتغل على شريحة الذكاء في الجوال بدل المعالج: أسرع وأبرد وبنفس الدقة. لشريحة Snapdragon 8 Gen 2 فقط (S23 Ultra). يحتاج نموذج Parakeet Ultra مثبت معه.",NPU_URL),
+    "يخلي Parakeet Ultra يشتغل على شريحة الذكاء في الجوال بدل المعالج: أسرع وأبرد، والدقة تقريباً نفسها. لشريحة Snapdragon 8 Gen 2 فقط (S23 Ultra). يحتاج نموذج Parakeet Ultra مثبت معه.",NPU_URL),
     listOf(Asset("encoder.tflite",NPU_URL,1246028096,"b5db5b4e5ff014c9d6227ec21bb742421e04733259809cb2c8a351e46c12da37"))))
  /** What this phone can use. */
  val usableTools get() = tools.filter { it.spec.file!=NPU || NpuEncoder.supported }

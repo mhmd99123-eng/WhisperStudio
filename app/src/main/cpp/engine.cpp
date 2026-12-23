@@ -376,6 +376,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIE
 #ifndef STUDIO_WINDOW_MAX_S
 #define STUDIO_WINDOW_MAX_S 14
 #endif
+// With the encoder on the NPU a window costs the same whatever its length (it is always 30 s
+// inside), so longer windows mean fewer of them: in fast mode only, because whispers lose about
+// one word in a hundred to it (engine_eval, seeds 23 and 71).
+#ifndef STUDIO_WINDOW_NPU_S
+#define STUDIO_WINDOW_NPU_S 20
+#endif
 
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *env,jobject,jstring model,jstring pcm,jstring vad_model,jboolean gpu,jboolean vad,jint sensitivity,jint enhance,jint quality,jstring language,jint threads,jint max_chars,jint max_lines,jboolean snap,jboolean second_pass,jlong resume_ms,jboolean translate,jstring prompt,jstring allowed_languages,jlongArray ranges,jobject cb) {
  const char *m=env->GetStringUTFChars(model,nullptr), *p=env->GetStringUTFChars(pcm,nullptr), *lang=env->GetStringUTFChars(language,nullptr);
@@ -518,9 +524,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   } else if (haveSpeechMap || (adaptive && vad)) {
    if (padded.empty()) padded.insert(padded.end(), hybrid.begin(), hybrid.end());
    padded = studio::merge_ranges(std::move(padded), 0);
+   const int pkWindow = parakeetModel && studio_encoder && level == 0 ? STUDIO_WINDOW_NPU_S : STUDIO_WINDOW_MAX_S;
    const size_t pad = STUDIO_PAD_MS > 0 ? size_t(STUDIO_PAD_MS) * 16 : (level == 2 ? 6 : 3) * 16000 / 10;   // 600 / 300 ms around speech
    windows = multi && !parakeetModel ? studio::pack_windows(audio.data, total, padded, pad, 16000, 14 * 16000)
-                   : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, size_t(STUDIO_WINDOW_MAX_S) * 16000);
+                   : studio::pack_windows(audio.data, total, padded, pad, 3 * 16000, size_t(pkWindow) * 16000);
   } else if (vad) {
    // No Silero: energy gate per fixed window.
    const float thresholds[]={0.012f,0.004f,0.0005f,0.0003f};

@@ -82,6 +82,10 @@ Timing references are clip speech boundaries in milliseconds, not hand-aligned w
 - Qwen3-ASR 0.6B INT8 is the Sherpa-ONNX packaging of the Qwen3-ASR conversion. It is an
   optional checksum-verified download.
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+- LiteRT (Google, Apache-2.0), with its Qualcomm dispatch library, and Qualcomm's QNN runtime 2.50.0
+  (Qualcomm AI Engine Direct, under Qualcomm's own terms): Parakeet Ultra's encoder on the NPU.
+  The encoder file (optional download) is Parakeet Ultra compiled for the SM8550, CC-BY-4.0.
+  https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU
 - Multitalker Parakeet Ultra (optional download, reads one voice of several) — CC-BY-4.0. Based on
   Parakeet Ultra by Moondream and on NVIDIA's Parakeet TDT 0.6B v3; ONNX version by Enes Altun.
   Nemotron-3 Diarization by NVIDIA (same download, finds who talks when) — OpenMDW-1.1, its text is

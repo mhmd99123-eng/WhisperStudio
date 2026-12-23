@@ -31,6 +31,9 @@ extern bool (*studio_encoder)(const float *, int, int, float *, int, int);
 namespace {
 FILE *encoderIn = nullptr, *encoderOut = nullptr;
 bool pipeEncoder(const float *mel, int mels, int length, float *out, int frames, int joint) {
+    // STUDIO_ENCODER_STOP=<n>: says no after n windows, as a chip that stops answering.
+    static int left = std::getenv("STUDIO_ENCODER_STOP") ? std::atoi(std::getenv("STUDIO_ENCODER_STOP")) : 1 << 30;
+    if (left-- <= 0) return false;
     if (mels != 128 || length > 3000 || frames > 375 || joint != 640) return false;
     static std::vector<float> x(128 * 3000), y(375 * 640);
     std::fill(x.begin(), x.end(), 0.f);
