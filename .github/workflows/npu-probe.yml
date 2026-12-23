@@ -18,7 +18,7 @@ jobs:
       V=$(curl -sf https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -1 | cut -d'>' -f2)
       get com/microsoft/onnxruntime/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.pom a.pom; grep -A4 "<dependency>" a.pom; get com/microsoft/onnxruntime/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.aar a.aar; unzip -l a.aar
       V=$(curl -sf https://repo1.maven.org/maven2/com/qualcomm/qti/onnxruntime-android-qnn/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -1 | cut -d'>' -f2)
-      get com/qualcomm/qti/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.pom b.pom; grep -A4 "<dependency>" b.pom; get com/qualcomm/qti/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.aar b.aar; unzip -l b.aar
+      get com/qualcomm/qti/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.pom b.pom; grep -A4 "<dependency>" b.pom; curl -s https://repo1.maven.org/maven2/com/qualcomm/qti/onnxruntime-android-qnn/$V/ | grep -oE "href=\"[^\"]*"; true
       pip install -q onnx huggingface_hub
       python3 - <<'P'
       from huggingface_hub import HfApi,hf_hub_download
