@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <application android:label="تجربة NPU" android:icon="@android:drawable/ic_media_play" android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:supportsRtl="true" android:extractNativeLibs="true" android:largeHeap="true" android:allowBackup="false">
+  <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+ </application>
+</manifest>

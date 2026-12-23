@@ -1,0 +1,33 @@
+name: NPU test app
+on:
+ push:
+  branches: [npu-test]
+permissions:
+ contents: write
+jobs:
+ app:
+  runs-on: ubuntu-latest
+  timeout-minutes: 40
+  steps:
+   - uses: actions/checkout@v4
+   - uses: actions/setup-python@v5
+     with: { python-version: '3.12' }
+   - uses: actions/setup-java@v4
+     with: { distribution: temurin, java-version: '17' }
+   - name: Model parts, and the same clip read on this computer
+     run: |
+      pip install -q huggingface_hub ai-edge-litert==2.3.0 numpy
+      python3 tools/prepare.py
+   - uses: gradle/actions/setup-gradle@v4
+   - name: Build
+     run: |
+      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+      chmod +x gradlew; ./gradlew --no-daemon -q assembleRelease
+      cp app/build/outputs/apk/release/app-release.apk NPU-Test.apk; ls -l NPU-Test.apk; unzip -l NPU-Test.apk | grep -E "lib/|assets/"
+      "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging NPU-Test.apk | grep -E "package|native|label="
+   - name: Publish
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      gh release view npu-test -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh release create npu-test --prerelease --target "$GITHUB_SHA" -R "$GITHUB_REPOSITORY" -t "NPU test (separate app)" -n "A small app that measures Parakeet Ultra on the NPU of a Snapdragon 8 Gen 2 phone. Encoder: timmyboy26/parakeet-ultra-LiteRT-NPU, CPU parts: litert-community/parakeet-ultra (CC-BY-4.0, Moondream and NVIDIA). Speech clip: LibriSpeech test-other (CC-BY-4.0)."
+      gh release upload npu-test NPU-Test.apk --clobber -R "$GITHUB_REPOSITORY"; sha256sum NPU-Test.apk
