@@ -14,28 +14,27 @@ jobs:
   strategy:
    fail-fast: false
    matrix:
-    include:
-     - { name: rank-23, args: '--seed 23 --base /tmp/old.sh' }
-     - { name: rank-31, args: '--seed 31 --base /tmp/old.sh' }
-     - { name: rank-59, args: '--seed 59 --base /tmp/old.sh' }
-     - { name: rank-71, args: '--seed 71 --base /tmp/old.sh' }
-     - { name: rank-83, args: '--seed 83 --base /tmp/old.sh' }
-     - { name: rank-97, args: '--seed 97 --base /tmp/old.sh' }
+    seed: [23, 31, 59, 71]
+    pair: [A, B]
+  name: ${{ matrix.pair }} seed ${{ matrix.seed }}
   steps:
    - uses: actions/checkout@v4
-     with: { ref: work-2.36, fetch-depth: 0 }
-   - name: ${{ matrix.name }}
+     with: { ref: work-2.37, fetch-depth: 0 }
+   - name: Measure
      run: |
-      sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; pip install -q numpy scipy
+      sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; pip install -q --break-system-packages numpy scipy ai-edge-litert==2.3.0
       git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp; git -C /tmp/wcpp checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
       b() { cmake -S tools/engine_harness -B $1 -DWHISPER_DIR=/tmp/wcpp $2 >/dev/null; cmake --build $1 --target engine-harness -j 4 >/dev/null; }
-      b /tmp/h0
-      printf '#!/bin/sh\nCAP_MIN=0 NET_MIN=2 exec /tmp/h0/engine-harness "$@"\n' > /tmp/old.sh; printf '#!/bin/sh\nCAP_MIN=0 exec /tmp/h0/engine-harness "$@"\n' > /tmp/new.sh; chmod +x /tmp/*.sh
+      b /tmp/h14; b /tmp/h20 -DENGINE_DEFS=STUDIO_WINDOW_MAX_S=20; b /tmp/h28 -DENGINE_DEFS=STUDIO_WINDOW_MAX_S=28
+      s() { printf '#!/bin/sh\nSTUDIO_ENCODER="python3 %s/tools/encoder_pipe.py /tmp/m/enc.tflite 4" exec /tmp/h%s/engine-harness "$@"\n' "$PWD" $1 > /tmp/n$1.sh; }
+      s 14; s 20; s 28; chmod +x /tmp/*.sh
       mkdir /tmp/m /tmp/ls; cd /tmp/m
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
       gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz
       tar -xzf test-other.tar.gz -C /tmp/ls
       curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
-      M=ggml-parakeet-ultra-q8_0.bin; [ "${{ matrix.model }}" = turbo ] && M=ggml-large-v3-turbo-q8_0.bin; [ "${{ matrix.model }}" = tw ] && M=ggml-thewhisper-turbo-q8_0.bin
+      curl -sfL -o enc.tflite https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU/resolve/291615b16e648b262c3fa3538f9b95b73fd5a69c/parakeet_ultra_encoder_30s_f16_lnfix.tflite
+      echo "060afd9d8a2460eb800a5d5b4301355ea748fa85c09b776b82de635d9799a68e  enc.tflite" | sha256sum -c -
       cd "$GITHUB_WORKSPACE"; nproc
-      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/$M /tmp/m/silero.bin --head /tmp/new.sh ${{ matrix.args }} || echo "exit $?"
+      if [ ${{ matrix.pair }} = A ]; then H=/tmp/n14.sh; B=/tmp/h14/engine-harness; else H=/tmp/n20.sh; B=/tmp/n28.sh; fi
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head $H --base $B --seed ${{ matrix.seed }} || echo "exit $?"
