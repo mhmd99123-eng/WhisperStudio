@@ -56,11 +56,11 @@ jobs:
       sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; pip install -q --break-system-packages numpy scipy
       git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp; git -C /tmp/wcpp checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
       cmake -S tools/engine_harness -B /tmp/h -DWHISPER_DIR=/tmp/wcpp >/dev/null; cmake --build /tmp/h --target engine-harness -j 4 >/dev/null
-      printf '#!/bin/bash\nexec /tmp/h/engine-harness /tmp/m/ggml-fluid-speech-pro-q8_0.bin "${@:2}"\n' > /tmp/fluid.sh; chmod +x /tmp/fluid.sh
+      printf '#!/bin/bash\nexec /tmp/h/engine-harness /tmp/m/ggml-parakeet-fluid-q8_0.bin "${@:2}"\n' > /tmp/fluid.sh; chmod +x /tmp/fluid.sh
       mkdir /tmp/m /tmp/ls; cd /tmp/m
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
       gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz -p ggml-fluid-speech-pro-q8_0.bin
       tar -xzf test-other.tar.gz -C /tmp/ls
       curl -sfL --http1.1 --retry 8 --retry-all-errors --retry-delay 15 -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
-      cd "$GITHUB_WORKSPACE"
+      mv ggml-fluid-speech-pro-q8_0.bin ggml-parakeet-fluid-q8_0.bin; cd "$GITHUB_WORKSPACE"
       python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/fluid.sh --base /tmp/h/engine-harness --seed ${{ matrix.seed }} || echo "exit $?"
