@@ -1,0 +1,66 @@
+name: Lab Fluid
+on:
+ push:
+  branches: [lab-2.35]
+  paths: ['.github/workflows/lab-fluid.yml']
+permissions:
+ contents: write
+env:
+ GH_TOKEN: ${{ github.token }}
+jobs:
+ convert:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  steps:
+   - uses: actions/checkout@v4
+     with: { ref: v2-ui-speed-models }
+   - shell: bash
+     run: |
+      set -eo pipefail
+      if gh release view lab-data -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qxF ggml-fluid-speech-pro-q8_0.bin; then echo "FL have it"; exit 0; fi
+      pip install -q torch --index-url https://download.pytorch.org/whl/cpu; pip install -q safetensors numpy pyyaml huggingface_hub
+      git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp; git -C /tmp/wcpp checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
+      cmake -S /tmp/wcpp -B /tmp/wcpp/build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF >/dev/null; cmake --build /tmp/wcpp/build --target parakeet-quantize -j 4 >/dev/null
+      mkdir -p /tmp/m; cd /tmp/m
+      python3 - <<'P'
+      from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+      A=HfApi(); r="FluidVoice-Labs/fluid-speech-pro"; i=A.model_info(r,files_metadata=True); print("FL REV",i.sha,i.created_at,i.last_modified)
+      for f in i.siblings: print("FL FILE",f.rfilename,f.size)
+      st=[f.rfilename for f in i.siblings if f.rfilename.endswith(".safetensors")]; print("FL",st)
+      import shutil,os
+      os.makedirs("fluid",exist_ok=True)
+      plain=[f for f in st if "/" not in f] or st
+      for f in plain: shutil.copy(hf_hub_download(r,f,revision=i.sha),"fluid/"+os.path.basename(f))
+      j=A.model_info("nvidia/parakeet-tdt-0.6b-v3"); shutil.copy(hf_hub_download("nvidia/parakeet-tdt-0.6b-v3","parakeet-tdt-0.6b-v3.nemo",revision=j.sha),"v3.nemo")
+      P
+      rm -rf ~/.cache/huggingface; df -h / | tail -1
+      python3 $GITHUB_WORKSPACE/tools/ultra_convert.py v3.nemo fluid fluid.nemo | sed 's/^/FL /'
+      rm -rf fluid v3.nemo
+      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model fluid.nemo --out-dir . --use-f32 --out-name f32.bin >/dev/null; rm fluid.nemo
+      /tmp/wcpp/build/bin/parakeet-quantize f32.bin ggml-fluid-speech-pro-q8_0.bin q8_0 >/dev/null; rm f32.bin
+      ls -l; sha256sum ggml-fluid-speech-pro-q8_0.bin | sed 's/^/FL /'
+      gh release upload lab-data ggml-fluid-speech-pro-q8_0.bin -R "$GITHUB_REPOSITORY"
+ m:
+  needs: convert
+  runs-on: ubuntu-latest
+  timeout-minutes: 170
+  strategy:
+   fail-fast: false
+   matrix: { seed: [23, 31, 59, 71, 83, 97] }
+  name: F seed ${{ matrix.seed }}
+  steps:
+   - uses: actions/checkout@v4
+     with: { ref: v2-ui-speed-models, fetch-depth: 0 }
+   - name: Measure
+     run: |
+      sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; pip install -q --break-system-packages numpy scipy
+      git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp; git -C /tmp/wcpp checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
+      cmake -S tools/engine_harness -B /tmp/h -DWHISPER_DIR=/tmp/wcpp >/dev/null; cmake --build /tmp/h --target engine-harness -j 4 >/dev/null
+      printf '#!/bin/bash\nexec /tmp/h/engine-harness /tmp/m/ggml-fluid-speech-pro-q8_0.bin "${@:2}"\n' > /tmp/fluid.sh; chmod +x /tmp/fluid.sh
+      mkdir /tmp/m /tmp/ls; cd /tmp/m
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
+      gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz -p ggml-fluid-speech-pro-q8_0.bin
+      tar -xzf test-other.tar.gz -C /tmp/ls
+      curl -sfL --http1.1 --retry 8 --retry-all-errors --retry-delay 15 -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      cd "$GITHUB_WORKSPACE"
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin --head /tmp/fluid.sh --base /tmp/h/engine-harness --seed ${{ matrix.seed }} || echo "exit $?"
