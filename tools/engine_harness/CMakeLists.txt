@@ -21,6 +21,9 @@ set(GGML_FMA ON CACHE BOOL "" FORCE)
 set(GGML_F16C ON CACHE BOOL "" FORCE)
 set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE) # as in the app
+# The door for another encoder (the phone's NPU); harness.cpp puts a program behind it when asked.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp/studio-encoder.cmake")
+studio_encoder_door("${WHISPER_DIR}/src/parakeet.cpp")
 add_subdirectory("${WHISPER_DIR}" whisper)
 add_executable(engine-harness harness.cpp "${ENGINE_DIR}/engine.cpp")
 target_include_directories(engine-harness PRIVATE "${ENGINE_DIR}" ${JNI_INCLUDE_DIRS})

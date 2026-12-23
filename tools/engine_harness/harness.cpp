@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe(JNIEnv *, jobject, jstring, jstring, jstring, jboolean, jboolean, jint, jint, jint, jstring, jint, jint, jint, jboolean, jboolean, jlong, jboolean, jstring, jstring, jlongArray, jobject);
 
@@ -22,7 +23,32 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_captureNext(JNIEnv *, jobject, jstring);
 #endif
 
+// Another encoder than the engine's own (studio-encoder.cmake), as the app does with the phone's NPU:
+// STUDIO_ENCODER=<command> runs a program that reads n_len (int32) and [128][3000] floats on its
+// input and writes [375][640] floats (tools/encoder_pipe.py: the same encoder on this computer).
+extern bool (*studio_encoder)(const float *, int, int, float *, int, int);
+
 namespace {
+FILE *encoderIn = nullptr, *encoderOut = nullptr;
+bool pipeEncoder(const float *mel, int mels, int length, float *out, int frames, int joint) {
+    if (mels != 128 || length > 3000 || frames > 375 || joint != 640) return false;
+    static std::vector<float> x(128 * 3000), y(375 * 640);
+    std::fill(x.begin(), x.end(), 0.f);
+    for (int t = 0; t < length; ++t) for (int k = 0; k < 128; ++k) x[static_cast<size_t>(k) * 3000 + t] = mel[static_cast<size_t>(t) * 128 + k];
+    const int32_t n = length;
+    if (std::fwrite(&n, 4, 1, encoderIn) != 1 || std::fwrite(x.data(), 4, x.size(), encoderIn) != x.size() || std::fflush(encoderIn)) return false;
+    if (std::fread(y.data(), 4, y.size(), encoderOut) != y.size()) { std::fprintf(stderr, "encoder program stopped\n"); std::exit(3); }
+    std::memcpy(out, y.data(), sizeof(float) * static_cast<size_t>(frames) * 640);
+    return true;
+}
+void startEncoder(const char *command) {
+    int a[2], b[2];
+    if (pipe(a) || pipe(b)) std::exit(3);
+    if (fork() == 0) { dup2(a[0], 0); dup2(b[1], 1); close(a[0]); close(a[1]); close(b[0]); close(b[1]); execl("/bin/sh", "sh", "-c", command, nullptr); _exit(3); }
+    close(a[0]); close(b[1]);
+    encoderIn = fdopen(a[1], "wb"); encoderOut = fdopen(b[0], "rb");
+    studio_encoder = pipeEncoder;
+}
 struct Str : _jobject { std::string s; };
 template <typename T> struct Arr : _jobject { std::vector<T> v; };
 _jobject callbackObject, classObject;
@@ -99,6 +125,7 @@ void JNICALL CallVoidMethodV(JNIEnv *, jobject, jmethodID id, va_list args) {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (const char *program = std::getenv("STUDIO_ENCODER"); program && *program) startEncoder(program);
     if (argc < 4) { std::fprintf(stderr, "usage: %s <model> <pcm> <vad model> [key=value ...]\n", argv[0]); return 2; }
     std::map<std::string, std::string> o = {{"vad", "1"}, {"sensitivity", "1"}, {"enhance", "1"}, {"quality", "1"}, {"language", "auto"},
         {"threads", "4"}, {"maxchars", "42"}, {"lines", "2"}, {"snap", "1"}, {"second", "1"}, {"prompt", ""}, {"languages", ""}};

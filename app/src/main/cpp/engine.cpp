@@ -323,6 +323,46 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_captureNex
  const char *value = env->GetStringUTFChars(path, nullptr);
  if (value) { nextTrace = value; env->ReleaseStringUTFChars(path, value); }
 }
+// Parakeet's encoder done elsewhere (studio-encoder.cmake): the app's NpuEncoder. Set for one run and
+// called on that run's thread; null from Java means "not this time", and the CPU does the window.
+extern bool (*studio_encoder)(const float *mel, int n_mel, int n_len, float *out, int n_frames, int n_joint);
+namespace {
+JavaVM *encoderVm = nullptr;
+jobject encoderObject = nullptr;
+jmethodID encoderMethod = nullptr;
+constexpr int kEncoderMel = 3000, kEncoderFrames = 375; // a 30 s window
+bool encodeInJava(const float *mel, int n_mel, int n_len, float *out, int n_frames, int n_joint) {
+ JNIEnv *env = nullptr;
+ if (n_mel != 128 || n_len > kEncoderMel || n_frames > kEncoderFrames || n_joint != 640) return false;
+ if (encoderVm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) return false;
+ std::vector<float> x(static_cast<size_t>(n_mel) * kEncoderMel, 0.f); // [mel][time], as the model takes it
+ for (int t = 0; t < n_len; ++t) for (int k = 0; k < n_mel; ++k) x[static_cast<size_t>(k) * kEncoderMel + t] = mel[static_cast<size_t>(t) * n_mel + k];
+ jfloatArray input = env->NewFloatArray(static_cast<jsize>(x.size()));
+ if (!input) { env->ExceptionClear(); return false; }
+ env->SetFloatArrayRegion(input, 0, static_cast<jsize>(x.size()), x.data());
+ auto result = static_cast<jfloatArray>(env->CallObjectMethod(encoderObject, encoderMethod, input, static_cast<jint>(n_len)));
+ bool ok = !env->ExceptionCheck();
+ if (!ok) env->ExceptionClear();
+ const jsize need = n_frames * n_joint;
+ ok = ok && result && env->GetArrayLength(result) >= need;
+ if (ok) env->GetFloatArrayRegion(result, 0, need, out);
+ if (result) env->DeleteLocalRef(result);
+ env->DeleteLocalRef(input);
+ return ok;
+}
+}
+#ifndef WS_HARNESS
+extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_encoder(JNIEnv *env,jobject,jobject encoder) {
+ studio_encoder = nullptr;
+ if (encoderObject) { env->DeleteGlobalRef(encoderObject); encoderObject = nullptr; }
+ if (!encoder) return;
+ env->GetJavaVM(&encoderVm);
+ encoderMethod = env->GetMethodID(env->GetObjectClass(encoder), "encode", "([FI)[F");
+ if (!encoderMethod) return;
+ encoderObject = env->NewGlobalRef(encoder);
+ studio_encoder = encodeInJava;
+}
+#endif
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIEnv *,jobject) { cancelled=false; }
 // Measurement knobs (Quality lab builds of the harness override them; the app uses these):
@@ -618,7 +658,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // more willing to accept low-confidence speech.
   auto run=[&](size_t start, size_t stop, int percent, bool second) {
    const int n_threads = threadCount();
-   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة " + b.rescueLabel : "التفريغ") + (pk ? " · Parakeet" : "") + (cp.use_gpu && !pk ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
+   status(percent, std::string(second ? "مرور ثانٍ · الأصوات الخافتة " + b.rescueLabel : "التفريغ") + (pk ? studio_encoder ? " · Parakeet · NPU" : " · Parakeet" : "") + (cp.use_gpu && !pk ? " · Vulkan" : " · " + std::to_string(n_threads) + " أنوية"));
    // Whisper ignores input shorter than 1 s; pad short utterances with silence
    // at the END so the window origin (and timestamps) stay exact.
    const size_t minimum = 16000 * 12 / 10;
