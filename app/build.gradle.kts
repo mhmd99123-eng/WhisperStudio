@@ -88,15 +88,8 @@ val prepareSpeechDetection by tasks.registering {
  inputs.property("sha256", expectedHash)
  outputs.file(model)
  doLast {
-  val destination = model.get().asFile
-  val connection = URI("https://huggingface.co/ggml-org/whisper-vad/resolve/$revision/ggml-silero-v6.2.0.bin").toURL().openConnection()
-  connection.connectTimeout = 20_000
-  connection.readTimeout = 30_000
-  val bytes = connection.getInputStream().use { it.readNBytes(900_000) }
-  val actualHash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-  check(actualHash == expectedHash) { "Silero VAD model checksum mismatch: $actualHash" }
-  destination.parentFile.mkdirs()
-  destination.writeBytes(bytes)
+  // Retried, like the other downloads: a slow answer failed a whole build.
+  fetchVerified("https://huggingface.co/ggml-org/whisper-vad/resolve/$revision/ggml-silero-v6.2.0.bin", model.get().asFile, expectedHash, logger)
  }
 }
 // ---------------------------------------------------------------------------
@@ -117,7 +110,7 @@ fun fetchVerified(url: String, destination: File, expected: String, log: org.gra
     while (true) { val n = input.read(buffer); if (n < 0) break; output.write(buffer, 0, n); digest.update(buffer, 0, n) }
    } }
    break
-  } catch (e: java.io.IOException) { digest.reset(); if (++tries >= 3) throw e; Thread.sleep(3000L * tries) }
+  } catch (e: java.io.IOException) { digest.reset(); if (++tries >= 5) throw e; Thread.sleep(5000L * tries) }
  }
  val actual = digest.digest().joinToString("") { "%02x".format(it) }
  if (expected.isNotBlank()) check(actual == expected) { "Checksum mismatch for $url: $actual" }
