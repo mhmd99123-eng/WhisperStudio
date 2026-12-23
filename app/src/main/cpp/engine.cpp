@@ -779,7 +779,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // quiet voices under music, and for a voice buried so deep that it hears nothing, talk-like
    // movement (studio::voice_score), which is weaker and gets the smaller share of the time.
    const studio::VoiceNet net(kVoiceNet, static_cast<size_t>(kVoiceNetEnd - kVoiceNet));
-   static const float heardMin = studio::tuned("NET_MIN", 0.30f), movesMin = studio::tuned("MOVE_MIN", 0.10f), movesShare = studio::tuned("MOVE_SHARE", 0.5f);
+   static const float heardMin = studio::tuned("NET_MIN", 0.30f), movesMin = studio::tuned("MOVE_MIN", 0.10f), movesShare = studio::tuned("MOVE_SHARE", 1.f), least = studio::tuned("CAP_MIN", 60.f);
    std::vector<std::pair<float, studio::SpeechWindow>> heard, moving;
    auto chunks = [&](size_t a, size_t z) {
     if (z < a + 9600 || cancelled) return;
@@ -806,7 +806,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    size_t cursor = from;
    for (const auto &w : read) { if (w.start > cursor) chunks(cursor, std::min(w.start, total)); cursor = std::max(cursor, w.end); }
    chunks(cursor, total);
-   const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
+   const size_t cap = std::max<size_t>(static_cast<size_t>(least * 16000), speechSamples / 4);
    std::vector<studio::SpeechWindow> chosen; size_t planned = 0;
    const auto take = [&](std::vector<std::pair<float, studio::SpeechWindow>> &from, size_t limit) {
     std::sort(from.begin(), from.end(), [](const auto &a, const auto &c) { return a.first > c.first; });
