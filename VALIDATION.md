@@ -157,3 +157,31 @@ judge the model in its own runtime.
 The second reader and the automatic writing of a word heard by both models are covered by unit tests
 and by reading the same stretches with the model on Linux. Not verified: the Cohere model and the
 newer sherpa-onnx library on a phone, the time and memory there, and true whispers from a film.
+
+## 2.36.0 host measurements
+
+2026-12-23, x86-64 Linux. The pack `overlap-ultra-int8.tar` is made by `tools/overlap_pack.py` in CI
+and its files are byte for byte the ones measured here.
+
+Overlapping voices: 12 mixes, 770 s, two or three speakers from LibriSpeech test-other, the app's own
+code (Ultra's cues, then `Overlap` with `voices.h`). Extra words are out of 2351.
+
+| Run | Words lost in overlaps | Words lost elsewhere | Extra words |
+| --- | ---: | ---: | ---: |
+| 2.35.1 | 36.0% | 3.9% | 118 |
+| 2.36.0 with the pack | 13.9% | 2.8% | 145 |
+
+Per 65 s recording: 0.7 s to find, about 4 s to read (heavy overlap, two threads). 30 recordings
+without overlapping voices (about 54 min): one place found, 0.3 s long. Peak memory of the pass,
+measured in a Java process with the same native library: 1.5 GB.
+
+Lines without times placed by the voice network, median error of a line's start and end, stretches cut
+0 to 4 s too wide: normal speech 1679 -> 140 ms and 1308 -> 80 ms (69 lines); quiet voice under music
+3241 -> 193 and 1721 -> 541 (9); whispers with everyday sounds 2442 -> 171 and 508 -> 142 (9); whispers
+under music 10 dB louder 1778 -> 449 and 1521 -> 924 (9); 20 dB louder no gain (9, 3 not heard).
+
+FireRedVAD ranking the extra look of 2.35 (seeds 23, 31, 59, 71, 83 and 97, a quarter of the speech as
+the limit without the 60 s floor, so that the choice matters): whispers under music 39.6 -> 44.3%,
+sounds without words 8.0 -> 7.2%, every other set the same. Left out; the engine is that of 2.35.1.
+
+Not verified: the pass on a phone (time, memory and heat), films, and languages other than English.

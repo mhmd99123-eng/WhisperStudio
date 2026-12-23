@@ -30,6 +30,12 @@ class WeaveTest {
   assertEquals(listOf("Where were you?", "I was at home.", "Fine then."), s.cues.map { it.text })
   assertTrue(s.cues[1].startMs >= 2000 && s.cues[1].endMs <= 6000)
  }
+ @Test fun newWordsStandWhereTheyWereHeard() {
+  val old = listOf(cue(1000, 2000, "Where were you?"), cue(16000, 17000, "Fine then."))
+  val s = Refine.suggestion(old, listOf(cue(1000, 2000, "Where were you?"), cue(9000, 10400, "I was at home."), cue(16000, 17000, "Fine then.")), 800, 17200, "Cohere", strict = false, maxChars = 42)!!
+  assertEquals("I was at home.", s.cues[1].text)
+  assertTrue("${s.cues[1].startMs}", s.cues[1].startMs in 8800..9200)
+ }
  @Test fun gapWordsDoNotJoinLines() {
   val old = listOf(cue(1000, 2000, "One two"), cue(2100, 3000, "three four"))
   val s = Gaps.suggestions(old, listOf(Gap(1900, 2300, listOf("and"), listOf(1920, 1980))), 42, 2).single()

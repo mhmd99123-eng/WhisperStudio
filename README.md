@@ -339,6 +339,20 @@ account, or audio upload. Internet is used only when downloading a model.
   the second model has no words for stays; words said in a pause get a line of their own; a reading
   with less than half the words is not offered. Gap-fill suggestions work the same way, and
   suggestions saved by older versions are treated so when accepted.
+- **v2.36 two people talking at once**. *الأصوات المتداخلة · Ultra* (optional, 1.07 GB, European
+  languages, no Arabic) runs after a transcription, only where voices overlap: one small network
+  finds who talks when, and a version of Parakeet Ultra that follows a chosen voice reads each on its
+  own. The two are written as one cue, a line and a dash each. A new reading is taken only when it
+  keeps most of what was written and adds words; it is one undo step. Also in the export menu, for a
+  transcript that is already there.
+  - Twelve recordings with overlapping voices (770 s, not used while tuning): words lost where voices
+    overlap 36.0 -> 13.9 %, words lost elsewhere 3.9 -> 2.8 %, extra words 118 -> 145 of 2351, about
+    7-8 % more time on a computer. In 54 minutes without overlapping voices it was mistaken once.
+  - A reading without word times (Cohere) is placed where the voice is heard: a line's start was off
+    by 1.7 s (median) and is now off by 0.14 s; the voice is found by FireRedVAD, 2.4 MB, built in.
+  - Measured and left out: the same detector choosing where the engine looks again. Under a tight time
+    limit whispers under music got worse (39.6 -> 44.3 %), and nothing else changed much.
+  - The phone's NPU cannot be measured without the phone; it is not part of this version.
 
 ## Use
 

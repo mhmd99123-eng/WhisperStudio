@@ -82,7 +82,13 @@ Timing references are clip speech boundaries in milliseconds, not hand-aligned w
 - Qwen3-ASR 0.6B INT8 is the Sherpa-ONNX packaging of the Qwen3-ASR conversion. It is an
   optional checksum-verified download.
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
-- FireRedVAD (speech detection for quiet lines) — Apache-2.0, Copyright 2026 Xiaohongshu.
+- Multitalker Parakeet Ultra (optional download, reads one voice of several) — CC-BY-4.0. Based on
+  Parakeet Ultra by Moondream and on NVIDIA's Parakeet TDT 0.6B v3; ONNX version by Enes Altun.
+  Nemotron-3 Diarization by NVIDIA (same download, finds who talks when) — OpenMDW-1.1, its text is
+  in the pack (`LICENSES.txt`). MatMul weights were stored in 8 bits by `tools/overlap_pack.py`.
+  `voices.h` follows the feature extraction and decoding of parakeet-rs (MIT/Apache-2.0).
+  https://huggingface.co/altunenes/parakeet-rs · https://github.com/altunenes/parakeet-rs
+- FireRedVAD (where a line without times is said) — Apache-2.0, Copyright 2026 Xiaohongshu.
   `app/src/main/cpp/voice_net.bin` holds the weights of its non-streaming VAD checkpoint, re-ordered
   by `tools/voice_net.py`; `voice_net.h` is this project's own implementation of the network.
   https://github.com/FireRedTeam/FireRedVAD

@@ -167,4 +167,20 @@ private:
         return p;
     }
 };
+
+// First and last ms of talk in what [VoiceNet::run] gave; false when nobody talks for 0.2 s.
+inline bool voice_span(const std::vector<float> &voice, long &first, long &last) {
+    constexpr std::size_t smooth = 15; // 150 ms, centred
+    float sum = 0; long count = 0; bool any = false;
+    for (std::size_t i = 0; i < voice.size(); ++i) {
+        sum += voice[i];
+        if (i >= smooth) sum -= voice[i - smooth];
+        if (i + 1 < smooth || sum / smooth <= 0.4f) continue;
+        const long middle = static_cast<long>(i - smooth / 2);
+        if (!any) first = middle * 10;
+        any = true; last = (middle + 1) * 10; ++count;
+    }
+    return count >= 20;
+}
+
 }
