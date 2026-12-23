@@ -48,6 +48,7 @@ android {
  // Unpacked at install: the NPU opens its own library (libQnnHtpV73Skel.so) as a file.
  packaging { jniLibs {
   useLegacyPackaging = true
+  keepDebugSymbols += "**/libLiteRt*.so" // as published
   // Only Hexagon v73 (Snapdragon 8 Gen 2), the chip NpuEncoder's model is compiled for.
   excludes += listOf("V66", "V68", "V69", "V75", "V79", "V81").flatMap { v -> listOf("**/libQnnHtp$v*.so", "**/libQnnDsp$v*.so") } + listOf("**/libQnnDsp.so", "**/libQnnGpu.so")
  } }
@@ -71,11 +72,11 @@ dependencies {
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
  // Parakeet Ultra's encoder on the NPU (NpuEncoder): LiteRT, its Qualcomm part, and Qualcomm's
  // runtime in the version the encoder was compiled with.
- implementation("com.google.ai.edge.litert:litert:2.3.0")
+ // (Its model delivery through Google Play is not used: without it no Play services, WorkManager or
+ // start-at-boot permission come along.)
+ implementation("com.google.ai.edge.litert:litert:2.3.0") { exclude(group = "com.google.android.play") }
  implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.0")
  implementation("com.qualcomm.qti:qnn-runtime:2.50.0")
- // LiteRT brings an old Fragment along (unused here); activity results need a newer one.
- constraints { implementation("androidx.fragment:fragment:1.8.6") }
  testImplementation("junit:junit:4.13.2")
 }
 
