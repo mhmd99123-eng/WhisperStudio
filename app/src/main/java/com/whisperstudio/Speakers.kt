@@ -142,7 +142,8 @@ object Speakers {
    if (isDialogue(c)) {
     val first = w.subList(0, c.turn).joinToString(" "); val second = w.subList(c.turn, w.size).joinToString(" ")
     last = c.speaker2
-    if (style == STYLE_DASHES) c.copy(text = "- $first\n- $second")
+    if (c.text.startsWith("-") && "\n-" in c.text) c // already written with its dashes (Overlap)
+    else if (style == STYLE_DASHES) c.copy(text = "- $first\n- $second")
     else c.copy(text = "${name(speakers, c.speaker)}: $first\n${name(speakers, c.speaker2)}: $second")
    } else {
     val shown = if (style == STYLE_NAMES && c.speaker >= 0 && c.speaker != last) c.copy(text = "${name(speakers, c.speaker)}: ${c.text.trim()}") else c

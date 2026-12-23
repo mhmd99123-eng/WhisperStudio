@@ -20,6 +20,7 @@ enum class ModelGroup(val title: String, val note: String) {
  Tuned("مُحسّنة للغة معيّنة", "نماذج مجتمعية مدرّبة على لغة واحدة. مصدرها مرآة مجتمعية، لذا لا توجد بصمة SHA-256 مثبّتة مسبقاً."),
  English("إنجليزي فقط", "أسرع قليلاً وأدق للإنجليزي، لكنها لا تفهم العربية أو الروسية."),
  Assistant("المساعد الذكي · فهم السياق", "نموذج لغوي يعمل على جهازك: يقرأ الترجمة كاملة فيصحح الكلمات التي سُمعت خطأ من سياق الكلام، ويكتب ملاحظات للمترجم. لا يُستخدم للتفريغ نفسه."),
+ Tools("إضافات التفريغ", "ما تفرّغ لحالها: تشتغل بعد التفريغ وتصلح أماكن معيّنة."),
  Imported("نماذج مستوردة", "ملفات GGML ‏.bin استوردتها من جهازك.")
 }
 /** [sha256] null = community file without a pinned hash; GGML header is still validated.
@@ -134,6 +135,9 @@ object Models {
  private val local=MutableStateFlow<List<String>>(emptyList())
  val files=local.asStateFlow()
  private val languageModels=MutableStateFlow<List<String>>(emptyList())
+ private val installedTools=MutableStateFlow<List<String>>(emptyList())
+ /** Installed helpers ([ModernCatalog.tools]). */
+ val tools=installedTools.asStateFlow()
  /** Installed assistant models (.gguf). */
  val assistants=languageModels.asStateFlow()
  val directory get()=File(context.filesDir,"models").apply { mkdirs() }
@@ -147,8 +151,9 @@ object Models {
   if (Sessions.state.value.selectedModel.isBlank() && ULTRA in files.value) select(ULTRA)
  }
  fun refresh() {
-  local.value=directory.listFiles()?.filter { (it.isFile && it.extension=="bin") || ModernCatalog.get(it.name)?.installed(it)==true }
+  local.value=directory.listFiles()?.filter { (it.isFile && it.extension=="bin") || (!ModernCatalog.isTool(it.name) && ModernCatalog.get(it.name)?.installed(it)==true) }
    ?.map { it.name }?.sorted() ?: emptyList()
+  installedTools.value=ModernCatalog.tools.filter { it.installed(File(directory,it.spec.file)) }.map { it.spec.file }
   languageModels.value=directory.listFiles()?.filter { it.extension=="gguf" }?.map { it.name }?.sorted()?:emptyList()
  }
  /** Bytes already on disk from an interrupted download. */
@@ -215,8 +220,27 @@ object Models {
   if(pack==null) downloadSingle(spec) else downloadPack(pack)
  }
 
- private fun downloadPack(pack: ModernCatalog.Pack) {
+ /** Shown when the app's page on GitHub is private: the browser, signed in, still opens it. */
+ private const val PRIVATE_PAGE = "التطبيق ما قدر ينزّل الملف بنفسه (صفحة التطبيق في GitHub خاصة). استخدم «تنزيل بالمتصفح» ثم «استيراد الملف»."
+ private fun CoroutineScope.sha256(file: File): String {
+  val digest=java.security.MessageDigest.getInstance("SHA-256")
+  file.inputStream().use { input -> val b=ByteArray(1 shl 20); while(true) { ensureActive(); val n=input.read(b); if(n<0) break; digest.update(b,0,n) } }
+  return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+ }
+ private fun CoroutineScope.copyImport(name: String, uri: Uri, dest: File) {
+  stateFile(name).delete()
+  context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().buffered().use { out ->
+   val b=ByteArray(256*1024); var total=0L; var last=0L
+   while(true) { ensureActive(); val n=input.read(b); if(n<0) break; out.write(b,0,n); total+=n
+    val now=System.currentTimeMillis(); if(now-last>300) { last=now; state(name,ModelTransfer(message="استيراد · ${total/1024/1024} MB",busy=true)) } }
+  } } ?: error("تعذّر فتح الملف")
+ }
+
+ /** [import]: the pack's one file, already on the phone, instead of a download. */
+ private fun downloadPack(pack: ModernCatalog.Pack, import: Uri? = null) {
   val key=pack.spec.file
+  val single=pack.single
+  val part=partFile(key)
   if(jobs[key]?.isActive==true || pack.installed(File(directory,key))) return
   val staging=File(directory,"$key.pack-part")
   state(key,ModelTransfer(message="جارٍ البدء",busy=true))
@@ -226,9 +250,19 @@ object Models {
     staging.deleteRecursively()
     check(staging.mkdirs()) { "تعذّر تجهيز مساحة النموذج" }
     val needs=pack.size + if(pack.contents.isNotEmpty()) 1_100_000_000L else 0L
-    require(directory.usableSpace>needs) { "المساحة المتاحة غير كافية لتنزيل النموذج وفكّه" }
+    require(directory.usableSpace+partFile(key).length()>needs) { "المساحة المتاحة غير كافية لتنزيل النموذج وفكّه" }
+    if(single!=null) {
+     if(import!=null) copyImport(key,import,part) else {
+      state(key,ModelTransfer(progressOf(key),"الاتصال بالخادم…",true))
+      val total=try { retrying(key) { probe(single.url,key) } } catch(e: IllegalArgumentException) { throw if("404" in e.message.orEmpty()) IllegalStateException(PRIVATE_PAGE) else e }
+      if(total>0) segmented(single.url,key,part,total) else sequential(single.url,key,part)
+     }
+     state(key,ModelTransfer(1f,"التحقق من سلامة الملف…",true))
+     if(part.length()!=single.bytes || sha256(part)!=single.sha) { part.delete();stateFile(key).delete();error("الملف ناقص أو تالف (البصمة لا تطابق). نزّله من جديد.") }
+     check(part.renameTo(File(staging,single.path))) { "تعذّر تجهيز مساحة النموذج" }
+    }
     var downloaded=0L
-    for(asset in pack.assets) {
+    if(single==null) for(asset in pack.assets) {
      ensureActive()
      val dest=File(staging,asset.path)
      val digest=java.security.MessageDigest.getInstance("SHA-256")
@@ -261,8 +295,9 @@ object Models {
      state(key,ModelTransfer(1f,"فك الحزمة والتحقق منها",true))
      val archive=File(staging,pack.assets.single().path)
      val written=mutableSetOf<String>()
-     val bz=org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream(archive.inputStream().buffered())
-     org.apache.commons.compress.archivers.tar.TarArchiveInputStream(bz).use { input ->
+     val plain=archive.inputStream().buffered()
+     val tar=if(single!=null) plain else org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream(plain)
+     org.apache.commons.compress.archivers.tar.TarArchiveInputStream(tar).use { input ->
       while(true) {
        ensureActive()
        val entry=input.nextEntry ?: break
@@ -296,6 +331,7 @@ object Models {
     refresh()
     state(key,ModelTransfer(1f,"جاهز",false))
    } catch(e: CancellationException) {
+    part.delete();stateFile(key).delete()
     state(key,ModelTransfer(message="أُلغي"))
    } catch(e: LinkageError) {
     state(key,ModelTransfer(message="مكتبة النموذج غير متوافقة مع هذا الجهاز"))
@@ -522,6 +558,7 @@ object Models {
  fun importLocal(uri: Uri) {
   var display="imported-${System.currentTimeMillis()}.bin"
   context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst()) display=it.getString(0) }
+  ModernCatalog.tools.firstOrNull { display.startsWith(it.spec.file) }?.let { return downloadPack(it,uri) }
   val name=File(display).name.replace(Regex("[^A-Za-z0-9._-]"),"_").let { if(it.endsWith(".bin",true) || it.endsWith(".gguf",true)) it else "$it.bin" }
   var known: String? = null
   launch(name, File(directory, "$name.import"), keepPart = false, target = { known ?: name }) { part ->

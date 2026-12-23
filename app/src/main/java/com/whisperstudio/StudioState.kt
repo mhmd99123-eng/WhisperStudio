@@ -54,6 +54,8 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  val logo: String = "", val logoCorner: Int = 0, val logoSize: Float = 0.16f, val logoAlpha: Float = 0.85f,
  /** Speakers: detect after every transcription; expected count (0 automatic); how they appear
   * (Speakers.STYLE_*); a colour per voice when burning; how readily similar voices are told apart (0-2). */
+ /** Two voices at once are read one by one after a run ([Overlap]; needs its model). */
+ val overlap: Boolean = true,
  val speakersAuto: Boolean = false, val speakerCount: Int = 0, val speakerStyle: Int = Speakers.STYLE_DASHES,
  val speakerColors: Boolean = false, val speakerSplit: Int = 1,
  /** Burn: colour the word being spoken (needs word timing). */
@@ -346,7 +348,7 @@ object Sessions {
     burnTextScale=(if(o.has("burnTextScale")) o.optDouble("burnTextScale",1.0).toFloat() else SubtitleLook.sizes[o.optInt("burnSize",1).coerceIn(0,2)]/SubtitleLook.sizes[1]).coerceIn(0.5f,1.8f),
     burnBoxColor=o.optInt("burnBoxColor",d.burnBoxColor),burnBoxWide=o.optBoolean("burnBoxWide"),burnBoxOne=o.optBoolean("burnBoxOne"),burnShadow=o.optBoolean("burnShadow"),burnTrashSource=o.optBoolean("burnTrashSource"),safeArea=o.optBoolean("safeArea"),logo=o.optString("logo",""),logoCorner=o.optInt("logoCorner",0).coerceIn(0,3),
     logoSize=o.optDouble("logoSize",d.logoSize.toDouble()).toFloat().coerceIn(0.05f,0.5f),logoAlpha=o.optDouble("logoAlpha",d.logoAlpha.toDouble()).toFloat().coerceIn(0.1f,1f),
-    speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
+    overlap=o.optBoolean("overlap",true),speakersAuto=o.optBoolean("speakersAuto"),speakerCount=o.optInt("speakerCount",0).coerceIn(0,8),speakerStyle=o.optInt("speakerStyle",d.speakerStyle).coerceIn(0,2),
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
@@ -358,7 +360,7 @@ object Sessions {
   .put("burnFont",o.burnFont).put("burnColor",o.burnColor).put("burnOutline",o.burnOutline).put("burnBoxAlpha",o.burnBoxAlpha.toDouble()).put("secondColor",o.secondColor).put("secondScale",o.secondScale.toDouble())
   .put("burnRes",o.burnRes).put("burnHevc",o.burnHevc).put("burnFps30",o.burnFps30)
   .put("burnTextScale",o.burnTextScale.toDouble()).put("burnBoxColor",o.burnBoxColor).put("burnBoxWide",o.burnBoxWide).put("burnBoxOne",o.burnBoxOne).put("burnShadow",o.burnShadow).put("burnTrashSource",o.burnTrashSource).put("safeArea",o.safeArea).put("logo",o.logo).put("logoCorner",o.logoCorner).put("logoSize",o.logoSize.toDouble()).put("logoAlpha",o.logoAlpha.toDouble())
-  .put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
+  .put("overlap",o.overlap).put("speakersAuto",o.speakersAuto).put("speakerCount",o.speakerCount).put("speakerStyle",o.speakerStyle).put("speakerColors",o.speakerColors).put("speakerSplit",o.speakerSplit).put("karaoke",o.karaoke).put("karaokeColor",o.karaokeColor).put("burnQuality",o.burnQuality)
   .put("fillers",o.fillers).put("digits",o.digits).put("rules",JSONArray().apply { o.rules.forEach { put(JSONArray().put(it.first).put(it.second)) } })
 
  fun init(c: Application) {
@@ -570,6 +572,17 @@ object Sessions {
    s.copy(turns = turns, speakers = Speakers.forIds(ids, s.speakers))
   }
  }
+ /** The cues where two voices talk at once, written again (undoable); returns how many places changed. */
+ fun applyOverlap(fixes: List<Overlap.Fix>): Int {
+  if (fixes.isEmpty()) return 0
+  val turns = state.value.turns
+  edit { cues ->
+   val new = Overlap.apply(cues, fixes)
+   if (turns.isEmpty()) new else { val fresh = fixes.flatMap { it.cues }.map { it.id }.toSet(); new.map { c -> if (c.id in fresh && !c.overlap) Speakers.assign(listOf(c), turns).single() else c } }
+  }
+  update { s -> s.copy(suggestions = s.suggestions.filterNot { g -> if (g.isRange) fixes.any { it.from < g.end && it.to > g.start } else fixes.any { f -> f.old.any { it.id == g.cueId } } }) }
+  return fixes.size
+ }
  fun renameSpeaker(id: Int, name: String) = update { s -> s.copy(speakers = Speakers.forIds(s.speakers.map { it.id } + id, s.speakers).map { if (it.id == id) it.copy(name = name.trim().ifBlank { Speakers.defaultName(id) }) else it }) }
  fun recolorSpeaker(id: Int, color: Int) = update { s -> s.copy(speakers = Speakers.forIds(s.speakers.map { it.id } + id, s.speakers).map { if (it.id == id) it.copy(color = color) else it }) }
  /** Treats voice [from] as [into] everywhere (diarization split one person in two). */
@@ -701,6 +714,8 @@ object NativeEngine {
  external fun limitNext(milliseconds: Long)
  external fun modelWindows(pcm: String, vad: String, sensitivity: Int, resume: Long, seconds: Int, ranges: LongArray?): LongArray
  external fun prepareModelWindow(samples: FloatArray, flags: Int)
+ /** First and last ms of talk in the samples (voice network), or null. */
+ external fun voiceSpan(samples: FloatArray): LongArray?
  external fun recoverySource(path: String, fd: Int, ordinal: Int)
  external fun captureNext(path: String)
  external fun transcribe(model: String, pcm: String, vadModel: String, gpu: Boolean, vad: Boolean, sensitivity: Int, enhance: Int, quality: Int, language: String, threads: Int, maxChars: Int, lines: Int, snap: Boolean, secondPass: Boolean, resumeMs: Long, translate: Boolean, prompt: String, languages: String, ranges: LongArray?, callback: Callback)

@@ -120,3 +120,25 @@ target_include_directories(studiollm PRIVATE "${LLAMA_PREFIX}/include")
 target_compile_options(studiollm PRIVATE -O3 -Wno-deprecated-declarations)
 target_link_libraries(studiollm PRIVATE -Wl,--start-group ${LLAMA_ARCHIVES} -Wl,--end-group android log m)
 target_link_options(studiollm PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic" "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/llm.map")
+
+# Two voices at once (voices.h). ONNX Runtime itself is the one beside sherpa-onnx, opened by name
+# when needed; only its headers are needed here, of the same version, checked by hash.
+set(ORT_HEADERS "${CMAKE_BINARY_DIR}/ort-1.28.2")
+foreach(pair
+ "onnxruntime_c_api.h:b69a133143c0da61782b2b02cc8a620d21ac139231fd211719776d10385135c1"
+ "onnxruntime_cxx_api.h:c6bf005e4063b7db911d0a6b030452bcb9d4fc5e87530a39d94c4a5fcd311b61"
+ "onnxruntime_cxx_inline.h:97f960b1bc4a372918893ef4c77102dee725ccfce0d76607f4570b03e7e28325"
+ "onnxruntime_ep_c_api.h:db86df0f846b8d3bdbf429a5c76c5805293196575ca3c475878612591cd18e51"
+ "onnxruntime_error_code.h:5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+ "onnxruntime_float16.h:88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0")
+ string(REPLACE ":" ";" pair "${pair}")
+ list(GET pair 0 header)
+ list(GET pair 1 hash)
+ file(DOWNLOAD "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/include/onnxruntime/core/session/${header}"
+  "${ORT_HEADERS}/${header}" EXPECTED_HASH SHA256=${hash})
+endforeach()
+add_library(voices SHARED voices_jni.cpp)
+target_include_directories(voices PRIVATE "${ORT_HEADERS}")
+target_link_libraries(voices PRIVATE android log dl m)
+target_compile_options(voices PRIVATE -O3)
+target_link_options(voices PRIVATE "-Wl,-z,max-page-size=16384")

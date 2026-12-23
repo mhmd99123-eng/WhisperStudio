@@ -295,8 +295,10 @@ internal object Weave {
   if (all.isEmpty()) return fresh
   val filled = List(cues.size) { ArrayList<W>() }
   val added = ArrayList<Cue>()
-  var p = 0
+  var p = 0; var q = 0
+  val times = Refine.timedWords(fresh)
   for (seg in Refine.segments(all.map { it.text }, fresh.flatMap { it.wordList() })) {
+   val said = times.getOrNull(q)?.second?.get(0); q += seg.new.size
    if (seg.same) { filled[owner[p]] += all[p].let { W(it.text, it.start, it.end, false, it.origin) }; p++; continue }
    val k = seg.old.size; val n = seg.new.size
    if (k > 0) {
@@ -315,7 +317,8 @@ internal object Weave {
    val need = typical(seg.new)
    if (n >= 2 && close - open >= 1000) {
     val long = minOf(close - open - 160, maxOf(900L, need))
-    val a = if (left < 0) close - 80 - long else open + 80
+    // At about the time it was heard, inside the pause.
+    val a = (said ?: if (left < 0) close else open).coerceIn(open + 80, maxOf(open + 80, close - 80 - long))
     added += line(Cue(startMs = a, endMs = a + long, text = "", lang = cues[maxOf(left, 0)].lang), spread(seg.new, a, a + long), maxChars, lines)
    } else if (left >= 0 && (right < 0 || !sentenceEnd.containsMatchIn(cues[left].text.trim()))) {
     val a = maxOf(all[p - 1].end, minOf(cues[left].endMs, all[p - 1].end)); filled[left] += spread(seg.new, a, maxOf(cues[left].endMs, minOf(close - 80, a + need)))

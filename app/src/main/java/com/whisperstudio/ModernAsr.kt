@@ -19,7 +19,8 @@ import java.util.concurrent.CancellationException
 import kotlin.math.roundToLong
 
 internal object ModernAsr {
- private data class Reading(val text: String,val lang: String,val from: Long,val end: Long)
+ /** [timed]: the model gave the times; otherwise they are just the window's. */
+ private data class Reading(val text: String,val lang: String,val from: Long,val end: Long,val timed: Boolean=true)
  private interface Reader: AutoCloseable {
   fun read(samples: FloatArray,timeMs: Long): List<Reading>
  }
@@ -69,7 +70,7 @@ internal object ModernAsr {
      val last=result.timestamps.lastOrNull()?.takeIf { it.isFinite() }?.let { (it*1000).roundToLong()+150 } ?: timeMs
      val spoken=if(key==ModernCatalog.GIGAAM) "ru" else if(key==ModernCatalog.COHERE && language in ModernCatalog.cohereLanguages) language else
       result.lang.removeSurrounding("<|","|>").ifBlank { AdaptiveLanguage.detect(result.text) }
-     listOf(Reading(result.text,spoken,first,last))
+     listOf(Reading(result.text,spoken,first,last,result.timestamps.isNotEmpty()))
     } finally { stream.release() }
    }
    override fun close()=native.release()
@@ -83,6 +84,7 @@ internal object ModernAsr {
   val bytes=assets.open("benchmark/smoke/$lang.pcm16").use { it.readBytes() }
   val pcm=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
   val samples=FloatArray(pcm.remaining()) { pcm.get()/32768f }
+  if(key==ModernCatalog.OVERLAP) { OverlapModels.validate(folder,samples);return }
   open(folder,3,key).use { reader ->
    require(reader.read(samples,samples.size/16L).any { reading -> reading.text.any { it.isLetter() } }) {
     "فتح المحرك الملفات لكن ما كتب نصاً في اختبار التشغيل."
@@ -117,6 +119,7 @@ internal object ModernAsr {
      file.seek(start*64);file.readFully(bytes)
      val floats=FloatArray(size/4)
      ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
+     val plain=floats.copyOf()
      NativeEngine.prepareModelWindow(floats,flags)
      if(captured!=null) {
       ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(floats)
@@ -130,7 +133,10 @@ internal object ModernAsr {
      val text=reader.read(floats,end-start)
      checkCancelled()
      if(timedOut()) break
-     for(r in text) {
+     for(read in text) {
+      // A text without times is put where the voice is, not at the start of what was read.
+      val span=if(read.timed || read.text.isBlank()) null else runCatching { NativeEngine.voiceSpan(plain) }.getOrNull()
+      val r=if(span==null) read else read.copy(from=span[0],end=maxOf(span[1],minOf(end-start,span[0]+read.text.length*45L)))
       val a=(start+r.from).coerceIn(start,end-1)
       val z=(start+r.end).coerceIn(a+1,end)
       val line=r.text.replace('\uFFFD',' ').trim()

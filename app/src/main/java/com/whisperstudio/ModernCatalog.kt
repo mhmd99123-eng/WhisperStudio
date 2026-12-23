@@ -9,6 +9,8 @@ internal object ModernCatalog {
  const val MOON_EN = "moonshine-medium-streaming-en"
  const val MOON_AR = "moonshine-tiny-streaming-ar"
  const val GIGAAM = "gigaam-v2-ru-int8"
+ /** Not a transcription model: finds voices that talk at once and reads each on its own ([Overlap]). */
+ const val OVERLAP = "overlap-ultra-int8"
  const val COHERE = "cohere-transcribe-2-nano-int8"
  /** Languages Cohere Transcribe 2 Nano reads (no Russian). */
  val cohereLanguages = setOf("ar","de","el","en","es","fr","it","ja","ko","nl","pl","pt","vi","zh")
@@ -18,6 +20,8 @@ internal object ModernCatalog {
   val size = assets.sumOf { it.bytes }
   fun installed(folder: File) = folder.isDirectory && File(folder,".verified").readableMarker() &&
       (if(contents.isEmpty()) assets.map { it.path } else contents).all { File(folder,it).length()>0 }
+  /** The pack is one file of the app's own releases: resumable, and can be imported by hand. */
+  val single get() = assets.singleOrNull()?.takeIf { it.path.endsWith(".tar") }
   private fun File.readableMarker() = isFile && runCatching { readText()==assets.joinToString("\n"){ it.sha } }.getOrDefault(false)
  }
  private const val SHERPA_MODELS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
@@ -80,5 +84,12 @@ internal object ModernCatalog {
   COHERE -> "الإنجليزية (en)، العربية (ar)، الألمانية (de)، الفرنسية (fr)، الإسبانية (es)، الإيطالية (it)، البرتغالية (pt)، الهولندية (nl)، البولندية (pl)، اليونانية (el)، اليابانية (ja)، الكورية (ko)، الصينية (zh)، الفيتنامية (vi)."
   else -> null
  }
- fun get(key: String) = packs.firstOrNull { it.spec.file==key }
+ /** Helpers of a transcription; never offered where a model is chosen. */
+ val tools = listOf(Pack(ModelSpec(OVERLAP,"الأصوات المتداخلة · Ultra","1072 MB",ModelGroup.Tools,
+    "إذا تكلم شخصان بنفس الوقت، يقرأ كل صوت لحاله ويكتبهم سطرين في نفس المقطع. يشتغل بعد التفريغ على أماكن التداخل فقط. للإنجليزي والروسي و23 لغة أوروبية، بدون العربي. يحتاج ذاكرة 8 GB أو أكثر.",
+    "https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/overlap-ultra-int8.tar"),
+    listOf(Asset("bundle.tar","https://github.com/mhmd99123-eng/WhisperStudio/releases/download/models/overlap-ultra-int8.tar",1072261120,"716a83882f741f3d70474b3f0b3bcb5c03337e17d2a50d9354d25cdde8390051")),
+    setOf("voices.int8.onnx","voices.int8.data","encoder.int8.onnx","encoder.int8.data","decoder_joint.onnx","vocab.txt","LICENSES.txt")))
+ fun isTool(key: String) = tools.any { it.spec.file==key }
+ fun get(key: String) = (packs+tools).firstOrNull { it.spec.file==key }
 }

@@ -43,6 +43,8 @@ class TranscriptionService : Service() {
         const val EXTRA_KEEP = "keep"
         /** Only identify speakers for the current cues (no transcription). */
         const val EXTRA_SPEAKERS = "speakers"
+        /** Only read again the places of the current cues where two voices talk at once ([Overlap]). */
+        const val EXTRA_VOICES = "voices"
         /** [EXTRA_RANGES] is one stretch the user picked on the timeline because speech there
          * was missed: decoded with care, with its own [EXTRA_BOOST] / [EXTRA_NOISE]. */
         const val EXTRA_REGION = "region"
@@ -85,7 +87,12 @@ class TranscriptionService : Service() {
     private var keep: LongArray? = null
     private var runStarted = 0L
     private var benchmarkSuite=false
+    /** One pass over the finished cues: the speakers, or with [voicesOnly] the overlapping voices. */
     private var speakersOnly = false
+    private var voicesOnly = false
+    @Volatile private var overlapNote: String? = null
+    @Volatile private var overlapFixed = 0
+    private val passName get() = if (voicesOnly) "قراءة الأصوات المتداخلة" else "تمييز المتحدثين"
     @Volatile private var speakerNote: String? = null
     /** Gap fill: words the engine heard in speech that got none (main run), and what was offered. */
     private val gapsFound = ArrayList<Gap>()
@@ -160,7 +167,9 @@ class TranscriptionService : Service() {
         focus = intent?.getStringExtra(EXTRA_FOCUS)?.takeIf { refineRun && !region }
         keep = intent?.getLongArrayExtra(EXTRA_KEEP)?.takeIf { focus != null && it.size == 2 }
         regionNoise = intent?.getIntExtra(EXTRA_NOISE, 0)?.coerceIn(0, 2) ?: 0
-        speakersOnly = intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true && !autoResume
+        voicesOnly = intent?.getBooleanExtra(EXTRA_VOICES, false) == true && !autoResume
+        speakersOnly = (voicesOnly || intent?.getBooleanExtra(EXTRA_SPEAKERS, false) == true) && !autoResume
+        overlapNote = null; overlapFixed = 0
         bench = intent?.getBooleanExtra(EXTRA_BENCH, false) == true && !autoResume && !refineRun
         benchmarkSuite=bench && intent?.getBooleanExtra("benchmarkSuite",false)==true
         diagnose = intent?.getLongArrayExtra(EXTRA_RANGES)?.takeIf { it.size >= 2 && intent.getBooleanExtra(EXTRA_DIAGNOSE, false) && !autoResume }
@@ -177,8 +186,14 @@ class TranscriptionService : Service() {
         smartModel = if (refineRun || speakersOnly || bench || diagnose != null || !session.options.smart || session.options.quality==0 || session.options.recoverySeconds==0) null
         else Models.smartModel(session.options, modelName)
         lo = 0; hi = if (smartModel != null) 75 else 100
+        if (!refineRun && !speakersOnly && !bench && diagnose == null && readsOverlap(session.options, modelName)) hi -= 10
         if (speakersOnly && (source == null || session.cues.isEmpty())) {
-            Sessions.update { it.copy(status = "فرّغ الملف أولاً ثم ميّز المتحدثين") }
+            Sessions.update { it.copy(status = if (voicesOnly) "فرّغ الملف أولاً ثم اقرأ الأصوات المتداخلة" else "فرّغ الملف أولاً ثم ميّز المتحدثين") }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (voicesOnly && ModernCatalog.OVERLAP !in Models.tools.value) {
+            Sessions.update { it.copy(status = "نزّل «الأصوات المتداخلة» من تبويب النماذج أولاً") }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -217,7 +232,7 @@ class TranscriptionService : Service() {
         val previousResume = session.resumeMs
         Sessions.update {
             when {
-                speakersOnly -> it.copy(running = true, progress = 0, report = null, status = "تمييز المتحدثين")
+                speakersOnly -> it.copy(running = true, progress = 0, report = null, status = passName)
                 bench -> it.copy(running = true, progress = 0, report = null, status = "اختبار السرعة · تجهيز المقطع")
                 diagnose != null -> it.copy(running = true, progress = 0, report = null, status = "تشخيص الجزء ${Srt.time(diagnose!![0])}")
                 missedBatch -> it.copy(running = true, progress = 0, status = "$MISSED_BATCH_LABEL · تجهيز المقاطع")
@@ -267,8 +282,10 @@ class TranscriptionService : Service() {
                         val resume = when { refine != null || bench || diagnose != null -> previousResume; mainDone -> null; else -> it.cues.lastOrNull()?.endMs }
                         val voices = Speakers.summary(it.cues, it.speakers)
                         when {
-                            speakersOnly && cancelled.get() -> it.copy(running = false, status = "أُلغي تمييز المتحدثين", resumeMs = previousResume)
-                            speakersOnly && error != null -> it.copy(running = false, status = "تعذّر تمييز المتحدثين: ${error.message.orEmpty()}", resumeMs = previousResume)
+                            speakersOnly && cancelled.get() -> it.copy(running = false, status = "أُلغي $passName", resumeMs = previousResume)
+                            speakersOnly && error != null -> it.copy(running = false, status = "تعذّر $passName: ${error.message.orEmpty()}", resumeMs = previousResume)
+                            voicesOnly -> it.copy(running = false, progress = 100, resumeMs = previousResume, report = overlapNote,
+                                status = (if (overlapFixed > 0) "انكتبت الأصوات المتداخلة في $overlapFixed مكان" else "ما فيه أصوات متداخلة تحتاج تعديل") + " · ${elapsed()}")
                             speakersOnly -> it.copy(running = false, progress = 100, resumeMs = previousResume, status = "مُيّز ${it.speakers.size} متحدث · ${elapsed()}", report = voices ?: "لم يُعثر على كلام واضح لتمييز المتحدثين.")
                             bench && cancelled.get() -> it.copy(running = false, status = "أُلغي اختبار السرعة", resumeMs = previousResume)
                             bench && error != null -> it.copy(running = false, status = "تعذّر اختبار السرعة: ${error.message.orEmpty()}", resumeMs = previousResume)
@@ -300,7 +317,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), voices, dialogueNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), voices, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -428,6 +445,26 @@ class TranscriptionService : Service() {
         Sessions.applySpeakers(turns)
     }
 
+    /** Overlapping voices are read after a run when their model is installed and knows the language. */
+    private fun readsOverlap(o: Options, model: String) = o.overlap && ModernCatalog.OVERLAP in Models.tools.value && !o.translate &&
+        (Models.isParakeet(model) || o.language in Models.parakeetLanguages)
+
+    /** Two people talking at once: the places are found, each voice is read on its own, and the
+     * lines there are written again as one undo step. */
+    private suspend fun readOverlaps(speech: File) = engineLock.withLock {
+        checkCancellation()
+        val folder = File(Models.directory, ModernCatalog.OVERLAP)
+        val s = Sessions.state.value
+        val threads = Cpu.threads(s.options.threads)
+        val found = Overlap.review(speech, s.cues, s.options.maxChars, s.options.lines, { OverlapModels.Finder(folder, threads) }, { OverlapModels.Reader(folder, threads) },
+            SystemClock::elapsedRealtime, cancelled::get) { p, message -> report(p, message) }
+        checkCancellation()
+        overlapFixed = Sessions.applyOverlap(found.fixes)
+        // What was heard in a pause there is written now.
+        gapsFound.removeAll { g -> found.fixes.any { it.from < g.end && it.to > g.start } }
+        overlapNote = "أصوات متداخلة: ${found.places} مكان، تعدّل منها $overlapFixed. البحث ${Models.duration(found.findMs / 1000)} والقراءة ${Models.duration(found.readMs / 1000)}."
+    }
+
     private suspend fun transcribe(session: StudioState, uri: Uri, model: File) {
         val cached = cachedAudio(uri)
         val pcm = if (cached.length() > 0) cached else File(cached.path + ".tmp")
@@ -449,7 +486,11 @@ class TranscriptionService : Service() {
                 trimAudioCache(cached)
             }
             decodeSeconds = (SystemClock.elapsedRealtime() - started) / 1000.0
-            if (speakersOnly) { identifySpeakers(cached); return }
+            if (speakersOnly) {
+                if (voicesOnly) readOverlaps(if (session.options.dialogue || AudioTracks.surround(this, uri)) dialogueAudio(uri, cached) ?: cached else cached)
+                else identifySpeakers(cached)
+                return
+            }
             if (bench) { runBench(session, cached); return }
             diagnose?.let { runDiagnosis(session, cached, it); return }
             // A picked stretch uses its own audio preparation.
@@ -484,6 +525,15 @@ class TranscriptionService : Service() {
             if (mainDone && Models.isParakeet(model.name) &&
                 ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
                 smartNote="العربية ولغات أخرى خارج تغطية Ultra. تفريغها يحتاج Whisper متعدد اللغات."
+            // Never fails the transcription itself; before the second reader, which then has less to ask.
+            if (mainDone && !refineRun && readsOverlap(o, model.name) && Sessions.state.value.cues.isNotEmpty()) {
+                val end = if (smartModel != null) 75 else 100
+                lo = hi; hi = end; etaOrigin = -1L
+                if (hot) overlapNote = "الأصوات المتداخلة: تأجلت بسبب حرارة الجهاز. شغّلها من «حفظ ومشاركة»."
+                else try { readOverlaps(voice) } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { overlapNote = "تعذّرت قراءة الأصوات المتداخلة: ${e.message.orEmpty()}" }
+                catch (e: LinkageError) { overlapNote = "الأصوات المتداخلة غير متاحة على هذا الجهاز" }
+            }
             // The second reader gets the separated dialogue too (2.32-2.34 gave it the plain mix,
             // where a 5.1 film's voice sits under its music).
             if (!hot) smartModel?.takeIf { mainDone }?.let { smart(session,it,voice) }
@@ -927,7 +977,7 @@ class TranscriptionService : Service() {
         // Time left, from the transcription rate so far (decode/detection excluded).
         var message = rawMessage
         // Time left per phase (main pass, then the second pass at its own pace).
-        val phase = when { rawMessage.startsWith("التفريغ") -> 1; rawMessage.startsWith("مرور ثانٍ") -> 2; rawMessage.startsWith("تفريغ ذكي") -> 3; else -> 0 }
+        val phase = when { rawMessage.startsWith("التفريغ") -> 1; rawMessage.startsWith("مرور ثانٍ") -> 2; rawMessage.startsWith("تفريغ ذكي") -> 3; rawMessage.startsWith("أصوات متداخلة") -> 4; else -> 0 }
         if (phase != 0 && phase != etaPhase) { etaPhase = phase; etaOrigin = -1L }
         if (phase != 0) {
             val now = SystemClock.elapsedRealtime()

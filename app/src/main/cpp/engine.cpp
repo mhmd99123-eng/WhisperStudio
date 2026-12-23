@@ -1084,6 +1084,30 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_whisperstudio_NativeEngine_mode
  return result;
 }
 
+// Where somebody talks in these samples (first and last ms), or null when the voice network hears
+// nobody: the times of a text whose model gives none.
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_whisperstudio_NativeEngine_voiceSpan(JNIEnv *env,jobject,jfloatArray data) {
+ std::vector<float> samples(static_cast<size_t>(env->GetArrayLength(data)));
+ env->GetFloatArrayRegion(data,0,static_cast<jsize>(samples.size()),samples.data());
+ const studio::VoiceNet net(kVoiceNet,static_cast<size_t>(kVoiceNetEnd-kVoiceNet));
+ const std::atomic<bool> keep{false};
+ const auto voice=net.run(samples.data(),samples.size(),1,keep);
+ long long first=-1,last=-1,count=0;
+ float sum=0; constexpr size_t smooth=15;
+ for(size_t i=0;i<voice.size();++i) {
+  sum+=voice[i]; if(i>=smooth) sum-=voice[i-smooth];
+  if(i+1<smooth || sum/smooth<=0.4f) continue;
+  const long long middle=static_cast<long long>(i)-static_cast<long long>(smooth)/2;
+  if(first<0) first=middle;
+  last=middle+1; ++count;
+ }
+ if(count<20) return nullptr;
+ const jlong span[2]={first*10,last*10};
+ jlongArray result=env->NewLongArray(2);
+ if(result) env->SetLongArrayRegion(result,0,2,span);
+ return result;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_prepareModelWindow(JNIEnv *env,jobject,jfloatArray data,jint flags) {
  if(!(flags&studio::EnhanceMask)) return;
  std::vector<float> samples(static_cast<size_t>(env->GetArrayLength(data)));

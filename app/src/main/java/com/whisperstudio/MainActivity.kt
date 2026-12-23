@@ -620,6 +620,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      DropdownMenuItem(text={Text("ضبط توقيت الترجمة كلها")},onClick={ exportMenu=false; shiftDialog=true })
      DropdownMenuItem(text={Text(if(s.speakers.isEmpty()) "تمييز المتحدثين" else "المتحدثون…")},onClick={ exportMenu=false
       if(s.speakers.isEmpty()) start(context,permission,speakers=true) else speakersDialog=true })
+     DropdownMenuItem(text={Text("قراءة الأصوات المتداخلة")},onClick={ exportMenu=false; start(context,permission,voices=true) })
      DropdownMenuItem(text={Text(if(s.options.noise==2) "تصدير الصوت المنقّى بالذكاء الاصطناعي (WAV 48kHz)" else "تصدير الصوت المحسّن (WAV)")},enabled=!job.running,onClick={ exportMenu=false
       BurnService.exportAudio(context, s.options.audioFlags(), s.options.noise==2); Toast.makeText(context,"بدأ التصدير · يُحفظ في Music/WhisperStudio",Toast.LENGTH_SHORT).show() })
      DropdownMenuItem(text={Text("نسخ النص")},onClick={ exportMenu=false
@@ -707,12 +708,12 @@ private suspend fun selectMedia(context: Context, uri: Uri) {
 }
 /** [region]: [ranges] is one stretch picked on the timeline, with its own [boost] / [noise].
  * [bench]: speed test of every installed model. */
-private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false,
+private fun start(context: Context, permission: ActivityResultLauncher<String>?, resume: Boolean = false, ranges: LongArray? = null, model: String? = null, speakers: Boolean = false, voices: Boolean = false,
                   region: Boolean = false, boost: Boolean = true, noise: Int = 0, bench: Boolean = false, diagnose: Boolean = false,
                   focus: String? = null, keep: LongArray? = null, benchmarkSuite: Boolean = false, missedBatch: Boolean = false) {
- if (ranges == null && !speakers && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
+ if (ranges == null && !speakers && !voices && !bench) startProblem(Sessions.state.value)?.let { problem -> Sessions.update { it.copy(status = problem) }; return }
  if (Assistant.state.value.running) { Sessions.update { it.copy(status = "انتظر انتهاء المساعد الذكي") }; return }
- val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers)
+ val intent = Intent(context, TranscriptionService::class.java).putExtra(TranscriptionService.EXTRA_RESUME, resume).putExtra(TranscriptionService.EXTRA_SPEAKERS, speakers).putExtra(TranscriptionService.EXTRA_VOICES, voices)
   .putExtra(TranscriptionService.EXTRA_BENCH, bench).putExtra("benchmarkSuite",benchmarkSuite)
  if (ranges != null && model != null) intent.putExtra(TranscriptionService.EXTRA_RANGES, ranges).putExtra(TranscriptionService.EXTRA_MODEL, model)
   .putExtra(TranscriptionService.EXTRA_REGION, region).putExtra(TranscriptionService.EXTRA_BOOST, boost).putExtra(TranscriptionService.EXTRA_NOISE, noise)
@@ -2359,7 +2360,8 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val assistants by Models.assistants.collectAsStateWithLifecycle()
  val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {it?.let(Models::importLocal)}
  var delete by remember {mutableStateOf<String?>(null)}
- val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
+ val tools by Models.tools.collectAsStateWithLifecycle()
+ val specs=Models.catalog+ModernCatalog.packs.map { it.spec }+ModernCatalog.tools.map { it.spec }+files.filter { f->Models.spec(f)==null }.map {ModelSpec(it,it.removePrefix("ggml-").removeSuffix(".bin"),"محلي")}+
   assistants.filter { f->Models.catalog.none {it.file==f} }.map { ModelSpec(it,it.removeSuffix(".gguf"),"محلي",ModelGroup.Assistant) }
  // Folded by group so the list opens short; a group opens by itself the first time it holds the
  // model in use, and otherwise remembers whatever the user last chose for it.
@@ -2389,7 +2391,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    }
    if (!isOpen) return@forEach
    items(inGroup,key={it.file}) { m ->
-    val t=transfers[m.file];val installed=m.file in files || m.file in assistants;val selected=s.selectedModel==m.file
+    val t=transfers[m.file];val installed=m.file in files || m.file in assistants || m.file in tools;val selected=s.selectedModel==m.file
     Card(Modifier.fillMaxWidth(),colors=if(selected) CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer) else CardDefaults.cardColors()) {
      Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
       Row(verticalAlignment=Alignment.CenterVertically) {
@@ -2405,6 +2407,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        TextButton(onClick={Models.cancel(m.file)}){Text("إلغاء")}
       } else if(installed) Row {
        if(Models.isAssistant(m.file)) Text("مثبّت · من «حفظ ومشاركة» ← «المساعد الذكي»",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
+       else if(m.file in tools) Text("مثبّت · يشتغل بعد التفريغ",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
        else if(selected) Text("المستخدم الآن",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.align(Alignment.CenterVertically).padding(end=12.dp))
        else TextButton(enabled=!s.running,onClick={Models.select(m.file)}){Text("استخدام")}
        TextButton(enabled=!s.running,onClick={delete=m.file}){Text("حذف")}
@@ -2419,6 +2422,11 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
          OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد الملف")}
         }
        } else if(m.url!=null || ModernCatalog.get(m.file)!=null) Button(onClick={Models.download(m)}){Text(if(partial>0) "متابعة التنزيل (${partial/1048576} MB)" else "تنزيل")}
+       // The app's own page on GitHub can be private: then only the browser, signed in, opens it.
+       if(ModernCatalog.isTool(m.file) && t?.message.orEmpty().contains("GitHub")) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick={ runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) } }){Text("تنزيل بالمتصفح")}
+        OutlinedButton(onClick={importer.launch(arrayOf("application/x-tar","application/octet-stream","*/*"))}){Text("استيراد الملف")}
+       }
       }
      }
     }
@@ -2605,6 +2613,9 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Toggle("مرور ثانٍ للأصوات الفائتة","بعد التفريغ يعود للأماكن التي فيها صوت يشبه الكلام ولم يُكتب لها شيء، ويعيد تفريغها بعد رفع الصوت. يضيف وقتاً قليلاً.",o.secondPass,enabled && o.vad) { v -> set { it.copy(secondPass=v) } }
   }
   Section("المتحدثون") {
+   val tools by Models.tools.collectAsStateWithLifecycle()
+   Toggle("قراءة الأصوات المتداخلة",if(ModernCatalog.OVERLAP in tools) "إذا تكلم شخصان بنفس الوقت، يقرأ كل واحد لحاله ويكتبهم سطرين بشرطة. يشتغل بعد التفريغ بنموذج Ultra. تقدر تشغّله لاحقاً من «حفظ ومشاركة»."
+     else "يحتاج تنزيل «الأصوات المتداخلة · Ultra» من تبويب النماذج، ثم يشتغل بعد كل تفريغ.",o.overlap && ModernCatalog.OVERLAP in tools,enabled && ModernCatalog.OVERLAP in tools) { v -> set { it.copy(overlap=v) } }
    Toggle("تمييز المتحدثين بعد كل تفريغ","يعرف من تكلم ومتى على جهازك (pyannote + CAM++). يضيف دقيقة تقريباً لكل 10 دقائق. تقدر تشغّله لاحقاً من «حفظ ومشاركة».",o.speakersAuto,enabled) { v -> set { it.copy(speakersAuto=v) } }
    Text("عدد المتحدثين",style=MaterialTheme.typography.bodyMedium)
    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
