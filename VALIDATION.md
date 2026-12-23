@@ -190,14 +190,14 @@ Not verified: the pass on a phone (time, memory and heat), films, and languages 
 
 2026-12-23. The NPU cannot run here; `tools/encoder_pipe.py` stands in for it with the same encoder
 (the 16-bit model the chip's file is compiled from) run by LiteRT on the CPU, behind the same door in
-the engine. engine_eval, seeds 23 and 71, 32 results each, mean WER (%):
+the engine. engine_eval, seeds 23, 59, 71 and 83, 64 results each, mean WER (%):
 
 | Settings | Own encoder, 14 s | NPU model, 14 s | 20 s | 28 s |
 | --- | ---: | ---: | ---: | ---: |
-| default | 8.80 | 8.97 | 9.45 | 9.24 |
-| whispers | 8.76 | 9.14 | 9.24 | 8.92 |
-| whispers recording only | 4.9 | 4.9 | 5.9 | 6.2 |
-| whispers in a room only | 7.9 | 8.1 | 9.5 | 9.6 |
+| default | 9.94 | 10.00 | 10.27 | 10.21 |
+| whispers | 9.26 | 9.41 | 9.35 | 9.47 |
+| whispers recording only | 5.5 | 5.5 | 5.9 | 6.3 |
+| whispers in a room only | 9.2 | 9.3 | 9.3 | 10.1 |
 
 Hence 14 s windows, and 20 s in fast mode only. Without the NPU the engine's output is byte for byte
 that of 2.35.1 on the 183 s clip. An encoder that stops after 0 or 5 windows: the run finishes on the

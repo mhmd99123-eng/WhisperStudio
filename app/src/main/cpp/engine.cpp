@@ -377,8 +377,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_reset(JNIE
 #define STUDIO_WINDOW_MAX_S 14
 #endif
 // With the encoder on the NPU a window costs the same whatever its length (it is always 30 s
-// inside), so longer windows mean fewer of them: in fast mode only, because whispers lose about
-// one word in a hundred to it (engine_eval, seeds 23 and 71).
+// inside), so longer windows mean fewer of them: in fast mode only, because they cost a
+// little accuracy, whispers first (VALIDATION.md, 2.37.0).
 #ifndef STUDIO_WINDOW_NPU_S
 #define STUDIO_WINDOW_NPU_S 20
 #endif
