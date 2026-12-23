@@ -17,7 +17,7 @@ jobs:
    - shell: bash {0}
      run: |
       lscpu | grep -E "Model name|^CPU\(s\)|Flags"
-      pip install -q onnxruntime==1.28.0 onnx numpy || pip install -q onnxruntime onnx numpy; pip list 2>/dev/null | grep -i onnx
+      pip install -q onnxruntime==1.28.0 onnx onnx_ir numpy || pip install -q onnxruntime onnx numpy; pip list 2>/dev/null | grep -i onnx
       mkdir /tmp/m; cd /tmp/m
       gh release download models -R "$GITHUB_REPOSITORY" -p overlap-ultra-int8.tar; tar -xf overlap-ultra-int8.tar --strip-components=1; rm overlap*.tar
       gh release download lab-data -R "$GITHUB_REPOSITORY" -p nemotron3_diar_v3.onnx; ls -l
