@@ -1,0 +1,42 @@
+name: Lab overlap
+on:
+ push:
+  branches: [lab-2.35]
+  paths: ['.github/workflows/lab-ov.yml']
+permissions:
+ contents: read
+env:
+ GH_TOKEN: ${{ github.token }}
+jobs:
+ ov:
+  runs-on: ubuntu-latest
+  timeout-minutes: 100
+  strategy:
+   fail-fast: false
+   matrix:
+    what: [int8, fp32, ultra]
+  steps:
+   - uses: actions/checkout@v4
+     with: { ref: work-2.36, path: app }
+   - uses: actions/checkout@v4
+     with: { path: labrepo }
+   - uses: actions/setup-python@v5
+     with: { python-version: '3.12' }
+   - name: ${{ matrix.what }}
+     run: |
+      set -e
+      python -m pip install -q numpy soundfile huggingface_hub onnxruntime onnx; L=/home/runner/lab; mkdir -p $L/{ls,mt/x,models/apk/assets}; cp labrepo/lab/*.py $L; sed -i "s#/home/claude/lab#$L#g" $L/*.py; sed -i 's/Random(5)/Random(77)/; s/default_rng(5)/default_rng(77)/' $L/mkov.py
+      gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz -D /tmp; tar -xzf /tmp/test-other.tar.gz -C $L/ls
+      cd $L; python mkov.py
+      if [ "${{ matrix.what }}" = ultra ]; then
+       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -D models
+       curl -sfL -o models/apk/assets/silero-v6.2.0.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+       git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp; git -C /tmp/wcpp checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
+       cmake -S $GITHUB_WORKSPACE/app/tools/engine_harness -B hb3 -DWHISPER_DIR=/tmp/wcpp >/dev/null; cmake --build hb3 --target engine-harness -j4 >/dev/null
+       python -c "import ovscore as o; o.table('Ultra 2.36',o.ultra)"
+      else
+       gh release download lab-data -R "$GITHUB_REPOSITORY" -p 'mt-ultra*' -p 'nemotron*' -D mt
+       E=mt-ultra-encoder.int8.onnx
+       if [ "${{ matrix.what }}" = fp32 ]; then python -c "from huggingface_hub import snapshot_download as d;d('altunenes/parakeet-rs',revision='6dc29320cd91b7f89552bd27cf2042faebc65f70',allow_patterns=['multitalker-parakeet-ultra/enc*'],local_dir='mt/x')"; E=x/multitalker-parakeet-ultra/encoder-model.onnx; fi
+       sed -i "s#enc=\"[^\"]*\"#enc=\"$E\"#" mt.py; sed -i 's/^for n,L,k in.*/O.table("mt",f(20))/' ovmt.py; python ovmt.py
+      fi
