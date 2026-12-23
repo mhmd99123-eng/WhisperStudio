@@ -1,0 +1,33 @@
+name: NPU probe
+on:
+ push:
+  branches: [npu-test]
+  paths: ['.github/workflows/npu-probe.yml']
+permissions:
+ contents: read
+jobs:
+ probe:
+  runs-on: ubuntu-latest
+  timeout-minutes: 20
+  steps:
+   - uses: actions/setup-python@v5
+     with: { python-version: '3.12' }
+   - run: |
+      for a in com/microsoft/onnxruntime/onnxruntime-android-qnn com/microsoft/onnxruntime/onnxruntime-android com/qualcomm/qti/onnxruntime-android-qnn com/qualcomm/qti/qnn-runtime; do echo "== $a"; curl -sf https://repo1.maven.org/maven2/$a/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -8; done
+      get() { curl -sf "https://repo1.maven.org/maven2/$1" -o "$2" && ls -l "$2"; }
+      V=$(curl -sf https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -1 | cut -d'>' -f2)
+      get com/microsoft/onnxruntime/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.pom a.pom; grep -A4 "<dependency>" a.pom; get com/microsoft/onnxruntime/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.aar a.aar; unzip -l a.aar
+      V=$(curl -sf https://repo1.maven.org/maven2/com/qualcomm/qti/onnxruntime-android-qnn/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -1 | cut -d'>' -f2)
+      get com/qualcomm/qti/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.pom b.pom; grep -A4 "<dependency>" b.pom; get com/qualcomm/qti/onnxruntime-android-qnn/$V/onnxruntime-android-qnn-$V.aar b.aar; unzip -l b.aar
+      pip install -q onnx huggingface_hub
+      python3 - <<'P'
+      from huggingface_hub import HfApi,hf_hub_download
+      i=HfApi().model_info("abid1010/parakeet-ultra-onnx",files_metadata=True); print("REV",i.sha,i.card_data)
+      for f in i.siblings: print(f.rfilename,f.size,f.lfs.sha256 if f.lfs else None)
+      print(open(hf_hub_download("abid1010/parakeet-ultra-onnx","README.md",revision=i.sha)).read())
+      import onnx
+      m=onnx.load(hf_hub_download("abid1010/parakeet-ultra-onnx","npu/v73/model.onnx",revision=i.sha))
+      print(m)
+      for f in i.siblings:
+       if f.rfilename.endswith(".json") and (f.size or 0)<20000: print("==",f.rfilename); print(open(hf_hub_download("abid1010/parakeet-ultra-onnx",f.rfilename,revision=i.sha)).read())
+      P
