@@ -14,27 +14,7 @@ jobs:
   steps:
    - name: Fetch
      run: |
-      pip install -q huggingface_hub onnx onnxruntime
-      cat > /tmp/f.py <<'P'
-      from huggingface_hub import HfApi, hf_hub_download, snapshot_download
-      import os,shutil
-      R="6dc29320cd91b7f89552bd27cf2042faebc65f70"
-      for f in ["multitalker-parakeet-ultra/README.md","nemotron-3-diarization/README.md","nemotron-3-diarization/LICENSE","cohere-transcribe-2.0-nano/README.md"]:
-       print("=====",f); print(open(hf_hub_download("altunenes/parakeet-rs",f,revision=R)).read())
-      for f in HfApi().model_info("altunenes/parakeet-rs",revision=R,files_metadata=True).siblings:
-       if "cohere" in f.rfilename: print("  ",f.rfilename,f.size)
-      os.makedirs("/tmp/a",exist_ok=True)
-      for k in ("VAD","AED"):
-       for n in ("cmvn.ark","model.pth.tar"): shutil.copy(hf_hub_download("FireRedTeam/FireRedVAD",k+"/"+n,revision="7990aaccc6b7aec1e527743bd30201f2c4a03b8c"),f"/tmp/a/firered-{k}-{n}")
-      shutil.copy(hf_hub_download("altunenes/parakeet-rs","nemotron-3-diarization/nemotron3_diar_v3.onnx",revision=R),"/tmp/a/")
-      d=snapshot_download("altunenes/parakeet-rs",revision=R,allow_patterns=["multitalker-parakeet-ultra/*"],local_dir="/tmp/mt")+"/multitalker-parakeet-ultra"
-      for n in ("decoder_joint-model.onnx","vocab.txt"): shutil.copy(d+"/"+n,"/tmp/a/mt-ultra-"+n)
-      import onnx,collections
-      m=onnx.load(d+"/encoder-model.onnx",load_external_data=False)
-      print("IN",[(i.name,[x.dim_value or x.dim_param for x in i.type.tensor_type.shape.dim]) for i in m.graph.input]); print("OUT",[(i.name,[x.dim_value or x.dim_param for x in i.type.tensor_type.shape.dim]) for i in m.graph.output])
-      print(collections.Counter(n.op_type for n in m.graph.node).most_common(30)); print({k.key:k.value[:300] for k in m.metadata_props})
-      from onnxruntime.quantization import quantize_dynamic,QuantType
-      quantize_dynamic(d+"/encoder-model.onnx","/tmp/a/mt-ultra-encoder.int8.onnx",weight_type=QuantType.QInt8,per_channel=True,op_types_to_quantize=["MatMul"])
-      quantize_dynamic(d+"/decoder_joint-model.onnx","/tmp/a/mt-ultra-decoder_joint.int8.onnx",weight_type=QuantType.QInt8,op_types_to_quantize=["MatMul"])
-      P
-      python3 /tmp/f.py; ls -l /tmp/a; gh release upload lab-data /tmp/a/* --clobber -R "$GITHUB_REPOSITORY"
+      mkdir -p /tmp/a; cd /tmp/a
+      curl -sfLO https://huggingface.co/litert-community/parakeet-ultra/resolve/36d0fe9b069a7f205b6f08d4d9639ba67481abea/parakeet_ultra_encoder_30s_i8.tflite
+      echo "706675fdf2a128c62072f2db02bb70dec5c4ca1c48298e808f0b58fff2a2e5cd  parakeet_ultra_encoder_30s_i8.tflite" | sha256sum -c -
+      gh release upload lab-data /tmp/a/* --clobber -R "$GITHUB_REPOSITORY"
