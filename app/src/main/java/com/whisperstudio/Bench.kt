@@ -40,6 +40,9 @@ object Bench {
 
  fun start(context: Context, name: String) { loaded = true; source = name; mutable.value = emptyList(); save(context) }
 
+ /** Forgets the last test: its results, the name of its file and what was heard in it. */
+ fun clear(context: Context) { loaded = true; source = ""; mutable.value = emptyList(); file(context).delete() }
+
  fun add(context: Context, r: BenchResult) { mutable.value = mutable.value.filterNot { it.model == r.model } + r; save(context) }
 
  private fun save(context: Context) = runCatching {

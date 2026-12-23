@@ -77,4 +77,27 @@ class OverlapTest {
    assertEquals(0, open); assertEquals(1, r.places); assertEquals(1, reads); assertTrue(r.fixes.isEmpty())
   } finally { pcm.delete() }
  }
+
+ @Test fun `sound without lines is not searched, and one voice is not read`() {
+  val pcm = File.createTempFile("overlap", ".pcm"); try {
+   java.io.RandomAccessFile(pcm, "rw").use { it.setLength(300_000L * 16 * 4) }
+   val cues = listOf(cue(130_000, 133_000, "The only line."))
+   var asked = 0; var reads = 0
+   class F(val both: Int) : Overlap.Finder { override fun close() {}
+    override fun voices(samples: FloatArray) = ByteArray(samples.size / 160) { if (it < both) 3 else 1 }.also { asked++ } }
+   class R : Overlap.Reader { override fun close() {}; override fun read(samples: FloatArray, voices: ByteArray): List<Overlap.Word> { reads++; return emptyList() } }
+   Overlap.review(pcm, cues, 42, 2, { F(0) }, ::R, { 0L }, { false }) { _, _ -> }
+   assertTrue("$asked of 15 windows", asked in 1..2); assertEquals(0, reads)
+  } finally { pcm.delete() }
+  fun mask(second: Int) = ByteArray(300) { if (it < second) 3 else 1 }
+  assertFalse(Overlap.several(ByteArray(0))); assertFalse(Overlap.several(ByteArray(300) { 1 }))
+  assertFalse("0.4 s", Overlap.several(mask(40))); assertTrue("0.6 s", Overlap.several(mask(60)))
+ }
+
+ @Test fun `threads follow the cores the app may use now`() {
+  assertEquals(listOf(0, 1, 2, 5), Cpu.cores(" 0-2,5\n"))
+  val s23 = listOf(2016L, 2016, 2016, 2803, 2803, 2803, 2803, 3360).map { it * 1000 }
+  assertEquals(5, Cpu.fast(s23)); assertEquals(3, Cpu.fast(s23.take(4)).coerceAtMost(3)); assertEquals(3, Cpu.fast(s23.take(3)))
+  assertEquals(1, Cpu.fast(listOf(0L)))
+ }
 }

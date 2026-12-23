@@ -438,7 +438,7 @@ class TranscriptionService : Service() {
         val o = Sessions.state.value.options
         val base = if (speakersOnly) 10 else Sessions.state.value.progress
         val started = SystemClock.elapsedRealtime()
-        val turns = SpeechAi.diarize(this, pcm, o.speakerCount, o.speakerSplit, Cpu.threads(o.threads), cancelled::get) { p ->
+        val turns = SpeechAi.diarize(this, pcm, o.speakerCount, o.speakerSplit, Cpu.now(o.threads), cancelled::get) { p ->
             val elapsed = (SystemClock.elapsedRealtime() - started) / 1000
             val left = if (p in 5..99) elapsed * (100 - p) / p else -1
             report(base + (100 - base) * p / 100, "تمييز المتحدثين · $p%" + if (left >= 0) " · متبقٍ ${Models.duration(left)}" else "")
@@ -504,8 +504,8 @@ class TranscriptionService : Service() {
             val speech = when {
                 o.noise != 2 -> voice
                 // AI clean-up of one stretch: only that piece (unless the whole file is already cleaned).
-                region && !missedBatch && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.threads(o.threads))
-                else -> aiCleaned(voice, Cpu.threads(o.threads))
+                region && !missedBatch && cleanedFile(voice).length() != voice.length() -> regionClip(voice, ranges!!, Cpu.now(o.threads))
+                else -> aiCleaned(voice, Cpu.now(o.threads))
             }
             holesFound.clear()
 
@@ -702,7 +702,7 @@ class TranscriptionService : Service() {
         val measures=mutableListOf<String>()
         val uri=Uri.parse(session.uri)
         val voice=if(o.dialogue || AudioTracks.surround(this,uri)) dialogueAudio(uri,pcm) ?: pcm else pcm
-        val prepared=if(o.noise==2) regionClip(voice,longArrayOf(from,to),Cpu.threads(o.threads)) else voice
+        val prepared=if(o.noise==2) regionClip(voice,longArrayOf(from,to),Cpu.now(o.threads)) else voice
         val shift=offsetMs
         report(10, "تشخيص · كشف الكلام ومستوى الصوت")
         val detector = runCatching { provisionDetector() }.getOrDefault("")

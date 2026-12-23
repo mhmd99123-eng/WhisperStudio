@@ -2473,6 +2473,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    } else {
     OutlinedButton(enabled=!s.running,onClick={start(context,null,bench=true,benchmarkSuite=true)},modifier=Modifier.fillMaxWidth()) { Text("اختبار العينة المرجعية · الدقة والسرعة") }
     Button(enabled=!s.running && s.uri!=null,onClick={ start(context,null,bench=true) },modifier=Modifier.fillMaxWidth()) { Text(if(results.isEmpty()) "ابدأ الاختبار" else "أعد الاختبار") }
+    if(results.isNotEmpty()) TextButton(enabled=!s.running,onClick={ Bench.clear(context) },modifier=Modifier.fillMaxWidth()) { Text("مسح نتائج الاختبار") }
     if(s.uri==null) Hint("افتح ملف فيديو أو صوت في تبويب التفريغ أولاً.")
     else if(s.running) Hint("انتظر انتهاء العمل الجاري.")
    }

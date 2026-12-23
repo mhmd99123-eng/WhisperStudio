@@ -173,6 +173,11 @@ object Overlap {
   return if (fresh.isEmpty()) null else Fix(stretch.from, stretch.to, old, fresh)
  }
 
+ /** Two voices with half a second each, counted as the reader does (voices.h): with fewer it reads
+  * one voice only, and [fix] turns that down. */
+ fun several(mask: ByteArray): Boolean = (0 until 8).count { v ->
+  (mask.indices step 8).count { b -> (b until minOf(mask.size, b + 8)).any { mask[it].toInt() shr v and 1 == 1 } } * 80 >= 500 } >= 2
+
  // ------------------------------------------------------------ the pass
 
  class Report(val fixes: List<Fix>, val places: Int, val findMs: Long, val readMs: Long)
@@ -195,7 +200,9 @@ object Overlap {
    val found = ArrayList<Stretch>()
    progress(0, "أصوات متداخلة · بحث")
    finder().use { f ->
+    // Only where something is written: a new reading is taken only next to lines that are there.
     val parts = windows(total) { a, z -> var e = 0f; for (x in samples(a, z)) e += x * x; e }
+     .filter { (a, z) -> sorted.any { it.startMs < z / RATE + 500 && it.endMs > a / RATE - 500 } }
     for ((i, w) in parts.withIndex()) {
      check(); progress(i * 40 / parts.size, "أصوات متداخلة · بحث")
      found += places(f.voices(samples(w.first, w.second)), w.first / RATE)
@@ -209,7 +216,8 @@ object Overlap {
     val context = 1_500L
     val heard = ArrayList<Triple<Stretch, Long, ByteArray>>()
     finder().use { f -> for (s in todo) { check(); val a = (s.from - context).coerceAtLeast(0); heard += Triple(s, a, f.voices(samples(a * RATE, (s.to + context) * RATE))) } }
-    reader().use { r ->
+    heard.removeAll { !several(it.third) }
+    if (heard.isNotEmpty()) reader().use { r ->
      for ((i, h) in heard.withIndex()) {
       check(); progress(40 + i * 60 / heard.size, "أصوات متداخلة · ${i + 1}/${heard.size}")
       val (s, a, mask) = h

@@ -368,6 +368,12 @@ account, or audio upload. Internet is used only when downloading a model.
   - The whole app has not been timed on the phone yet.
   - 2.37.1 leaves out LiteRT's Google Play delivery, which had brought WorkManager and a
     start-at-boot permission along (2.37.0 was published with them for a few minutes).
+- **v2.37.2 the overlapping voices pass does not stall in the background**. On the user's phone it
+  took 8 minutes for 17 minutes of speech. ONNX Runtime's threads wait by spinning, and with fewer
+  cores than threads (an app in the background) they take the core from each other. Now they do not
+  spin, there are no more threads than fast cores at that moment, sound without lines is not
+  searched, and a place with one voice is not read. The other ONNX models get no more threads than
+  cores either. The speed test's old results can be cleared (*مسح نتائج الاختبار*).
 
 ## Use
 

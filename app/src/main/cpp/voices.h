@@ -10,6 +10,7 @@
 // ONNX Runtime comes from the library sherpa-onnx already ships in the app (opened by name, so
 // nothing is linked twice); the headers are of the same version.
 #include "dsp.h"
+#include "cpu_cores.h"
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
 #include <dlfcn.h>
@@ -93,9 +94,13 @@ private:
     std::array<float, kWindow> hann_{};
 };
 
+// Android gives an app in the background fewer cores. ONNX Runtime's threads wait for each other by
+// spinning: with more threads than cores that takes the core from the thread they wait for, and the
+// pass was measured 4 to 9 times slower. So no spinning, and no more threads than fast cores now.
 inline Ort::Session session(const std::string &path, int threads) {
     Ort::SessionOptions o;
     o.SetIntraOpNumThreads(std::max(1, threads));
+    o.AddConfigEntry("session.intra_op.allow_spinning", "0");
     o.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     return Ort::Session(environment(), path.c_str(), o);
 }
@@ -107,11 +112,13 @@ template <typename T> Ort::Value tensor(T *data, std::size_t count, const std::v
 
 class Detector {
 public:
-    Detector(const std::string &folder, int threads) : session_(session(folder + "/voices.int8.onnx", threads)), mel_(true) {}
+    Detector(const std::string &folder, int threads) : path_(folder + "/voices.int8.onnx"), most_(threads), threads_(std::min(threads, fast_cores())), session_(session(path_, threads_)), mel_(true) {}
     // One bit per voice for every 10 ms of [x, x+n) (at most 30 s).
     std::vector<std::uint8_t> run(const float *x, std::size_t n) {
         const std::size_t frames = n / kStep;
         if (!frames) return {};
+        // The app may have gone to the background, or come back, since the session was made.
+        if (++runs_ % 8 == 0) if (const int now = std::min(most_, fast_cores()); now != threads_) { session_ = session(path_, now); threads_ = now; }
         auto mel = mel_(x, n);
         const std::size_t padded = (frames + kSubsampling - 1) / kSubsampling * kSubsampling;
         mel.resize(padded * kMels, 0.f);
@@ -126,6 +133,8 @@ public:
         return mask;
     }
 private:
+    std::string path_;
+    int most_, threads_, runs_ = 0;
     Ort::Session session_;
     Mel mel_;
 };
@@ -135,7 +144,7 @@ struct Word { int voice; long long start, end; float sure; std::string text; }; 
 class Reader {
 public:
     Reader(const std::string &folder, int threads)
-        : encoder_(session(folder + "/encoder.int8.onnx", threads)), decoder_(session(folder + "/decoder_joint.onnx", 1)), mel_(false) {
+        : encoder_(session(folder + "/encoder.int8.onnx", std::min(threads, fast_cores()))), decoder_(session(folder + "/decoder_joint.onnx", 1)), mel_(false) {
         std::ifstream in(folder + "/vocab.txt");
         for (std::string line; std::getline(in, line);) { const auto cut = line.rfind(' '); if (cut != std::string::npos) vocabulary_.push_back(line.substr(0, cut)); }
         if (vocabulary_.size() < 2) throw std::runtime_error("vocab.txt");

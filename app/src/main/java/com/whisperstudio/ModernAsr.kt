@@ -107,7 +107,7 @@ internal object ModernAsr {
   val captured=if(trace!=null) java.io.ByteArrayOutputStream() else null
   val loading=SystemClock.elapsedRealtime()
   callback.onProgress(5,"تحميل النموذج · ${Models.label(model.name)}")
-  open(model,Cpu.threads(threads).coerceIn(1,8),language=language).use { reader ->
+  open(model,Cpu.now(threads).coerceIn(1,8),language=language).use { reader ->
    started=SystemClock.elapsedRealtime() // the time limit is for reading, not for loading
    notes.appendLine("تحميل النموذج · ${SystemClock.elapsedRealtime()-loading} ms")
    RandomAccessFile(pcm,"r").use { file ->

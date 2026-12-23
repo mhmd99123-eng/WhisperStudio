@@ -204,3 +204,21 @@ that of 2.35.1 on the 183 s clip. An encoder that stops after 0 or 5 windows: th
 CPU with all its lines.
 
 Not verified: the app's own run on the phone (time, memory, and behaviour in the background).
+
+## 2.37.1 on the user's phone, and 2.37.2
+
+2026-12-23, Galaxy S23 Ultra, 2.37.1, 17 minutes of speech: NPU 419 windows at 332 ms (139 s);
+overlapping voices 5 min to search and 3 min to read (21 places, 11 rewritten); peak memory 1.3 GB.
+
+The same two models on a 4-core Neoverse-N2 (GitHub's ARM runner), ONNX Runtime 1.28.0, ms for 20 s
+of sound. "Slow": two of the four cores shared with four busy programs each.
+
+| Threads | Search, free | Search, slow | Read, free | Read, slow |
+| --- | ---: | ---: | ---: | ---: |
+| 4, spinning (before) | 125 | 1097 | 688 | 2653 |
+| 5, spinning (before) | 355 | 1044 | 1457 | 3713 |
+| 4, not spinning | 144 | 251 | 709 | 1343 |
+| 5, not spinning | 183 | 273 | 993 | 1524 |
+
+The 12 overlap recordings give the same text to the letter as 2.36.0 did. The new times on the phone
+are not measured yet.

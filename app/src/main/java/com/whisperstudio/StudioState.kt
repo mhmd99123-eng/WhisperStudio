@@ -704,6 +704,22 @@ object Cpu {
   count.coerceIn(2, 8)
  }
  fun threads(option: Int) = if (option in 1..8) option else performanceCores
+ /** [threads], but no more than the fast cores the app may use at this moment: Android takes cores
+  * from an app in the background, and ONNX Runtime's threads then fight over what is left. The
+  * whisper engine sees to that itself, window by window (cpu_cores.h). */
+ fun now(option: Int): Int {
+  val allowed = runCatching { File("/proc/self/status").useLines { l -> cores(l.first { it.startsWith("Cpus_allowed_list") }.substringAfter(':')) } }.getOrNull()
+  if (allowed.isNullOrEmpty()) return threads(option)
+  val freqs = allowed.map { cpu -> runCatching { File("/sys/devices/system/cpu/cpu$cpu/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrDefault(0L) }
+  return minOf(threads(option), fast(freqs))
+ }
+ /** "0-2,5" → 0, 1, 2, 5. */
+ internal fun cores(list: String) = list.trim().split(',').filter { it.isNotBlank() }.flatMap { r -> val a = r.substringBefore('-').trim().toInt(); a..r.substringAfter('-').trim().toInt() }
+ internal fun fast(freqs: List<Long>): Int {
+  val top = freqs.max(); if (top <= 0) return (freqs.size - 1).coerceIn(1, 6)
+  val fast = freqs.count { it * 10 >= top * 7 }
+  return if (fast < 2) (freqs.size - 1).coerceIn(1, 4) else fast.coerceAtMost(8)
+ }
 }
 
 object NativeEngine {
