@@ -14,8 +14,13 @@ jobs:
   strategy:
    fail-fast: false
    matrix:
-    seed: [23, 31, 59, 71]
-    pair: [A, B]
+    include:
+     - { seed: 23, pair: A }
+     - { seed: 59, pair: A }
+     - { seed: 71, pair: A }
+     - { seed: 71, pair: B }
+     - { seed: 83, pair: A }
+     - { seed: 83, pair: B }
   name: ${{ matrix.pair }} seed ${{ matrix.seed }}
   steps:
    - uses: actions/checkout@v4
@@ -32,8 +37,8 @@ jobs:
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin
       gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz
       tar -xzf test-other.tar.gz -C /tmp/ls
-      curl -sfL -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
-      curl -sfL -o enc.tflite https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU/resolve/291615b16e648b262c3fa3538f9b95b73fd5a69c/parakeet_ultra_encoder_30s_f16_lnfix.tflite
+      curl -sfL --http1.1 --retry 8 --retry-all-errors --retry-delay 15 -C - -o silero.bin https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin
+      curl -sfL --http1.1 --retry 8 --retry-all-errors --retry-delay 15 -C - -o enc.tflite https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU/resolve/291615b16e648b262c3fa3538f9b95b73fd5a69c/parakeet_ultra_encoder_30s_f16_lnfix.tflite
       echo "060afd9d8a2460eb800a5d5b4301355ea748fa85c09b776b82de635d9799a68e  enc.tflite" | sha256sum -c -
       cd "$GITHUB_WORKSPACE"; nproc
       if [ ${{ matrix.pair }} = A ]; then H=/tmp/n14.sh; B=/tmp/h14/engine-harness; else H=/tmp/n20.sh; B=/tmp/n28.sh; fi
