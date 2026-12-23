@@ -12,7 +12,8 @@ jobs:
   steps:
    - uses: actions/setup-python@v5
      with: { python-version: '3.12' }
-   - run: |
+   - shell: bash {0}
+     run: |
       for a in com/microsoft/onnxruntime/onnxruntime-android-qnn com/microsoft/onnxruntime/onnxruntime-android com/qualcomm/qti/onnxruntime-android-qnn com/qualcomm/qti/qnn-runtime; do echo "== $a"; curl -sf https://repo1.maven.org/maven2/$a/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -8; done
       get() { curl -sf "https://repo1.maven.org/maven2/$1" -o "$2" && ls -l "$2"; }
       V=$(curl -sf https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/maven-metadata.xml | grep -oE "<version>[^<]*" | tail -1 | cut -d'>' -f2)
