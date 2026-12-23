@@ -27,5 +27,8 @@ target_include_directories(engine-harness PRIVATE "${ENGINE_DIR}" ${JNI_INCLUDE_
 # Experiments: extra definitions, e.g. -DENGINE_DEFS="STUDIO_WINDOW_MAX_S=60" (engine.cpp knobs).
 set(ENGINE_DEFS "" CACHE STRING "extra engine definitions for experiments")
 target_compile_definitions(engine-harness PRIVATE NDEBUG WS_HARNESS ${ENGINE_DEFS})
+if(EXISTS "${ENGINE_DIR}/voice_net.bin")
+  target_compile_definitions(engine-harness PRIVATE STUDIO_VOICE_NET="${ENGINE_DIR}/voice_net.bin")
+endif()
 target_compile_options(engine-harness PRIVATE -O3)
 target_link_libraries(engine-harness PRIVATE whisper parakeet m pthread)

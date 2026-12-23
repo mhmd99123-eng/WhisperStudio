@@ -11,6 +11,7 @@
 #include "cpu_cores.h"
 #include "cue_layout.h"
 #include "dsp.h"
+#include "voice_net.h"
 #include <whisper.h>
 #include <parakeet.h>
 #include <ggml-backend.h>
@@ -28,6 +29,15 @@
 #include <vector>
 #include <set>
 #include <map>
+
+// The voice network's weights (voice_net.h), linked in as they are.
+#ifdef STUDIO_VOICE_NET
+__asm__(".section .rodata\n.balign 16\n.global studio_voice_net\n.hidden studio_voice_net\nstudio_voice_net:\n.incbin \"" STUDIO_VOICE_NET "\"\n.global studio_voice_net_end\n.hidden studio_voice_net_end\nstudio_voice_net_end:\n.byte 0\n.text\n");
+extern "C" __attribute__((visibility("hidden"))) const unsigned char studio_voice_net[], studio_voice_net_end[];
+static const unsigned char *const kVoiceNet = studio_voice_net, *const kVoiceNetEnd = studio_voice_net_end;
+#else
+static const unsigned char *const kVoiceNet = nullptr, *const kVoiceNetEnd = nullptr;
+#endif
 #include <stdexcept>
 
 namespace {
@@ -765,14 +775,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    auto read = wordSpans;
    for (auto &w : read) { w.start = w.start > margin ? w.start - margin : 0; w.end += margin; }
    read = studio::merge_ranges(std::move(read), 0);
-   std::vector<std::pair<float, studio::SpeechWindow>> ranked;
+   // Two kinds of evidence: the voice network's 10 ms probabilities, which find whispers and
+   // quiet voices under music, and for a voice buried so deep that it hears nothing, talk-like
+   // movement (studio::voice_score), which is weaker and gets the smaller share of the time.
+   const studio::VoiceNet net(kVoiceNet, static_cast<size_t>(kVoiceNetEnd - kVoiceNet));
+   static const float heardMin = studio::tuned("NET_MIN", 0.30f), movesMin = studio::tuned("MOVE_MIN", 0.10f), movesShare = studio::tuned("MOVE_SHARE", 0.5f);
+   std::vector<std::pair<float, studio::SpeechWindow>> heard, moving;
    auto chunks = [&](size_t a, size_t z) {
+    if (z < a + 9600 || cancelled) return;
+    // A second of sound on each side: the network judges the edges in context.
+    const size_t from = a > 16000 ? a - 16000 : 0, to = std::min(total, z + 16000);
+    const std::vector<float> voice = net.run(audio.data + from, to - from, threadCount(), cancelled);
+    std::vector<double> sum(voice.size() + 1, 0.0);
+    for (size_t i = 0; i < voice.size(); ++i) sum[i + 1] = sum[i] + voice[i];
     while (a + 9600 <= z && !cancelled) {
      size_t end = std::min(z, a + size_t(8 * 16000));
      if (end < z) { const size_t cut = studio::quietest_point(audio.data, end - 3 * 16000, end); if (cut > a + 16000) end = cut; }
      if (studio::rms(audio.data, a, end) > 0.0004f) {
-      const float score = studio::voice_score(audio.data + a, end - a);
-      if (score >= 0.10f) ranked.push_back({score, {a, end, true}}); // steady noise, wind, rain: below
+      // Its likeliest second: a short whisper in a long pause counts as much as a long one.
+      const size_t first = (a - from) / studio::VoiceNet::kHop, last = std::min(voice.size(), (end - from) / studio::VoiceNet::kHop);
+      const size_t second = std::min<size_t>(100, last > first ? last - first : 0);
+      double best = 0;
+      for (size_t i = first; second && i + second <= last; i += 5) best = std::max(best, (sum[i + second] - sum[i]) / static_cast<double>(second));
+      if (best >= heardMin) heard.push_back({static_cast<float>(best), {a, end, true}});
+      else if (const float score = studio::voice_score(audio.data + a, end - a); score >= movesMin) moving.push_back({score, {a, end, true}}); // steady noise, wind, rain: below
      }
      a = end;
     }
@@ -780,11 +806,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    size_t cursor = from;
    for (const auto &w : read) { if (w.start > cursor) chunks(cursor, std::min(w.start, total)); cursor = std::max(cursor, w.end); }
    chunks(cursor, total);
-   std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &c) { return a.first > c.first; });
    const size_t cap = std::max<size_t>(60 * 16000, speechSamples / 4);
    std::vector<studio::SpeechWindow> chosen; size_t planned = 0;
-   for (const auto &[_, w] : ranked) { if (planned >= cap) break; chosen.push_back(w); planned += w.end - w.start; }
+   const auto take = [&](std::vector<std::pair<float, studio::SpeechWindow>> &from, size_t limit) {
+    std::sort(from.begin(), from.end(), [](const auto &a, const auto &c) { return a.first > c.first; });
+    for (const auto &[_, w] : from) { if (planned >= limit) break; chosen.push_back(w); planned += w.end - w.start; }
+   };
+   take(heard, cap); take(moving, std::min(cap, planned + static_cast<size_t>(movesShare * static_cast<float>(cap))));
    std::sort(chosen.begin(), chosen.end(), [](const auto &a, const auto &c) { return a.start < c.start; });
+#ifdef WS_HARNESS
+   if (std::getenv("LOOK")) for (auto &w : chosen) std::fprintf(stderr, "look %.1f-%.1f\n", w.start / 16000.0, w.end / 16000.0);
+#endif
    b.last_text.clear(); b.repeats = 0; b.rescue = b.lookingHard = true;
    b.mainCovered = studio::merge_ranges(wordSpans, 0);
    size_t index = 0;

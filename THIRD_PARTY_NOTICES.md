@@ -82,6 +82,10 @@ Timing references are clip speech boundaries in milliseconds, not hand-aligned w
 - Qwen3-ASR 0.6B INT8 is the Sherpa-ONNX packaging of the Qwen3-ASR conversion. It is an
   optional checksum-verified download.
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+- FireRedVAD (speech detection for quiet lines) — Apache-2.0, Copyright 2026 Xiaohongshu.
+  `app/src/main/cpp/voice_net.bin` holds the weights of its non-streaming VAD checkpoint, re-ordered
+  by `tools/voice_net.py`; `voice_net.h` is this project's own implementation of the network.
+  https://github.com/FireRedTeam/FireRedVAD
 - Cohere Transcribe 2 Nano INT8 is the sherpa-onnx packaging of Cohere's speech model,
   Apache-2.0. It is an optional checksum-verified download.
   https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
