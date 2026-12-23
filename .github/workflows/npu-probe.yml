@@ -14,6 +14,20 @@ jobs:
      with: { python-version: '3.12' }
    - shell: bash {0}
      run: |
-      G=https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert
-      for p in litert litert-api litert-npu-runtime-qualcomm; do curl -sL $G/$p/2.3.0/$p-2.3.0.aar -o $p.aar; echo "=== $p"; unzip -l $p.aar | grep -E "so|jar"; unzip -p $p.aar AndroidManifest.xml; unzip -qo $p.aar classes.jar -d $p; done
-      for p in litert litert-api litert-npu-runtime-qualcomm; do for c in $(unzip -l $p/classes.jar | grep -oE "[A-Za-z/$]+\.class" | grep -E "litert/(CompiledModel|Environment|Accelerator|TensorBuffer|BuiltinNpu|NpuAccel|NpuCompat|LiteRtException|Model)" ); do javap -cp litert/classes.jar:litert-api/classes.jar:litert-npu-runtime-qualcomm/classes.jar -public "$(echo ${c%.class} | tr / .)"; done; done
+      pip install -q huggingface_hub ai-edge-litert==2.3.0 numpy
+      python3 - <<'P'
+      from huggingface_hub import hf_hub_download as g
+      from ai_edge_litert.interpreter import Interpreter
+      L=("litert-community/parakeet-ultra","36d0fe9b069a7f205b6f08d4d9639ba67481abea")
+      for r,v,f in ((*L,"parakeet_ultra_mel_30s.tflite"),(*L,"parakeet_ultra_decoder_i8.tflite"),(*L,"parakeet_ultra_encoder_30s_i8.tflite")):
+       i=Interpreter(g(r,f,revision=v)); print("SIG",f,i.get_signature_list())
+       for k in i.get_signature_list():
+        s=i.get_signature_runner(k)
+        for n,d in list(s.get_input_details().items())+[("->"+a,b) for a,b in s.get_output_details().items()]: print("SIG   ",k,n,d["shape"],d["dtype"].__name__)
+      import struct
+      f=g("timmyboy26/parakeet-ultra-LiteRT-NPU","parakeet_ultra_encoder_30s_f16_Qualcomm_SM8550.tflite",revision="291615b16e648b262c3fa3538f9b95b73fd5a69c")
+      try:
+       i=Interpreter(f)
+       print("SIG npu",i.get_signature_list(),[(d["name"],d["shape"],d["dtype"].__name__) for d in i.get_input_details()+i.get_output_details()])
+      except Exception as e: print("SIG npu",e)
+      P
