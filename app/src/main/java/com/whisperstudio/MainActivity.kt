@@ -370,8 +370,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   dismissButton = { TextButton(onClick = { (crashContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Diagnosis", text))
    Toast.makeText(crashContext, "نُسخت النتيجة", Toast.LENGTH_SHORT).show() }) { Text("نسخ") } }) }
  if(help) AlertDialog(onDismissRequest={help=false},title={Text("طريقة الاستخدام")},text={ Column(Modifier.verticalScroll(rememberScrollState())) { Guide() } },confirmButton={TextButton(onClick={help=false}){Text("تمام")}})
- // First launch with nothing installed: start where the user has to begin.
- LaunchedEffect(Unit) { if(s.uri==null && s.selectedModel.isBlank() && Models.files.value.isEmpty()) tab=Tab.Models }
+
 }
 
 // ───────────────────────── Transcribe ─────────────────────────
@@ -399,13 +398,15 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   }
  }
  val job by Burns.state.collectAsStateWithLifecycle()
+ val installedModels by Models.files.collectAsStateWithLifecycle()
+ val needsModel = s.selectedModel.isBlank() || s.selectedModel !in installedModels
+ var moreAudio by rememberSaveable { mutableStateOf(false) }
  val problem = startProblem(s)
  val limit = if(s.options.maxChars>0) s.options.maxChars else 42
  val lines = s.options.lines
  val hasLong = !s.running && s.cues.any { c -> c.text.lines().size > lines || c.text.lines().any { it.codePointCount(0,it.length) > limit } }
  Column(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Spacer(Modifier.height(2.dp))
-  BatteryBanner()
   // File, model and audio setup fold away once there is a transcript, so the cues get the screen.
   val hasCues = s.cues.isNotEmpty()
   var setup by rememberSaveable(s.project) { mutableStateOf(!hasCues) }
@@ -414,18 +415,18 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   // The settings scroll inside the space left; the start button below them always shows.
   if (setupShown) Column(Modifier.weight(1f, fill = false),verticalArrangement=Arrangement.spacedBy(10.dp)) {
   Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-  // File
-  Card(Modifier.fillMaxWidth()) {
-   Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-    Column(Modifier.weight(1f)) {
-     Text("الملف",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-     Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+  Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceVariant)) {
+   Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text(if(s.uri==null) "تفريغ جديد" else s.name,style=MaterialTheme.typography.titleMedium,
+      maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+     TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("مشاريعي") }
+     if(s.uri!=null) IconButton(enabled=!s.running,onClick={ if(!Sessions.closeProject()) Toast.makeText(context,"انتظر انتهاء العمل الجاري",Toast.LENGTH_SHORT).show() }) {
+      Icon(Icons.Filled.Close,contentDescription="إغلاق المشروع") }
     }
-    TextButton(enabled=!s.running,onClick={ showProjects=true }) { Text("المشاريع") }
-    FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) }) { Text(if(s.uri==null) "اختيار ملف" else "ملف جديد") }
-    // Close: nothing open (the player too); the project stays in «المشاريع».
-    if(s.uri!=null) IconButton(enabled=!s.running,onClick={ if(!Sessions.closeProject()) Toast.makeText(context,"انتظر انتهاء العمل الجاري",Toast.LENGTH_SHORT).show() }) {
-     Icon(Icons.Filled.Close,contentDescription="إغلاق المشروع") }
+    FilledTonalButton(enabled=!s.running,onClick={ picker.launch(arrayOf("video/*","audio/*")) },modifier=Modifier.fillMaxWidth()) {
+     Text(if(s.uri==null) "اختر فيديو أو صوت" else "فتح ملف جديد")
+    }
    }
   }
   s.uri?.let { source ->
@@ -442,13 +443,34 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   }
   // Several files at once: picked here, transcribed one after another.
   val queueShown = s.queue.isNotEmpty() || s.queueActive || s.queueDone.isNotEmpty()
-  if(!queueShown) OutlinedButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) },modifier=Modifier.fillMaxWidth()) { Text("تفريغ عدة فيديوهات") }
-  // Current setup, one tap to change it
-  Row(horizontalArrangement=Arrangement.spacedBy(6.dp),modifier=Modifier.fillMaxWidth()) {
-   AssistChip(onClick=if(s.selectedModel.isBlank()) onModels else onSettings,label={Text(if(s.selectedModel.isBlank()) "بدون نموذج" else Models.shortLabel(s.selectedModel),maxLines=1,overflow=TextOverflow.Ellipsis,style=LocalTextStyle.current.copy(textDirection=TextDirection.Ltr))},modifier=Modifier.weight(1.5f))
-   AssistChip(onClick=onSettings,label={Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else ""),maxLines=1,overflow=TextOverflow.Ellipsis)},modifier=Modifier.weight(1f))
-   AssistChip(onClick=onSettings,label={Text(qualityName(s.options.quality),maxLines=1)},modifier=Modifier.weight(.8f))
+  Card(Modifier.fillMaxWidth()) {
+   Column(Modifier.padding(horizontal=14.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Column(Modifier.weight(1f)) {
+      Text("نموذج التفريغ",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+      Text(if(needsModel) "اختر نموذجاً أولاً" else Models.shortLabel(s.selectedModel),style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+     }
+     TextButton(onClick=onModels) { Text(if(needsModel) "النماذج" else "تغيير") }
+    }
+    HorizontalDivider()
+    Row(verticalAlignment=Alignment.CenterVertically) {
+     Text("لغة التسجيل",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+     TextButton(onClick=onSettings) { Text(languageName(s.options.language)+(if(s.options.translate) " ← EN" else "")) }
+    }
+    Text("جودة التفريغ",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+     listOf("سريع","متوازن","أعلى دقة").forEachIndexed { q,title ->
+      FilterChip(selected=s.options.quality==q,enabled=!s.running,onClick={
+       Sessions.update { st -> st.copy(options=st.options.copy(quality=q,gapFill=q>0,secondPass=q>0,deepRecovery=st.options.deepRecovery && q>0)) }
+      },label={ Text(title) })
+     }
+    }
+    if(Models.isParakeet(s.selectedModel)) Toggle("استعادة الكلمات القصيرة","يفحص الفجوات بدقة أعلى ويستغرق وقتاً أطول.",s.options.deepRecovery && s.options.gapFill && s.options.secondPass && s.options.vad && s.options.recoverySeconds>0 && s.options.quality>0,!s.running) { v ->
+     Sessions.update { st -> st.copy(options=if(v) st.options.copy(deepRecovery=true,quality=2,vad=true,gapFill=true,secondPass=true,recoverySeconds=maxOf(20,st.options.recoverySeconds)) else st.options.copy(deepRecovery=false)) }
+    }
+   }
   }
+  if(!queueShown) TextButton(enabled=!s.running,onClick={ queuePicker.launch(arrayOf("video/*","audio/*")) },modifier=Modifier.fillMaxWidth()) { Text("اختيار عدة ملفات") }
   // Queue: several files transcribed one after another (each becomes a project), with the state
   // of each: done (tap to open), the one running, the ones waiting.
   if(queueShown) Card(Modifier.fillMaxWidth()) {
@@ -477,8 +499,11 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   if(job.running) Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
    Text(job.message,style=MaterialTheme.typography.bodySmall); LinearProgressIndicator(progress={job.progress/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
   } }
-  // Audio preparation before recognition
-  Column {
+  OutlinedButton(onClick={moreAudio=!moreAudio},modifier=Modifier.fillMaxWidth()) {
+   Text(if(moreAudio) "إخفاء خيارات الصوت" else "تحسين الصوت والمراجعة ▾")
+  }
+  if(moreAudio) Column {
+   TextButton(onClick=onSettings) { Text("كل إعدادات التفريغ") }
    Row(verticalAlignment=Alignment.CenterVertically) {
     Text("تحسين الصوت قبل التفريغ",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.weight(1f))
     var presetMenu by remember { mutableStateOf(false) }
@@ -516,16 +541,21 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     Folded(GAP_HINT,Modifier.padding(start=8.dp).weight(1f))
    }
   }
+  BatteryBanner()
   }
   // Action
-  if(!s.running) {
+  if(!s.running && needsModel) {
+   Button(onClick=onModels,modifier=Modifier.fillMaxWidth().height(52.dp)) {
+    Text(if(installedModels.isEmpty()) "تنزيل نموذج أو استيراده" else "اختيار نموذج مثبت")
+   }
+  } else if(!s.running && s.uri!=null) {
    val resume = s.resumeMs?.takeIf { s.cues.isNotEmpty() }
    if(resume!=null) {
     Button(enabled=problem==null,onClick={ start(context,permission,resume=true) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("متابعة من ${Srt.time(resume)}",style=MaterialTheme.typography.titleMedium) }
     OutlinedButton(enabled=problem==null,onClick={ confirmStart=true },modifier=Modifier.fillMaxWidth()) { Text("ابدأ من البداية") }
    } else Button(enabled=problem==null,onClick={ if(s.cues.isNotEmpty()) confirmStart=true else start(context,permission) },modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ابدأ التفريغ",style=MaterialTheme.typography.titleMedium) }
-   Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-   if(s.selectedModel.isBlank()) TextButton(onClick=onModels) { Text("تنزيل نموذج ←") }
+   if(s.uri!=null) Text(problem ?: s.status,style=MaterialTheme.typography.bodySmall,color=if(problem!=null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+
   }
   }
   if (hasCues || s.running) {
@@ -552,14 +582,17 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     }
    }
   }
-  s.report?.let { report -> if(!s.running) Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) {
-   Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top) {
-    Column(Modifier.weight(1f)) { Text(if(report.startsWith("تشخيص")) "تقرير التشخيص" else "تقرير الجودة",style=MaterialTheme.typography.titleSmall); Text(report,style=MaterialTheme.typography.bodySmall) }
-    Column {
+  var reportOpen by remember(s.report) { mutableStateOf(false) }
+  s.report?.let { report -> if(!s.running) {
+   val heading=if(report.startsWith("تشخيص")) "تقرير التشخيص" else "تقرير الجودة"
+   TextButton(onClick={reportOpen=true},modifier=Modifier.fillMaxWidth()) { Text("عرض $heading") }
+   if(reportOpen) AlertDialog(onDismissRequest={reportOpen=false},title={Text(heading)},
+    text={Text(report,modifier=Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodyMedium)},
+    confirmButton={TextButton(onClick={reportOpen=false}) { Text("تم") }},
+    dismissButton={ Row {
      TextButton(onClick={ (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Report",report)); Toast.makeText(context,"نُسخ",Toast.LENGTH_SHORT).show() }) { Text("نسخ") }
-     TextButton(onClick={ Sessions.update { it.copy(report=null) } }) { Text("إخفاء") }
-    }
-   }
+     TextButton(onClick={reportOpen=false; Sessions.update { it.copy(report=null) }}) { Text("إخفاء") }
+    } })
   } }
   // Results
   val assistantNow by Assistant.state.collectAsStateWithLifecycle()
@@ -603,7 +636,11 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     }.onFailure { Toast.makeText(context,"تعذّر الحفظ: ${it.message}",Toast.LENGTH_LONG).show() }
    }
   }
-  Row(verticalAlignment=Alignment.CenterVertically) {
+  if(hasCues && !s.running && !setupShown) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+   Button(enabled=!exporting,onClick={save(ExportFormat.Srt,false)},modifier=Modifier.weight(1f)) { Text("حفظ SRT") }
+   OutlinedButton(enabled=!exporting,onClick={save(ExportFormat.Srt,true)},modifier=Modifier.weight(1f)) { Text("مشاركة SRT") }
+  }
+  if(hasCues) Row(verticalAlignment=Alignment.CenterVertically) {
    Text("المقاطع · ${s.cues.size}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
    if(!s.running && (s.canUndo || s.canRedo)) {
     TextButton(enabled=s.canUndo,onClick={Sessions.undo()},contentPadding=PaddingValues(horizontal=6.dp)) { Text("↶",style=MaterialTheme.typography.titleMedium) }
@@ -612,7 +649,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
    if(s.cues.isNotEmpty()) IconButton(onClick={ searching=!searching; if(!searching) query="" }) {
     Icon(if(searching) Icons.Filled.Close else Icons.Filled.Search,contentDescription=if(searching) "إغلاق البحث" else "بحث") }
    if(!s.running && s.cues.isNotEmpty()) Box {
-    TextButton(enabled=!exporting,onClick={exportMenu=true},contentPadding=PaddingValues(horizontal=8.dp)) { Text("حفظ ▾") }
+    TextButton(enabled=!exporting,onClick={exportMenu=true},contentPadding=PaddingValues(horizontal=8.dp)) { Text("المزيد ▾") }
     DropdownMenu(expanded=exportMenu,onDismissRequest={exportMenu=false}) {
      ExportFormat.entries.forEach { f -> DropdownMenuItem(text={Text("حفظ ${f.label}")},onClick={ exportMenu=false; save(f,false) }) }
      HorizontalDivider()
@@ -676,8 +713,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   if(hasLong) OutlinedButton(onClick={ val added=Sessions.splitLong(limit,lines); Toast.makeText(context,"أُعيد ترتيب الأسطر · +$added مقطع",Toast.LENGTH_SHORT).show() },modifier=Modifier.fillMaxWidth()) {
    Text("ترتيب الجمل الطويلة (${if(lines==2) "سطران" else "سطر"} × $limit حرف)")
   }
-  if(s.cues.isEmpty() && !s.running) Card(Modifier.fillMaxWidth().weight(1f)) { Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) { Guide() } }
-  else CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,aiOnly=corrected,readingOnly=reading,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
+  if(hasCues) CueList(s,Modifier.weight(1f),editable=true,query=if(searching) query.trim() else "",reviewOnly=reviewing,overlapOnly=overlaps,aiOnly=corrected,readingOnly=reading,onSelect=onPlayCue,onRefine={ refineFor=listOf(it) })
  }
  if(confirmStart) AlertDialog(onDismissRequest={confirmStart=false},title={Text("استبدال الترجمة الحالية؟")},text={Text("احفظ ملف SRT أولاً إن أردت الاحتفاظ بتعديلاتك.")},confirmButton={TextButton(onClick={confirmStart=false;start(context,permission)}){Text("تفريغ من جديد")}},dismissButton={TextButton(onClick={confirmStart=false}){Text("إبقاء التعديلات")}})
  if(showProjects) ProjectsDialog(s,onDismiss={showProjects=false},onNew={ showProjects=false; picker.launch(arrayOf("video/*","audio/*")) })
@@ -2369,11 +2405,15 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  LazyColumn(modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(vertical=12.dp)) {
   item { BatteryBanner() }
   item {
-   Text("للعربي على S23 Ultra: ابدأ بـ Small للسرعة، أو Large v3 Turbo للدقة. للروسي: Turbo أو النموذج المخصص للروسية.",style=MaterialTheme.typography.bodyMedium)
+   Text("للإنجليزي جرّب Parakeet Ultra. للعربي اختر Small للسرعة أو Large v3 Turbo للدقة. بعد الاختيار ارجع إلى «تفريغ». للروسي يتوفر Turbo ونموذج مخصص.",style=MaterialTheme.typography.bodyMedium)
    Spacer(Modifier.height(6.dp))
    OutlinedButton(onClick={importer.launch(arrayOf("application/octet-stream","*/*"))}){Text("استيراد نموذج .bin أو .gguf من الجهاز")}
   }
-  if(files.isNotEmpty()) item(key="bench") { SpeedTest(s) }
+  if(files.isNotEmpty()) item(key="bench") {
+   var benchOpen by rememberSaveable { mutableStateOf(false) }
+   TextButton(onClick={benchOpen=!benchOpen}) { Text(if(benchOpen) "إخفاء اختبار السرعة" else "اختبار سرعة النماذج ▾") }
+   if(benchOpen || s.running) SpeedTest(s)
+  }
   ModelGroup.entries.forEach { group ->
    // The context assistant is retired from the menus; an installed one stays listed so it can be deleted.
    val inGroup = specs.filter { it.group == group && (group != ModelGroup.Assistant || it.file in assistants) }
