@@ -337,8 +337,8 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
   topBar={
    Surface { Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {
-     Text("WhisperStudio",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-     Text(tab.label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary)
+     Text("WhisperStudio Lab",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+     Text(if(s.options.deepRecovery && Models.isParakeet(s.selectedModel)) "${tab.label} · استعادة موسّعة" else tab.label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.secondary)
     }
     if(s.running) Text("${s.progress}%",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
     TextButton(onClick={help=true}) { Text("التعليمات") }
@@ -599,7 +599,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
     exporting=false
     result.onSuccess { (name,uri) ->
      if(share) context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(format.mime).putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"مشاركة الترجمة"))
-     else Toast.makeText(context,"حُفظ في التنزيلات/WhisperStudio: $name",Toast.LENGTH_LONG).show()
+     else Toast.makeText(context,"حُفظ في التنزيلات/WhisperStudioLab: $name",Toast.LENGTH_LONG).show()
     }.onFailure { Toast.makeText(context,"تعذّر الحفظ: ${it.message}",Toast.LENGTH_LONG).show() }
    }
   }
@@ -755,7 +755,7 @@ private fun export(context: Context,cues: List<Cue>,source: String,format: Expor
  val name="$base-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.${format.extension}"
  val resolver=context.contentResolver
  val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
-  put(MediaStore.Downloads.DISPLAY_NAME,name); put(MediaStore.Downloads.MIME_TYPE,format.mime); put(MediaStore.Downloads.RELATIVE_PATH,"Download/WhisperStudio"); put(MediaStore.Downloads.IS_PENDING,1)
+  put(MediaStore.Downloads.DISPLAY_NAME,name); put(MediaStore.Downloads.MIME_TYPE,format.mime); put(MediaStore.Downloads.RELATIVE_PATH,"Download/WhisperStudioLab"); put(MediaStore.Downloads.IS_PENDING,1)
  })?:error("Cannot create subtitle file")
  try {
   resolver.openOutputStream(uri)?.use { format.write(cues, source, it) }?:error("Cannot write subtitle file")
@@ -1086,7 +1086,7 @@ private class CueTimeline(private val cues: List<Cue>) {
      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) { Text("مراجعة سريعة للمشكوك فيه · ${doubtfulCues.size}") }
     if (missed.isNotEmpty() && !s.running) Column(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
      OutlinedButton(onClick = { listen(missed.firstOrNull { it.startMs >= Playback.position.value - 500 } ?: missed.first()) },
-      modifier = Modifier.fillMaxWidth()) { Text("كلام ممكن ضايع · ${missed.size}") }
+      modifier = Modifier.fillMaxWidth()) { Text("مقاطع تحتاج سماعك · ${missed.size}") }
      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       var missedPick by remember { mutableStateOf(false) }
       val missedSorted = remember(missedFiles) { missedFiles.sortedByDescending { java.io.File(Models.directory, it).length() } }
@@ -2541,11 +2541,27 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Section("الجودة والسرعة") {
    Text("الوضع",style=MaterialTheme.typography.bodyMedium)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-    (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q,gapFill=q>0,secondPass=q>0) }},enabled=enabled,label={Text(qualityName(q))}) }
+    (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q,gapFill=q>0,secondPass=q>0,deepRecovery=it.deepRecovery && q>0) }},enabled=enabled,label={Text(qualityName(q))}) }
    }
    val npuTools by Models.tools.collectAsStateWithLifecycle()
    if(NpuEncoder.supported) Toggle("شريحة NPU مع Ultra",if(ModernCatalog.NPU in npuTools) "Ultra يقرأ على شريحة الذكاء بدل المعالج: أسرع وأبرد. إذا وقفت الشريحة يكمّل المعالج من نفس المكان."
      else "يحتاج تنزيل «تسريع Ultra · شريحة NPU» من تبويب النماذج.",o.npu && ModernCatalog.NPU in npuTools,enabled && ModernCatalog.NPU in npuTools) { v -> set { it.copy(npu=v) } }
+   if(Models.isParakeet(s.selectedModel)) {
+    Card(modifier=Modifier.fillMaxWidth()) {
+     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+      Toggle("استعادة الكلمات القصيرة","يفحص فجوات أقصر ويعيد سماعها بسياق أوسع. قد يزيد وقت التفريغ واستهلاك البطارية.",o.deepRecovery,enabled) { v ->
+       set { if(v) it.copy(deepRecovery=true,quality=2,vad=true,gapFill=true,secondPass=true,recoverySeconds=maxOf(20,it.recoverySeconds))
+             else it.copy(deepRecovery=false) }
+      }
+      if(o.deepRecovery) {
+       Hint("راجع الاقتراحات في تبويب مشاهدة. إيقاف الاستعادة يُبقي إعدادات الدقة الحالية.")
+       if(!o.vad || !o.gapFill || o.recoverySeconds==0 || !o.secondPass) Hint("أعد تشغيل خيار الاستعادة لتفعيل إعدادات الفحص المطلوبة.")
+       else if(!o.smart || Models.smartModel(o,s.selectedModel)==null) Hint("للمراجعة بنموذج ثانٍ، ثبّت نموذجاً إضافياً وفعّل التفريغ الذكي.")
+       else Hint("النموذج الثاني يراجع الأسطر المؤهلة دون حد زمني. يمكنك إيقاف العملية.")
+      }
+     }
+    }
+   }
    var advancedRecovery by rememberSaveable { mutableStateOf(false) }
    TextButton(onClick={advancedRecovery=!advancedRecovery}) { Text("خيارات الاستعادة المتقدمة") }
    if(advancedRecovery) {
@@ -2740,7 +2756,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
   Step("2","الإعدادات","اختر لغة الكلام (أو تلقائي) والوضع. «متوازن» هو الأنسب غالباً.")
   Step("3","تفريغ","اختر ملف فيديو أو صوت ثم «ابدأ التفريغ». تقدر تقفل الشاشة، والتفريغ يكمل في الخلفية.")
   Step("4","مشاهدة","اضغط أي مقطع لتشوفه مع الفيديو، و«تعديل» لتصحيح النص أو الوقت.")
-  Step("5","حفظ","«حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً إلى التنزيلات/WhisperStudio.")
+  Step("5","حفظ","«حفظ ومشاركة» يصدّر SRT أو VTT أو نصاً إلى التنزيلات/WhisperStudioLab.")
   Step("6","حرق","تبويب «حرق»: اختر الفيديو واستورد الترجمة (أو استخدم التفريغ الحالي)، اسحب الترجمة لمكانها واختر الشكل، ثم «حرق» أو «دمج فوري».")
   Text("نصائح",style=MaterialTheme.typography.titleSmall)
   Hint("• الجمل الطويلة تتقسم تلقائياً حسب «أقصى طول للسطر» في الإعدادات. للتفريغ القديم اضغط «تقسيم الجمل الطويلة».")
