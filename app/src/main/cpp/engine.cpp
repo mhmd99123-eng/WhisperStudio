@@ -448,6 +448,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   }
   if (ranges && only.empty()) throw std::runtime_error("Selected range is outside the audio");
   const bool partial = !only.empty();
+  const bool deepRecovery = (enhance & 512) != 0;
   const bool adaptive = (enhance & 256) != 0;
   const int budgetSeconds = std::clamp((enhance >> 12) & 255, 0, 180);
   std::vector<float> probabilities;
@@ -868,7 +869,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     candidates.insert(candidates.end(), tight.begin(), tight.end());
     candidates.insert(candidates.end(), b.loose->begin(), b.loose->end());
    }
-   auto holes = studio::wordless_speech(studio::merge_ranges(std::move(candidates), 0), written, 16000 * 15 / 100, 16000 / 5, 16000 * 35 / 100, from);
+   auto holes = studio::wordless_speech(studio::merge_ranges(std::move(candidates), 0), written, deepRecovery ? 1280 : 2400, 3200, deepRecovery ? 3520 : 5600, from);
    holes.erase(std::remove_if(holes.begin(), holes.end(), [&](const studio::SpeechWindow &h) {
     return !adaptive && studio::rms(audio.data, h.start, h.end) < b.floor * 2.0f; }), holes.end());
    auto confidence = [&](const studio::SpeechWindow &h) {
@@ -893,10 +894,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    // Bounded like the second pass: at most a quarter of the speech (at least 60 s).
    const auto recoveryStart = Clock::now();
    const auto primaryMs = std::chrono::duration_cast<std::chrono::milliseconds>(recoveryStart-mainStart).count();
-   const auto allowance = std::min<int64_t>(budgetSeconds*1000, std::max<int64_t>(350, primaryMs * (level == 2 ? 50 : 18) / 100));
+   const auto allowance = deepRecovery ? std::max<int64_t>(budgetSeconds*1000, primaryMs) : std::min<int64_t>(budgetSeconds*1000, std::max<int64_t>(350, primaryMs * (level == 2 ? 50 : 18) / 100));
    auto deadline = recoveryStart + std::chrono::milliseconds(allowance);
    size_t remaining = adaptive ? (total-from) * (level == 2 ? 45 : 25) / 100 : total;
    if (adaptive && total < 12*16000) remaining = std::min(total*2/3, size_t(4*16000));
+   if (deepRecovery) remaining = std::max<size_t>(remaining, std::max<size_t>(16000*12, (total-from)*2));
    const size_t target = remaining > 16000 ? remaining-16000 : 0;
    std::unique_ptr<Mapping> original;
    if (!rawPath.empty() && rawPath != p) original=std::make_unique<Mapping>(rawPath.c_str());
@@ -906,7 +908,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
    auto hear = [&](const studio::SpeechWindow &h, int chain, int channel = -1) {
     Heard out;
-    const size_t a = h.start > 8000 ? h.start - 8000 : 0, z = std::min(total, h.end + 8000);
+    // Shift the boosted window so a second reading sees different word boundaries.
+    const size_t pad = deepRecovery && chain != 0 ? 14400 : 8000;
+    const size_t a = h.start > pad ? h.start - pad : 0, z = std::min(total, h.end + pad);
     const size_t cost = std::max<size_t>(z-a, 19200);
     if (adaptive && (cost > remaining || Clock::now() >= deadline)) return out;
     const float *base = original && original->bytes/4 >= z ? original->data : audio.data;
@@ -973,7 +977,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // 7) Missing stretches for smart transcription: speech still without words after the passes
   // (and without a gap-fill offer), at most an eighth of the speech (at least 60 s).
   if (holeMethod && !cancelled) {
-   for (const auto &h : wordless(pk ? wordSpans : b.covered, std::max<size_t>(60 * 16000, speechSamples / 8))) {
+   for (const auto &h : wordless(pk ? wordSpans : b.covered, deepRecovery ? total : std::max<size_t>(60 * 16000, speechSamples / 8))) {
     if (studio::speech_coverage(heardGaps, static_cast<long long>(h.start), static_cast<long long>(h.end)) > 0.5) continue;
     // How sure Silero is that someone speaks there (0-100): sure speech counts twice.
     const double sure = haveSpeechMap ? (2 * studio::speech_coverage(tight, static_cast<long long>(h.start), static_cast<long long>(h.end))
