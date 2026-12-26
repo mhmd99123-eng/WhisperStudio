@@ -575,10 +575,12 @@ class TranscriptionService : Service() {
         val totalMs=speech.length()/64
         // Time for the second reader: a share of what the main pass took, at least the seconds
         // chosen in the settings (they alone were the limit before: 20 s for a whole film).
-        val wallMs=maxOf(session.options.recoverySeconds*1000L, mainMs*(if(session.options.quality==2) 50 else 20)/100)
+        val deep=session.options.deepRecovery && session.options.vad && session.options.secondPass && session.options.gapFill && Models.isParakeet(session.selectedModel)
+        val wallMs=if(deep) 0L else maxOf(session.options.recoverySeconds*1000L, mainMs*(if(session.options.quality==2) 50 else 20)/100)
         val rate=getSharedPreferences("service",MODE_PRIVATE).getFloat("refine_rate_$file",0f).takeIf { it>0f } ?: SecondReader.typicalRate(file)
         var audioLeft=minOf(totalMs*(if(session.options.quality==2) 25 else 12)/100, (wallMs/rate).toLong())
         if(totalMs<60000) audioLeft=minOf(totalMs/2,(wallMs/rate).toLong())
+        if(deep) audioLeft=totalMs
         val readsSilence=SecondReader.readsSilence(file)
         val intervals=ArrayList<Pair<Long,Long>>()
         val cues=Sessions.state.value.cues
@@ -594,6 +596,7 @@ class TranscriptionService : Service() {
                 holes.getOrNull(i)?.let { add(it.startMs to it.endMs) }
                 doubtful.getOrNull(i)?.let { add(it.startMs to it.endMs) }
             }
+            if(deep) cues.forEach { add(it.startMs to it.endMs) }
         }
         for ((start,end) in candidates) {
             if(audioLeft<500) break
@@ -620,12 +623,12 @@ class TranscriptionService : Service() {
                 infer(Sessions.state.value.copy(selectedModel=file, options=session.options.copy(translate=false)), File(Models.directory,file),speech,wallMs)
             }
             // Out of time: only what comes before its last line was read for certain.
-            val complete = SystemClock.elapsedRealtime() - smartStarted < wallMs
+            val complete = deep || SystemClock.elapsedRealtime() - smartStarted < wallMs
             val read = if (complete) intervals else refined.maxOfOrNull { it.startMs }.let { last -> intervals.filter { last != null && it.second <= last } }
             if (!cancelled.get() && read.isNotEmpty()) rememberRefineRate(file, read.flatMap { listOf(it.first, it.second) }.toLongArray(), smartStarted)
             emitRefined(final = !cancelled.get())
             val checked = if (offered.isEmpty() || cancelled.get()) "" else settleGaps(session.options, offered, read)
-            smartNote = "المراجعة · ${Models.label(file)} · $suggested اقتراح ضمن الميزانية.$checked"
+            smartNote = if(deep) "استعادة موسّعة · ${Models.label(file)} · ${read.size} نطاق · $suggested اقتراح.$checked" else "المراجعة · ${Models.label(file)} · $suggested اقتراح ضمن الميزانية.$checked"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
