@@ -8,12 +8,12 @@ android {
  compileSdk = 35
  ndkVersion = "27.2.12479018"
  defaultConfig {
-  applicationId = "com.whisperstudio"
-  manifestPlaceholders["studioLabel"] = "WhisperStudio"
+  applicationId = "com.whisperstudio.recoverylab"
+  manifestPlaceholders["studioLabel"] = "WhisperStudio Lab"
   minSdk = 31
   targetSdk = 35
-  versionCode = 61
-  versionName = "2.37.2"
+  versionCode = 62
+  versionName = "2.38.0-lab"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=OFF", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
