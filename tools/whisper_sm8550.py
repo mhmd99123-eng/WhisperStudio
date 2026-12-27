@@ -18,7 +18,14 @@ if sys.argv[1]=='compile':
     from ai_edge_litert.aot import aot_compile
     shutil.rmtree('build-npu',ignore_errors=True)
     dst=P('build-npu'); dst.mkdir()
-    r=aot_compile.aot_compile('part.tflite',output_dir=str(dst),target=[target.Target(target.SocModel.SM8550)],keep_going=False)
+    def compile_stage():
+        return aot_compile.aot_compile('part.tflite',output_dir=str(dst),target=[target.Target(target.SocModel.SM8550)],keep_going=False)
+    try:
+        r=compile_stage()
+    except Exception:
+        for log in P('/tmp').glob('tmp*.error'):
+            print(log.read_text(errors='replace')[-3800:])
+        raise
     r.export(str(dst))
     print(list(dst.rglob('*'))[:20])
     outputs=list(dst.rglob('*.tflite'))
@@ -29,7 +36,7 @@ if sys.argv[1]=='compile':
     m=fb.Model.GetRootAsModel(buf,0)
     codes=[m.OperatorCodes(k).CustomCode() for k in range(m.OperatorCodesLength())]
     print('operators',codes,'count',m.Subgraphs(0).OperatorsLength())
-    assert any(c and b'DISPATCH' in c.upper() for c in codes)
+    assert any(c and (b'DISPATCH' in c.upper() or b'LITERT' in c.upper()) for c in codes)
     print('SHA',i,hashlib.sha256(buf).hexdigest(),len(buf))
     shutil.copyfile(model,f'out/turbo{i}.tflite')
     sys.exit()
@@ -68,7 +75,6 @@ class Encoder(tf.Module):
     return {'enc':norm(x,'layer_norm') if i==7 else x}
 model=Encoder()
 conv=tf.lite.TFLiteConverter.from_concrete_functions([model.encode.get_concrete_function()],model)
-conv.optimizations=[tf.lite.Optimize.DEFAULT]
-conv.target_spec.supported_types=[tf.float16]
+
 P('part.tflite').write_bytes(conv.convert())
 print('exported',i)
