@@ -38,6 +38,6 @@ jobs:
       else python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other x x --head x --sentences 10 --seed $1 $extra --dump /tmp/rec.json; fi
       H=/tmp/head/engine-harness
       python3 tools/readings_lab.py /tmp/rec.json /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin - - \
-       --engine default=$H:sensitivity=1,enhance=1,quality=1,second=1,adaptive=1 \
-        deep=$H:sensitivity=1,enhance=513,quality=2,second=1,adaptive=1 \
-        full=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1
+       --engine g3=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GAP=1,WS_FT_LEN=20 \
+        g4=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.3,WS_FT_GAP=1,WS_FT_LEN=9 \
+        g5=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GAP=1,WS_FT_LEN=9

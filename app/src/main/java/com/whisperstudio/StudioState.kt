@@ -90,7 +90,10 @@ data class Options(val vad: Boolean = true, val sensitivity: Int = 1, val noise:
  /** Netflix line-break rules for two-line cues ([LineBreaks]); off keeps the balanced break. */
  val netflixLines: Boolean = false,
  /** Quick review: the model last picked to read a doubtful line again. */
- val quickModel: String = "", val recoverySeconds: Int = 20, val deepRecovery: Boolean = false, val ultraTrack: Boolean = false) {
+ val quickModel: String = "", val recoverySeconds: Int = 20, val deepRecovery: Boolean = false,
+ /** Full track (Parakeet Ultra): the doubtful places of the whole file are read again and the
+  * readings compared; missing and misheard words are put right in the subtitle itself. */
+ val ultraTrack: Boolean = true) {
  fun readsTrack(model: String) = ultraTrack && model.contains("parakeet-ultra",ignoreCase=true)
  val accurate get() = quality == 2
  /** Native audio preparation: 1 hum removal and level, 2 whisper boost, 4 steady-noise filter
@@ -369,7 +372,7 @@ object Sessions {
     speakerColors=o.optBoolean("speakerColors"),speakerSplit=o.optInt("speakerSplit",1).coerceIn(0,2),
     karaoke=o.optBoolean("karaoke"),karaokeColor=o.optInt("karaokeColor",d.karaokeColor),burnQuality=o.optInt("burnQuality",2).coerceIn(0,2),
     boost=if(o.has("noise")) o.optBoolean("whisperBoost") else legacyEnhance(o)==2,smart=o.optBoolean("smart"),smartModel=o.optString("smartModel",""),
-    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill",true),dialogue=o.optBoolean("dialogue"),boostStrong=o.optBoolean("boostStrong"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""),ultraTrack=o.optBoolean("ultraTrack"),deepRecovery=o.optBoolean("deepRecovery"),recoverySeconds=o.optInt("recoverySeconds",20).coerceIn(0,180))
+    sleepAfter=o.optBoolean("sleepAfter",true),keepAll=o.optBoolean("keepAll"),gapFill=o.optBoolean("gapFill",true),dialogue=o.optBoolean("dialogue"),boostStrong=o.optBoolean("boostStrong"),netflixLines=o.optBoolean("netflixLines"),quickModel=o.optString("quickModel",""),ultraTrack=o.optBoolean("ultraTrack",true),deepRecovery=o.optBoolean("deepRecovery"),recoverySeconds=o.optInt("recoverySeconds",20).coerceIn(0,180))
   }
  /** Before 2.11 one choice: 0 none, 1 light, 2 whisper, 3 noisy, 4 AI. */
  private fun legacyEnhance(o: JSONObject) = if(o.has("enhance")) o.optInt("enhance",1) else if(o.optBoolean("boost")) 2 else 1

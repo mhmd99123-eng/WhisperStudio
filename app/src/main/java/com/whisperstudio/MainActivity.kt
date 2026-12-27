@@ -470,7 +470,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      Toggle("قراءة المسار كاملًا","يعيد Ultra قراءة الأماكن المشكوك فيها من الملف كله، ويقارن القراءات: يضيف الكلمة الناقصة ويصحح الغلط في النص نفسه. أدق وأبطأ.",s.options.ultraTrack,!s.running) { v ->
       Sessions.update { st -> st.copy(options=st.options.copy(ultraTrack=v)) }
      }
-     if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "تنكتب الكلمة الجديدة إذا سمعتها قراءتان. الكلام الخافت جدًا أو المتداخل قد يظل صعبًا.")
+     if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "تنكتب الكلمة الناقصة إذا سمعتها قراءتان، وما تحتاج معها «استعادة الكلمات القصيرة». الكلام الخافت جدًا أو المتداخل قد يظل صعبًا.")
     }
     if(Models.isParakeet(s.selectedModel)) Toggle("استعادة الكلمات القصيرة","يفحص الفجوات بدقة أعلى ويستغرق وقتاً أطول.",s.options.deepRecovery && s.options.gapFill && s.options.secondPass && s.options.vad && s.options.recoverySeconds>0 && s.options.quality>0,!s.running) { v ->
      Sessions.update { st -> st.copy(options=if(v) st.options.copy(deepRecovery=true,quality=2,vad=true,gapFill=true,secondPass=true,recoverySeconds=maxOf(20,st.options.recoverySeconds)) else st.options.copy(deepRecovery=false)) }
