@@ -33,14 +33,40 @@ jobs:
       - if: hashFiles('tools/whisper_sm8550.py') != ''
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libc++1 libc++abi1
+          sudo apt-get install -y libc++1 libc++abi1 libunwind-18
           pip install -q tensorflow-cpu==2.19.1 safetensors huggingface-hub
           pip install ai-edge-litert-sdk-qualcomm==2.3.0
+      - uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: whisper-pip-239-v2
+      - run: |
+          export LD_LIBRARY_PATH="$(python -c 'import ai_edge_litert_sdk_qualcomm as sdk;print(sdk.path_to_sdk_libs())'):/usr/lib/llvm-18/lib:$LD_LIBRARY_PATH"
+          ldd $(find "$pythonLocation" -name libLiteRtCompilerPlugin_Qualcomm.so | head -1) | grep 'not found' || true
           ldd $(find "$pythonLocation" -name libLiteRtCompilerPlugin_Qualcomm.so | head -1)
           python -u tools/whisper_sm8550.py
+          python - <<'PY'
+          from ai_edge_litert import schema_py_generated as fb
+          from pathlib import Path
+          for path in sorted(Path("out").glob('*')):
+              model=fb.Model.GetRootAsModel(path.read_bytes(),0)
+              sig=model.SignatureDefs(0)
+              print(path,sig.SignatureKey(),sig.Inputs(0).Name(),sig.Outputs(0).Name())
+          PY
       - uses: actions/upload-artifact@v4
         if: success() && hashFiles('out/*.tflite') != ''
         with:
           name: whisper-sm8550
           path: out/
-          retention-days: 7
+          retention-days: 14
+      - run: |
+          export LD_LIBRARY_PATH="$(python -c 'import ai_edge_litert_sdk_qualcomm as sdk;print(sdk.path_to_sdk_libs())'):/usr/lib/llvm-18/lib:$LD_LIBRARY_PATH"
+          mv out turbo-done
+          sed -e 's@openai/whisper-large-v3-turbo@openai/whisper-large-v3@g' -e 's@out/turbo@out/large@g' tools/whisper_sm8550.py > full.py
+          python -u full.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: large-v3-sm8550
+          path: out/
+          retention-days: 14
