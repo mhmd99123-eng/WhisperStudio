@@ -319,7 +319,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), if(it.options.readsTrack(it.selectedModel)) "Ultra · قراءة المسار كاملًا · تداخل حتى ثانيتين" else null, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), if(it.options.readsTrack(it.selectedModel)) "Ultra · قراءة المسار كاملًا · فحص الفجوات وحدود الكلام" else null, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -522,7 +522,7 @@ class TranscriptionService : Service() {
 
             mainDone = !cancelled.get() && !refineRun
             if (mainDone && ranges == null) Sessions.setMissed(holesFound.toList(), append = resumeMs > 0)
-            if (mainDone && o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel)) offerGaps(o)
+            if (mainDone && ((o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel)) || o.readsTrack(session.selectedModel))) offerGaps(o)
             val hot=getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
             if (mainDone && Models.isParakeet(model.name) &&
                 ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
