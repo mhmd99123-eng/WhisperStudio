@@ -875,9 +875,10 @@ class TranscriptionService : Service() {
             val turbo=if(npu==null && WhisperChip.fits(file.name) && NpuEncoder.supported &&
                 WhisperChip.enabled(this) && WhisperChip.ready(this,WhisperChip.full(file.name)) && (bench || ranges==null)) {
                 callback.onProgress(0,"تجهيز شريحة Whisper")
+                CrashLog.beginChip(this,WhisperChip.full(file.name))
                 try { WhisperChip.open(this,WhisperChip.full(file.name)) }
-                catch(e:Exception){ npuNote="تعذّر تحميل تسريع Whisper، استُخدم المعالج. "+e.message.orEmpty().take(100);null }
-                catch(e:LinkageError){ npuNote="مكتبة التسريع غير متاحة، استُخدم المعالج.";null }
+                catch(e:Exception){ CrashLog.finishChip();npuNote="تعذّر تحميل تسريع Whisper، استُخدم المعالج. "+e.message.orEmpty().take(100);null }
+                catch(e:LinkageError){ CrashLog.finishChip();npuNote="مكتبة التسريع غير متاحة، استُخدم المعالج.";null }
             } else null
             try {
                 NativeEngine.encoder(turbo ?: npu)
