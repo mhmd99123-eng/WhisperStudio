@@ -872,11 +872,18 @@ class TranscriptionService : Service() {
             if(trace!=null) NativeEngine.captureNext(trace.path)
             if(wallMs>0) NativeEngine.limitNext(wallMs)
             val npu=openNpu(file.name,ranges?.let { r -> (1 until r.size step 2).sumOf { r[it]-r[it-1] } } ?: (File(pcm).length()/64-resume),callback)
+            val turbo=if(npu==null && WhisperChip.fits(file.name) && NpuEncoder.supported &&
+                WhisperChip.enabled(this) && WhisperChip.ready(this,WhisperChip.full(file.name)) && (bench || ranges==null)) {
+                callback.onProgress(0,"تجهيز شريحة Whisper")
+                try { WhisperChip.open(this,WhisperChip.full(file.name)) }
+                catch(e:Exception){ npuNote="تعذّر تحميل تسريع Whisper، استُخدم المعالج. "+e.message.orEmpty().take(100);null }
+                catch(e:LinkageError){ npuNote="مكتبة التسريع غير متاحة، استُخدم المعالج.";null }
+            } else null
             try {
-                NativeEngine.encoder(npu)
+                NativeEngine.encoder(turbo ?: npu)
                 NativeEngine.transcribe(model,pcm,detector,gpu,vad,sensitivity,flags,quality,language,threads,maxChars,lines,snap,
                     second,resume,translate,prompt,languages,ranges,callback)
-            } finally { NativeEngine.encoder(null); npu?.let { it.report()?.let { note -> npuNote=note }; it.close() } }
+            } finally { NativeEngine.encoder(null); turbo?.let { npuNote=it.report();it.close() }; npu?.let { it.report()?.let { note -> npuNote=note }; it.close() } }
         }
     }
 
