@@ -25,7 +25,6 @@
    <intent-filter><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="application/x-subrip"/><data android:mimeType="application/x-srt"/><data android:mimeType="text/srt"/><data android:mimeType="text/vtt"/><data android:mimeType="text/plain"/><data android:mimeType="application/octet-stream"/></intent-filter>
    <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content"/><data android:mimeType="video/*"/><data android:mimeType="audio/*"/><data android:mimeType="application/x-subrip"/><data android:mimeType="application/x-srt"/><data android:mimeType="text/srt"/><data android:mimeType="text/vtt"/></intent-filter>
   </activity>
-  <service android:name=".WhisperWorker" android:process=":whisper_chip" android:exported="false"/>
   <service android:name=".TranscriptionService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/>
   <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync"/>
   <service android:name=".BurnService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing"/>

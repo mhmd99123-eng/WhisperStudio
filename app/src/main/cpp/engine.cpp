@@ -342,9 +342,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_captureNex
 }
 // Parakeet's encoder done elsewhere (studio-encoder.cmake): the app's NpuEncoder. Set for one run and
 // called on that run's thread; null from Java means "not this time", and the CPU does the window.
-#ifndef WS_HARNESS
-extern bool (*studio_whisper_encode)(const float *, float *);
-#endif
 extern bool (*studio_encoder)(const float *mel, int n_mel, int n_len, float *out, int n_frames, int n_joint);
 namespace {
 JavaVM *encoderVm = nullptr;
@@ -373,7 +370,6 @@ bool encodeInJava(const float *mel, int n_mel, int n_len, float *out, int n_fram
 }
 #ifndef WS_HARNESS
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_encoder(JNIEnv *env,jobject,jobject encoder) {
- studio_whisper_encode = nullptr;
  studio_encoder = nullptr;
  if (encoderObject) { env->DeleteGlobalRef(encoderObject); encoderObject = nullptr; }
  if (!encoder) return;
@@ -382,21 +378,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_encoder(JN
  if (!encoderMethod) return;
  encoderObject = env->NewGlobalRef(encoder);
  studio_encoder = encodeInJava;
- studio_whisper_encode = [](const float *mel, float *out) -> bool {
-  JNIEnv *e = nullptr;
-  if (encoderVm->GetEnv(reinterpret_cast<void **>(&e), JNI_VERSION_1_6) != JNI_OK) return false;
-  auto input = e->NewFloatArray(128*3000);
-  if (!input) { e->ExceptionClear(); return false; }
-  e->SetFloatArrayRegion(input,0,128*3000,mel);
-  auto result = static_cast<jfloatArray>(e->CallObjectMethod(encoderObject,encoderMethod,input,3000));
-  bool ok = !e->ExceptionCheck();
-  if (!ok) e->ExceptionClear();
-  ok = ok && result && e->GetArrayLength(result)==1500*1280;
-  if (ok) e->GetFloatArrayRegion(result,0,1500*1280,out);
-  if (result) e->DeleteLocalRef(result);
-  e->DeleteLocalRef(input);
-  return ok;
- };
 }
 #endif
 extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_cancel(JNIEnv *,jobject) { cancelled=true; }

@@ -14,15 +14,6 @@ import java.util.Locale
  * shown at the next start, so the user can copy it and send it: the phone gives no other way to
  * see it without a computer. */
 object CrashLog {
- private const val MARK = "whisper_chip_phase"
- private var interrupted: String? = null
- @Volatile private var marker: File? = null
- fun beginChip(c: Context, full: Boolean) {
-  marker=File(c.filesDir,MARK)
-  chipPhase(if(full) "Large V3 load" else "Turbo load")
- }
- fun chipPhase(phase:String) { runCatching { marker?.writeText(phase) } }
- fun finishChip() { runCatching { marker?.delete() }; marker=null }
  private const val FILE = "last_crash.txt"
 
  private fun header(context: Context, kind: String, time: Long) = buildString {
@@ -35,12 +26,6 @@ object CrashLog {
  /** Keeps the stack trace of any uncaught exception, then lets Android close the app as usual. */
  fun install(context: Context) {
   val app = context.applicationContext
-  val last=File(app.filesDir,MARK)
-  if(last.exists()) {
-   interrupted=runCatching { last.readText().take(100) }.getOrDefault("unknown")
-   WhisperChip.enable(app,false)
-   last.delete()
-  }
   val previous = Thread.getDefaultUncaughtExceptionHandler()
   Thread.setDefaultUncaughtExceptionHandler { thread, error ->
    runCatching {
@@ -54,7 +39,7 @@ object CrashLog {
  fun take(context: Context): String? = runCatching {
   val file = File(context.filesDir, FILE)
   val prefs = context.getSharedPreferences("service", Context.MODE_PRIVATE)
-  val exit = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 12).firstOrNull { it.processName == context.packageName }
+  val exit = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
   // Only a recent one (not an old exit found the first time this runs).
   val fresh = exit != null && exit.timestamp > prefs.getLong("exit_seen", 0L) && exit.timestamp > System.currentTimeMillis() - 86_400_000L
   if (exit != null) prefs.edit().putLong("exit_seen", maxOf(exit.timestamp, prefs.getLong("exit_seen", 0L))).apply()
@@ -63,9 +48,7 @@ object CrashLog {
   when (exit.reason) {
    ApplicationExitInfo.REASON_ANR -> header(context, "not responding (ANR)", exit.timestamp) + (exit.description ?: "") + "\n" +
     (exit.traceInputStream?.use { it.readBytes().decodeToString().take(40_000) } ?: "")
-   ApplicationExitInfo.REASON_CRASH_NATIVE -> header(context, "native crash", exit.timestamp) + (exit.description ?: "") +
-    "\nstatus=" + exit.status + " pid=" + exit.pid + " pssKiB=" + exit.pss + " rssKiB=" + exit.rss +
-    (interrupted?.let { "\nWhisper NPU last stage: $it (disabled on restart)" } ?: "")
+   ApplicationExitInfo.REASON_CRASH_NATIVE -> header(context, "native crash", exit.timestamp) + (exit.description ?: "")
    else -> null
   }
  }.getOrNull()
