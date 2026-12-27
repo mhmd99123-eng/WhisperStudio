@@ -51,6 +51,42 @@ endif()
 include(patch-upstream.cmake)
 include(studio-encoder.cmake)
 studio_encoder_door("${whisper_SOURCE_DIR}/src/parakeet.cpp")
+# Optional external Whisper encoder. Keep the original CPU graph for per-window fallback.
+set(ws_file "${whisper_SOURCE_DIR}/src/whisper.cpp")
+file(READ "${ws_file}" ws_src)
+if(NOT ws_src MATCHES "studio_whisper_encode")
+ set(ws_old [=[        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
+            return false;
+        }
+    }
+
+    // cross
+    if (!whisper_cross_external(wstate)) {]=])
+ set(ws_new [=[        bool accelerated = false;
+        if (studio_whisper_encode && wstate.inp_mel.size() == 128*3000 &&
+            wstate.embd_enc->type == GGML_TYPE_F32 && ggml_is_contiguous(wstate.embd_enc) &&
+            wstate.embd_enc->ne[0] == 1280 && ggml_nelements(wstate.embd_enc) == 1500*1280) {
+            std::vector<float> encoded(1500*1280);
+            if (studio_whisper_encode(wstate.inp_mel.data(), encoded.data())) {
+                ggml_backend_tensor_set(wstate.embd_enc, encoded.data(), 0, encoded.size()*sizeof(float));
+                accelerated = true;
+            }
+        }
+        if (!accelerated && !ggml_graph_compute_helper(sched, gf, n_threads)) {
+            return false;
+        }
+    }
+
+    // cross
+    if (!whisper_cross_external(wstate)) {]=])
+ string(FIND "${ws_src}" "${ws_old}" ws_pos)
+ if(ws_pos LESS 0)
+   message(FATAL_ERROR "Whisper encoder hook does not match upstream")
+ endif()
+ string(REPLACE "${ws_old}" "${ws_new}" ws_src "${ws_src}")
+ string(REPLACE "static bool whisper_encode_internal(" "bool (*studio_whisper_encode)(const float *, float *) = nullptr;\nstatic bool whisper_encode_internal(" ws_src "${ws_src}")
+ file(WRITE "${ws_file}" "${ws_src}")
+endif()
 add_subdirectory("${whisper_SOURCE_DIR}" "${whisper_BINARY_DIR}")
 # FFmpeg (LGPL, audio decoders + mp4/mkv demux/mux only), built from source for this ABI.
 include(ExternalProject)
