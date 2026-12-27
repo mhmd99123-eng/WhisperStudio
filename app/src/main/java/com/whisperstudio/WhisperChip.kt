@@ -32,7 +32,11 @@ internal class WhisperChip private constructor(val env: Environment) : AutoClose
   return try {
    val start=SystemClock.elapsedRealtime()
    var x=features
-   for(stage in stages) x=stage.run(x)
+   for((index,stage) in stages.withIndex()) {
+    CrashLog.chipPhase("window ${windows+1}, stage ${index+1}")
+    x=stage.run(x)
+   }
+   CrashLog.chipPhase("window ${windows+1}, returning to Whisper")
    check(x.size==1920000 && x.all { it.isFinite() } && x.any { kotlin.math.abs(it)>0.001f })
    windows++
    elapsed+=SystemClock.elapsedRealtime()-start
@@ -44,7 +48,7 @@ internal class WhisperChip private constructor(val env: Environment) : AutoClose
   windows==0 -> "لم تُستخدم شريحة Whisper في هذا التفريغ."
   else -> "Whisper · مسار NPU · $windows نافذة · متوسط ${elapsed/windows} ملّي ثانية للترميز"
  }
- override fun close() { stages.asReversed().forEach { it.close() };runCatching { env.close() } }
+ override fun close() { CrashLog.chipPhase("closing"); stages.asReversed().forEach { it.close() };runCatching { env.close() }; CrashLog.finishChip() }
  companion object {
   private val turbo=listOf<String>("74545759c7022022c7a4a3d1ed28deab1316bb7de875309c5ca3d254f1eb24a2",
 "517d9032e0234c006677099811fab4bc8f5389166943bf8bc06bb55dd43870c4",
@@ -118,10 +122,12 @@ internal class WhisperChip private constructor(val env: Environment) : AutoClose
    val chip=WhisperChip(Environment.create(mapOf(Environment.Option.DispatchLibraryDir to libs, Environment.Option.CompilerPluginLibraryDir to libs)))
    try {
     for(i in hashes.indices) {
+     CrashLog.chipPhase("load stage ${i+1}")
      val options=CompiledModel.Options(Accelerator.NPU)
      val m=CompiledModel.create(File(root(c,full),"$i").path,options,chip.env)
      try {chip.stages.add(Stage(m))}catch(e:Throwable){m.close();throw e}
     }
+    CrashLog.chipPhase("ready, waiting for first window")
     return chip
    }catch(e:Throwable){chip.close();throw e}
   }
