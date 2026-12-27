@@ -2,9 +2,6 @@ name: Voices lab
 # Another light model next to Ultra (tools/voices_lab.py).
 on:
  workflow_dispatch:
- push:
-  branches: [lab-241-ultra-complete]
-  paths: ['.github/workflows/voices-lab.yml']
 permissions:
  contents: read
 jobs:

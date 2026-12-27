@@ -916,9 +916,7 @@ class TranscriptionService : Service() {
         try {
             runRecognizer(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null),
-                // The full track was measured with the careful windows (wider margins around speech).
-                if (ranges == null && settings.quality == 1 && settings.readsTrack(session.selectedModel)) 2 else settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null), settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else if(settings.language in setOf("multi","auto")) "multi" else settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.quality>0 && settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,

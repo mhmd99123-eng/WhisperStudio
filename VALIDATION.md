@@ -222,3 +222,38 @@ of sound. "Slow": two of the four cores shared with four busy programs each.
 
 The 12 overlap recordings give the same text to the letter as 2.36.0 did. The new times on the phone
 are not measured yet.
+
+## 2.41 Lab: the full track, readings compared
+
+2026-12-27, x86-64 Linux (GitHub runners, four threads), Parakeet Ultra Q8, the app's engine. "2.38.1" is the
+engine of 542101f with the recovery of short words on (highest quality); without the full track 2.41 is that
+engine unchanged. Fusion rules were chosen on seeds 23, 59, 71, 101-103, then all sets up to 305; seeds 401-408 and
+long sets 1 and 5 were first used to compare finished versions (three window variants were compared on them too).
+Recordings: `engine_eval.py` with 10 sentences (generated or real MUSAN music) and `long_talk.py`.
+
+| 273 min, 39227 words | Wrong | Lost | Extra | WER |
+| --- | ---: | ---: | ---: | ---: |
+| 2.38.1, recovery of short words | 2662 | 1333 | 1020 | 12.78% |
+| balanced, no full track | 2612 | 1328 | 1006 | 12.61% |
+| 2.41, full track (balanced) | 2407 | 1260 | 1021 | 11.95% |
+
+Only the sets kept for last (seeds 401-408): 14.17% -> 13.08%, lost 358 -> 336, extra 345 -> 331, better in 7 of 8.
+Long natural speech (sets 1 and 5): 7.51% -> 6.58%, lost 27 -> 22, extra 54 -> 53. By scene, sets 401-408: whispers
+6.89 -> 5.30, whispers in a room 9.29 -> 8.37, whispers under music 37.7 -> 34.6, talk 5.94 -> 6.01 (no gain), quiet voice
+4.57 -> 4.57 (no gain). Time about twice the balanced run; peak memory 827 against 764 MB.
+
+What was learned on the way:
+
+- 2.40's full track (the stretches between speech windows, words above 0.62) changed no written word in six scenes and
+  cost 24 % more time. Reading the whole track in plain windows *instead* loses whole windows now and then.
+- A word that only gap fill heard, and no other reading, was right 16 times in 296. With the full track such words are
+  no longer offered.
+- Voting by majority looked best while tuning (13.16 -> 11.62%) but lost real words on other sets (233 -> 278): a word
+  the first reading wrote is now left out only when nobody else heard it and it was under 50 % sure.
+- The raised reading in the same windows as the first repeats its mistakes: half the gain of windows of its own.
+- "Highest quality" (600 ms margins) was no better than balanced as the first reading on these sets.
+- Cohere Transcribe 2 Nano on the same recordings, whole track: 11.55 against 12.51%. Letting it add and confirm words
+  took lost words from 903 to 752 with extra words unchanged (638 -> 634). Not in the app yet.
+- 20 s of silence and 20 s of noise gave no words.
+
+Not verified: time, heat and memory on the phone, the NPU with the full track, and films.

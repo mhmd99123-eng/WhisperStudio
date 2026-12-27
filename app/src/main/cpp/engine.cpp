@@ -1003,8 +1003,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // quiet voices raised, in windows of its own, only where the first two differ.
   if (pk && ultraTrack && !cancelled) {
    firstHalf = false;
-   static const float gridSeconds = studio::tuned("WS_FT_GRID", 13.f), sureEnough = studio::tuned("WS_FT_SURE", 0.85f),
-    otherPad = studio::tuned("WS_FT_PAD", 0.3f), otherGap = studio::tuned("WS_FT_GAP", 1.f), otherLength = studio::tuned("WS_FT_LEN", 9.f), dropBelow = studio::tuned("WS_FT_DROP", 0.5f);
+   // The raised reading's windows: measured with each setting's first reading (VALIDATION.md, 2.41.0).
+   static const float gridSeconds = studio::tuned("WS_FT_GRID", 13.f), sureEnough = studio::tuned("WS_FT_SURE", 0.85f), dropBelow = studio::tuned("WS_FT_DROP", 0.5f);
+   const float otherPad = studio::tuned("WS_FT_PAD", level == 2 ? 0.3f : 0.6f), otherGap = studio::tuned("WS_FT_GAP", 1.f), otherLength = studio::tuned("WS_FT_LEN", level == 2 ? 9.f : 20.f);
    b.kept = nullptr;
    const jmethodID rewrite = env->GetMethodID(cls, "onRewrite", "(JI)V");
    if (!rewrite && env->ExceptionCheck()) env->ExceptionClear();
@@ -1066,8 +1067,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
      for (size_t i = 0; i < one.size(); ++i) if (studio::opinion_key(one[i].text) != studio::opinion_key(two[i].text)) return true;
      return false;
     };
-    // Its own, shorter windows (split at pauses of a second, at most 9 s): read in the same ones it
-    // repeats the first reading's mistakes (15 sets: 2.3 % fewer wrong words, with its own 4.2 %).
+    // Its own windows, split at pauses of a second: read in the same ones it repeats the first
+    // reading's mistakes (half the gain).
     const auto others = otherPad > 0 && !padded.empty() ? studio::pack_windows(audio.data, total, padded, size_t(otherPad * 16000), size_t(otherGap * 16000), size_t(otherLength * 16000)) : windows;
     for (const auto &w : others) if (w.end > from && studio::speech_coverage(grid, static_cast<long long>(w.start), static_cast<long long>(w.end)) > 0 && differs(w.start, w.end)) again.push_back(w);
     const auto already = studio::merge_ranges(wordSpans, 0);
