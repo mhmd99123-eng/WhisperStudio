@@ -1,0 +1,37 @@
+name: Whisper SM8550
+on:
+  push:
+    branches: [lab-239-whisper-sm8550]
+    paths: ['tools/whisper_sm8550.py', '.github/workflows/whisper-sm8550.yml']
+permissions:
+  contents: read
+jobs:
+  encoder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q ai-edge-litert==2.3.0
+          python - <<'PY'
+          from ai_edge_litert.aot.vendors.qualcomm import target
+          from ai_edge_litert.aot import aot_compile
+          import inspect
+          print(target.Target(target.SocModel.SM8550))
+          print(inspect.signature(aot_compile.aot_compile))
+          PY
+          pip index versions ai-edge-litert-sdk-qualcomm || true
+          df -h .
+      - if: hashFiles('tools/whisper_sm8550.py') != ''
+        run: |
+          pip install -q tensorflow-cpu==2.19.1 safetensors huggingface-hub
+          python -u tools/whisper_sm8550.py
+      - uses: actions/upload-artifact@v4
+        if: success() && hashFiles('out/*.tflite') != ''
+        with:
+          name: whisper-sm8550
+          path: out/
+          retention-days: 7
