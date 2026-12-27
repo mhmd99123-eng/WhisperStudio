@@ -1,0 +1,65 @@
+name: Whisper encoder window regression
+on:
+  push:
+    branches: [lab-239-whisper-sm8550]
+    paths: ['.github/workflows/whisper-window-test.yml', 'app/src/main/cpp/CMakeLists.txt']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual pinned engine with a simulated external encoder for tiny English
+        run: |
+          git init -q upstream
+          git -C upstream fetch -q --depth 1 https://github.com/ggml-org/whisper.cpp.git d1be6fde11ac6e0407606b4e42fe72d34add8037
+          git -C upstream checkout -q FETCH_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          src=Path('app/src/main/cpp/CMakeLists.txt').read_text()
+          patch=src[src.index('set(ws_file'):src.index('add_subdirectory("${whisper_SOURCE_DIR}"')]
+          Path('hook.cmake').write_text('set(whisper_SOURCE_DIR upstream)\n'+patch)
+          PY
+          cmake -P hook.cmake
+          cmake -P hook.cmake
+          sed -i '/bool accelerated = false;/,/if (!accelerated/ {s/128\*3000/80*3000/g;s/1280/384/g;}' upstream/src/whisper.cpp
+          cat > test.cpp <<'CPP'
+          #include <whisper.h>
+          #include <algorithm>
+          #include <vector>
+          #include <cstdio>
+          extern bool (*studio_whisper_encode)(const float*,float*);
+          static int calls=0;
+          static bool encoder(const float*,float* out) {
+            if (++calls==3) return false;
+            std::fill_n(out,1500*384,0.f);
+            return true;
+          }
+          int main(){
+            auto p=whisper_context_default_params();p.use_gpu=false;
+            auto *ctx=whisper_init_from_file_with_params("tiny.bin",p);
+            if (!ctx) return 1;
+            std::vector<float> pcm(480000);
+            if(whisper_pcm_to_mel(ctx,pcm.data(),pcm.size(),2)) return 2;
+            studio_whisper_encode=encoder;
+            for(int i=0;i<5;i++) if(whisper_encode(ctx,0,2)) return 3;
+            studio_whisper_encode=nullptr;
+            if(whisper_encode(ctx,0,2)) return 4;
+            whisper_free(ctx);
+            printf("6 windows; %d callbacks, third returned false, final CPU only\\n",calls);
+            return calls==5?0:5;
+          }
+          CPP
+          cat > CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.20)
+          project(windowcheck)
+          add_subdirectory(upstream)
+          add_executable(windowcheck test.cpp)
+          target_link_libraries(windowcheck PRIVATE whisper)
+          CMAKE
+          cmake -B out -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build out --target windowcheck -j 3
+          curl -fsSL --retry 2 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin -o tiny.bin
+          ./out/windowcheck
