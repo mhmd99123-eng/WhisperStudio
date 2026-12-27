@@ -18,7 +18,7 @@ jobs:
    - name: Build sherpa-onnx at the app's commit (the published package cannot read Cohere 2 Nano)
      run: |
       git clone -q --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git /tmp/so && cd /tmp/so && git checkout -q 37c91a1
-      pip install -q setuptools wheel cmake; export SHERPA_ONNX_CMAKE_ARGS="-DSHERPA_ONNX_ENABLE_TTS=OFF -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF" SHERPA_ONNX_MAKE_ARGS="-j4"
+      pip install -q setuptools wheel cmake; export SHERPA_ONNX_MAKE_ARGS="-j4"
       python3 setup.py -q bdist_wheel > /tmp/b.log 2>&1 || { tail -40 /tmp/b.log; exit 1; }; ls -la dist
    - uses: actions/upload-artifact@v4
      with:

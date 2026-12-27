@@ -14,7 +14,7 @@ jobs:
   strategy:
    fail-fast: false
    matrix:
-    set: ['23 synth', '59 synth', '71 synth', '101 real', '102 real', '103 real', '83 synth', '97 synth', '201 real', '202 real', '203 real', '301 synth', '302 synth', '303 real', '304 real', '305 real', '0 long', '3 long']
+    set: ['401 synth', '402 synth', '403 synth', '404 synth', '405 real', '406 real', '407 real', '408 real', '1 long', '5 long']
   steps:
    - uses: actions/checkout@v4
    - name: Prepare
@@ -38,12 +38,6 @@ jobs:
       else python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other x x --head x --sentences 10 --seed $1 $extra --dump /tmp/rec.json; fi
       H=/tmp/head/engine-harness
       python3 tools/readings_lab.py /tmp/rec.json /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin - - \
-       --engine \
-        f1=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1,WS_FT_PAD=.3 \
-        f2=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6 \
-        f3=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GAP=1,WS_FT_LEN=20 \
-        f4=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1,WS_FT_PAD=.3,WS_FT_GAP=1,WS_FT_LEN=9 \
-        f5=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1 \
-        f6=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GRID=20 \
-        f7=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_SURE=1.1 \
-        f8=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_DROP=.7
+       --engine default=$H:sensitivity=1,enhance=1,quality=1,second=1,adaptive=1 \
+        deep=$H:sensitivity=1,enhance=513,quality=2,second=1,adaptive=1 \
+        full=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1
