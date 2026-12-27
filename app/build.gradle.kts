@@ -12,8 +12,8 @@ android {
   manifestPlaceholders["studioLabel"] = "WhisperStudio Lab"
   minSdk = 31
   targetSdk = 35
-  versionCode = 63
-  versionName = "2.38.1-lab"
+  versionCode = 64
+  versionName = "2.39.0-lab"
   ndk { abiFilters += "arm64-v8a" }
   externalNativeBuild { cmake { arguments += listOf("-DWHISPER_VULKAN=OFF", "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"); cppFlags += "-std=c++17" } }
  }
