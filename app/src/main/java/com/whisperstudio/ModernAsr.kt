@@ -157,6 +157,27 @@ internal object ModernAsr {
   callback.onProgress(100,"اكتمل التفريغ")
  }
 
+ /** What [model] hears in each stretch (ms pairs), read once with the usual preparation. */
+ fun hear(model: File,pcm: File,stretches: LongArray,threads: Int,language: String,cancelled: ()->Boolean,progress: (Int)->Unit): List<String> {
+  val out=ArrayList<String>()
+  open(model,Cpu.now(threads).coerceIn(1,8),language=language).use { reader ->
+   RandomAccessFile(pcm,"r").use { file ->
+    val total=file.length()/64
+    for(i in stretches.indices step 2) {
+     if(cancelled()) throw CancellationException("Cancelled")
+     progress(i/2)
+     val start=stretches[i].coerceIn(0,total);val end=stretches[i+1].coerceIn(start,total)
+     if(end-start<300) { out+="";continue }
+     val bytes=ByteArray(((end-start)*64).toInt());file.seek(start*64);file.readFully(bytes)
+     val floats=FloatArray(bytes.size/4);ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
+     NativeEngine.prepareModelWindow(floats,1)
+     out+=if(floats.none { it.isFinite() && kotlin.math.abs(it)>0.00005f }) "" else reader.read(floats,end-start).joinToString(" ") { it.text.replace('\uFFFD',' ').trim() }
+    }
+   }
+  }
+  return out
+ }
+
  private fun writeCapture(trace: File,data: java.io.ByteArrayOutputStream,notes: String) {
   val header=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
   header.put("RIFF".toByteArray()).putInt(36+data.size()).put("WAVEfmt ".toByteArray())

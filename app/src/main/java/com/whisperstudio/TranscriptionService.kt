@@ -117,6 +117,11 @@ class TranscriptionService : Service() {
     /** Smart transcription: the doubtful cues are re-run with a larger model after the main pass. */
     private var smartModel: String? = null
     private var smartPhase = false
+    /** Quick review: the light model that reads the doubtful places of this run (null: none), and
+     * how sure Ultra was of each word of a line (by cue id). */
+    private var quickReader: String? = null
+    private val sureness = HashMap<String, List<Int>>()
+    @Volatile private var reviewNote: String? = null
     private var smartNote: String? = null
     private var mainDone = false
     /** Added to every time the engine reports (the engine ran on a clip cut from here). */
@@ -189,7 +194,12 @@ class TranscriptionService : Service() {
         val model = File(Models.directory, modelName)
         smartModel = if (refineRun || speakersOnly || bench || diagnose != null || !session.options.smart || session.options.quality==0 || session.options.recoverySeconds==0) null
         else Models.smartModel(session.options, modelName)
+        sureness.clear(); reviewNote = null
+        quickReader = if (refineRun || speakersOnly || bench || diagnose != null) null else Models.quickReader(session.options, modelName)
+        // The quick review has already read the doubtful places with the same model.
+        if (quickReader != null && smartModel == quickReader) smartModel = null
         lo = 0; hi = if (smartModel != null) 75 else 100
+        if (quickReader != null) hi -= 25
         if (!refineRun && !speakersOnly && !bench && diagnose == null && readsOverlap(session.options, modelName)) hi -= 10
         if (speakersOnly && (source == null || session.cues.isEmpty())) {
             Sessions.update { it.copy(status = if (voicesOnly) "فرّغ الملف أولاً ثم اقرأ الأصوات المتداخلة" else "فرّغ الملف أولاً ثم ميّز المتحدثين") }
@@ -321,7 +331,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), trackNote, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), trackNote, reviewNote, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -469,6 +479,42 @@ class TranscriptionService : Service() {
         overlapNote = "أصوات متداخلة: ${found.places} مكان، تعدّل منها $overlapFixed. البحث ${Models.duration(found.findMs / 1000)} والقراءة ${Models.duration(found.readMs / 1000)}."
     }
 
+    /** With the quick review, gap fill's own suggestions (nearly all wrong when nobody else heard
+     * them) are asked for only with the recovery of short words. */
+    private fun gapFillRuns(o: Options) = quickReader == null || o.deepRecovery
+
+    /** Quick review: the light model reads the doubtful places; one undo step. */
+    private suspend fun quickReview(reader: File, speech: File, o: Options) {
+        val started = SystemClock.elapsedRealtime()
+        val cues = Sessions.state.value.cues.sortedBy { it.startMs }
+        val from = resumeMs
+        fun sure(c: Cue): List<Int> = sureness[c.id]?.takeIf { it.size == c.wordList().size } ?: c.wordList().indices.map { if (it in c.doubt) 30 else 95 }
+        val places = VoiceCheck.stretches(cues, ::sure, holesFound.toList(), speech.length() / 64).filter { it.from >= from }
+        if (places.isEmpty()) { reviewNote = "المراجعة السريعة: Ultra واثق من النص كله."; return }
+        val spoken = o.language.takeIf { it in ModernCatalog.cohereLanguages } ?: o.languages.singleOrNull() ?: mainLanguage()
+        val heard = ArrayList<String>()
+        report(0, "مراجعة سريعة · تجهيز ${Models.label(reader.name)}")
+        withEngine {
+            heard += ModernAsr.hear(reader, speech, places.flatMap { listOf(it.from, it.to) }.toLongArray(), o.threads, spoken, cancelled::get) { i ->
+                report(100 * i / places.size, "مراجعة سريعة · ${i + 1}/${places.size}") }
+        }
+        checkCancellation()
+        var changed = 0
+        val fixes = places.zip(heard).mapNotNull { (place, text) ->
+            val old = place.cues.map { cues[it] }
+            val words = old.flatMap { c -> c.wordList().zip(sure(c)) { w, p -> VoiceCheck.Word(w, p) } }
+            val raw = Cleanup.apply(text, o)
+            val fixed = VoiceCheck.compare(words, Speakers.words(raw), place.to - place.from) ?: return@mapNotNull null
+            val said = Cue(startMs = place.from, endMs = place.to, text = fixed.joinToString(" "), lang = old.firstOrNull()?.lang ?: spoken)
+            val lines = if (old.isEmpty()) Srt.split(said, o.maxChars, o.lines) else Weave.into(old, listOf(said), place.from, place.to, o.maxChars, o.lines)
+            if (lines.map { it.text } == old.map { it.text }) return@mapNotNull null
+            changed++; old to lines
+        }
+        Sessions.applyReview(fixes)
+        val ms = SystemClock.elapsedRealtime() - started; val audio = places.sumOf { it.to - it.from }
+        reviewNote = "المراجعة السريعة: ${Models.label(reader.name)} راجع ${Models.duration(audio / 1000)} من الصوت في ${Models.duration(ms / 1000)}، وتعدّل $changed مكان. زر ↶ يرجّع نص Ultra."
+    }
+
     private suspend fun transcribe(session: StudioState, uri: Uri, model: File) {
         val cached = cachedAudio(uri)
         val pcm = if (cached.length() > 0) cached else File(cached.path + ".tmp")
@@ -525,7 +571,15 @@ class TranscriptionService : Service() {
             mainDone = !cancelled.get() && !refineRun
             if (mainDone && ranges == null) Sessions.setMissed(holesFound.toList(), append = resumeMs > 0)
             // With the full track, gap fill runs only when the recovery of short words is on too.
-            if (mainDone && o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel) && (!o.readsTrack(session.selectedModel) || o.deepRecovery)) offerGaps(o)
+            val hotNow=getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+            quickReader?.takeIf { mainDone }?.let { reader ->
+                lo = hi; hi += 25; etaOrigin = -1L
+                if (hotNow) reviewNote = "المراجعة السريعة: تأجلت بسبب حرارة الجهاز."
+                else try { quickReview(File(Models.directory, reader), speech, o) } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { reviewNote = "تعذّرت المراجعة السريعة، وبقي تفريغ Ultra كما هو: ${e.message.orEmpty().take(120)}" }
+                catch (e: LinkageError) { reviewNote = "المراجعة السريعة غير متاحة على هذا الجهاز" }
+            }
+            if (mainDone && gapFillRuns(o) && o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel) && (!o.readsTrack(session.selectedModel) || o.deepRecovery)) offerGaps(o)
             val hot=getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
             if (mainDone && Models.isParakeet(model.name) &&
                 ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
@@ -900,7 +954,7 @@ class TranscriptionService : Service() {
         return if(top.key!="mul" && top.value*10>=time.values.sum()*8) top.key else ""
     }
     private fun infer(session: StudioState, model: File, pcm: File, wallMs: Long=0) {
-        val settings = session.options
+        val settings = session.options.let { if (ranges == null && !gapFillRuns(it)) it.copy(gapFill = false) else it }
         val detector = if (settings.vad) {
             runCatching { provisionDetector() }.getOrDefault("")
         } else ""
@@ -940,6 +994,7 @@ class TranscriptionService : Service() {
                         val timing = if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it], wordTimes[2 * it + 1]) }.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
                         val localLang = if (Models.isParakeet(session.selectedModel)) AdaptiveLanguage.detect(raw) else language
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = localLang, words = timing)
+                        if (quickReader != null && ranges == null && map != null && confidence.size == rawCount) sureness[cue.id] = map.map { confidence[it].toInt() }
                         if (ranges != null) refined += cue else if (rewriteFrom >= 0) rewritten += cue else batch += cue
                     }
                     override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
@@ -1018,7 +1073,7 @@ class TranscriptionService : Service() {
         // Time left, from the transcription rate so far (decode/detection excluded).
         var message = rawMessage
         // Time left per phase (main pass, then the second pass at its own pace).
-        val phase = when { rawMessage.startsWith("التفريغ") -> 1; rawMessage.startsWith("مرور ثانٍ") -> 2; rawMessage.startsWith("تفريغ ذكي") -> 3; rawMessage.startsWith("أصوات متداخلة") -> 4; else -> 0 }
+        val phase = when { rawMessage.startsWith("التفريغ") -> 1; rawMessage.startsWith("مرور ثانٍ") -> 2; rawMessage.startsWith("تفريغ ذكي") -> 3; rawMessage.startsWith("أصوات متداخلة") -> 4; rawMessage.startsWith("مراجعة سريعة") -> 5; else -> 0 }
         if (phase != 0 && phase != etaPhase) { etaPhase = phase; etaOrigin = -1L }
         if (phase != 0) {
             val now = SystemClock.elapsedRealtime()

@@ -119,6 +119,9 @@ object Models {
   * else Cohere (when it reads every language asked for), else the best multilingual Whisper
   * installed, Turbo first. Never the model of the run itself. One choice for the hint on the
   * screen and for the run (2.32-2.34 said Turbo and ran Small). */
+ /** The quick review's reader, when this run gets one: Ultra, a language Cohere knows, and Cohere installed. */
+ fun quickReader(o: Options, selected: String): String? = ModernCatalog.COHERE.takeIf {
+  o.quickCheck && o.quality > 0 && !o.translate && selected.contains("parakeet-ultra", ignoreCase = true) && it in files.value && SecondReader.asked(o).all { l -> l in ModernCatalog.cohereLanguages } }
  fun smartModel(o: Options, selected: String): String? {
   val pick=SecondReader.pick(files.value, o, selected)
   // Never silently fall back to a large Whisper in full-track mode.

@@ -467,7 +467,13 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      }
     }
     if(s.selectedModel.contains("parakeet-ultra",ignoreCase=true)) {
-     Toggle("قراءة المسار كاملًا","يعيد Ultra قراءة الأماكن المشكوك فيها من الملف كله، ويقارن القراءات: يضيف الكلمة الناقصة ويصحح الغلط في النص نفسه. أدق وأبطأ.",s.options.ultraTrack,!s.running) { v ->
+     if(ModernCatalog.COHERE in installedModels) Toggle("مراجعة سريعة بـ Cohere","Ultra يفرّغ مرة وحدة، وCohere يراجع الأماكن المشكوك فيها بس ويصحح النص نفسه: كلمة ناقصة أو غلط. زر ↶ يرجّع نص Ultra.",s.options.quickCheck,!s.running) { v ->
+      Sessions.update { st -> st.copy(options=st.options.copy(quickCheck=v)) }
+     } else Row(verticalAlignment=Alignment.CenterVertically) {
+      Text("لدقة أعلى: نزّل Cohere Nano (516 ميجا) ويراجع الأماكن المشكوك فيها تلقائيًا.",style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
+      TextButton(onClick=onModels) { Text("النماذج") }
+     }
+     Toggle("قراءة المسار كاملًا","يعيد Ultra قراءة الأماكن المشكوك فيها من الملف كله، ويقارن القراءات: يضيف الكلمة الناقصة ويصحح الغلط في النص نفسه. تقريبًا ضعف الوقت.",s.options.ultraTrack,!s.running) { v ->
       Sessions.update { st -> st.copy(options=st.options.copy(ultraTrack=v)) }
      }
      if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "تنكتب الكلمة الناقصة إذا سمعتها قراءتان، وما تحتاج معها «استعادة الكلمات القصيرة». الكلام الخافت جدًا أو المتداخل قد يظل صعبًا.")
