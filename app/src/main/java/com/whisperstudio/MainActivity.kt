@@ -244,7 +244,7 @@ private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكل
   Box {
    TextButton(enabled=!s.running,onClick={ open=true }) { Text(if(s.options.smartModel.isBlank() || s.options.smartModel !in files) "تلقائي · " + (Models.smartModel(s.options,s.selectedModel)?.let(Models::label) ?: "ما فيه نموذج ثانٍ") else Models.label(s.options.smartModel)) }
    DropdownMenu(expanded=open,onDismissRequest={ open=false }) {
-    DropdownMenuItem(text={Text("تلقائي · Cohere ثم أفضل Turbo")},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel="")) }; open=false })
+    DropdownMenuItem(text={Text(if(s.options.readsTrack(s.selectedModel)) "تلقائي · دون Large" else "تلقائي · Cohere ثم أفضل Turbo")},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel="")) }; open=false })
     files.filter { it != s.selectedModel }.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ Sessions.update { it.copy(options=it.options.copy(smartModel=f)) }; open=false }) }
    }
   }
@@ -254,6 +254,7 @@ private const val GAP_HINT = "بعد التفريغ يعيد قراءة الكل
 private fun smartHint(s: StudioState): String {
  val model = Models.smartModel(s.options, s.selectedModel)
  return when {
+  model==null && s.options.readsTrack(s.selectedModel) -> "ثبّت Cohere Nano أو اختر نموذج المراجعة يدويًا. لن يعمل Large تلقائيًا."
   model != null -> "بعد التفريغ يعيد المقاطع المشكوك فيها بـ ${Models.label(model)}، وتطلع لك اقتراحات تقبلها أو ترفضها."
   else -> "يحتاج نموذجًا ثانيًا: نزّل Cohere Transcribe 2 Nano من تبويب النماذج (للروسي: Large v3 Turbo)."
  }
@@ -466,7 +467,7 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      }
     }
     if(s.selectedModel.contains("parakeet-ultra",ignoreCase=true)) {
-     Toggle("قراءة المسار كاملًا","يقرأ Ultra التسجيل من البداية للنهاية مع تداخل يصل لثانيتين. قد يزيد الوقت في المقاطع كثيرة الصمت.",s.options.ultraTrack,!s.running) { v ->
+     Toggle("قراءة المسار كاملًا","يفحص Ultra ما بين الجمل وحدود الكلام بسياق إضافي حتى ثانية من كل جهة. راجع الاقتراحات في «مشاهدة».",s.options.ultraTrack,!s.running) { v ->
       Sessions.update { st -> st.copy(options=st.options.copy(ultraTrack=v)) }
      }
      if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "المسار كامل، وقد يظل الكلام الخافت أو المتداخل صعبًا على النموذج.")
@@ -2687,7 +2688,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      Box {
       TextButton(enabled=enabled,onClick={ pickSmart=true }) { Text("تغيير") }
       DropdownMenu(expanded=pickSmart,onDismissRequest={pickSmart=false}) {
-       DropdownMenuItem(text={Text("تلقائي · Cohere ثم أفضل Turbo")},onClick={ set { it.copy(smartModel="") }; pickSmart=false })
+       DropdownMenuItem(text={Text(if(s.options.readsTrack(s.selectedModel)) "تلقائي · دون Large" else "تلقائي · Cohere ثم أفضل Turbo")},onClick={ set { it.copy(smartModel="") }; pickSmart=false })
        files.forEach { f -> DropdownMenuItem(text={Text(Models.label(f))},onClick={ set { it.copy(smartModel=f) }; pickSmart=false }) }
       }
      }
