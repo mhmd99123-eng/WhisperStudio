@@ -69,6 +69,8 @@ if(NOT ws_src MATCHES "studio_whisper_encode")
             std::vector<float> encoded(1500*1280);
             if (studio_whisper_encode(wstate.inp_mel.data(), encoded.data())) {
                 ggml_backend_tensor_set(wstate.embd_enc, encoded.data(), 0, encoded.size()*sizeof(float));
+                // The CPU helper resets the allocation flag. The external path must do so too.
+                ggml_backend_sched_reset(sched);
                 accelerated = true;
             }
         }
@@ -85,6 +87,10 @@ if(NOT ws_src MATCHES "studio_whisper_encode")
  endif()
  string(REPLACE "${ws_old}" "${ws_new}" ws_src "${ws_src}")
  string(REPLACE "static bool whisper_encode_internal(" "bool (*studio_whisper_encode)(const float *, float *) = nullptr;\nstatic bool whisper_encode_internal(" ws_src "${ws_src}")
+ file(WRITE "${ws_file}" "${ws_src}")
+elseif(NOT ws_src MATCHES "external path must do so too")
+ # Incremental builds can already contain the 2.39.0 hook.
+ string(REPLACE "                accelerated = true;" "                // The external path must do so too\n                ggml_backend_sched_reset(sched);\n                accelerated = true;" ws_src "${ws_src}")
  file(WRITE "${ws_file}" "${ws_src}")
 endif()
 add_subdirectory("${whisper_SOURCE_DIR}" "${whisper_BINARY_DIR}")
