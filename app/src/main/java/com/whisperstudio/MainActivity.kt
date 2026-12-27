@@ -465,6 +465,12 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
       },label={ Text(title) })
      }
     }
+    if(s.selectedModel.contains("parakeet-ultra",ignoreCase=true)) {
+     Toggle("قراءة المسار كاملًا","يقرأ Ultra التسجيل من البداية للنهاية مع تداخل يصل لثانيتين. قد يزيد الوقت في المقاطع كثيرة الصمت.",s.options.ultraTrack,!s.running) { v ->
+      Sessions.update { st -> st.copy(options=st.options.copy(ultraTrack=v)) }
+     }
+     if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "المسار كامل، وقد يظل الكلام الخافت أو المتداخل صعبًا على النموذج.")
+    }
     if(Models.isParakeet(s.selectedModel)) Toggle("استعادة الكلمات القصيرة","يفحص الفجوات بدقة أعلى ويستغرق وقتاً أطول.",s.options.deepRecovery && s.options.gapFill && s.options.secondPass && s.options.vad && s.options.recoverySeconds>0 && s.options.quality>0,!s.running) { v ->
      Sessions.update { st -> st.copy(options=if(v) st.options.copy(deepRecovery=true,quality=2,vad=true,gapFill=true,secondPass=true,recoverySeconds=maxOf(20,st.options.recoverySeconds)) else st.options.copy(deepRecovery=false)) }
     }
@@ -2643,6 +2649,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
        Hint("راجع الاقتراحات في تبويب مشاهدة. إيقاف الاستعادة يُبقي إعدادات الدقة الحالية.")
        if(!o.vad || !o.gapFill || o.recoverySeconds==0 || !o.secondPass) Hint("أعد تشغيل خيار الاستعادة لتفعيل إعدادات الفحص المطلوبة.")
        else if(!o.smart || Models.smartModel(o,s.selectedModel)==null) Hint("للمراجعة بنموذج ثانٍ، ثبّت نموذجاً إضافياً وفعّل التفريغ الذكي.")
+       else if(o.readsTrack(s.selectedModel)) Hint("مراجعة محدودة للفجوات والأسطر المشكوك فيها فقط.")
        else Hint("النموذج الثاني يراجع الأسطر المؤهلة دون حد زمني. يمكنك إيقاف العملية.")
       }
      }
@@ -2697,7 +2704,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      2 -> "للهمس والصوت الواطي. المرور الثاني يرجع أيضاً لما صوته أعلى بوضوح من الخلفية."
      else -> "إذا ضاع كلام خافت ارفعها إلى «عالية» أو «عالية جداً»."
     })
-    Toggle("لا تتخطَّ أي جزء","يفرّغ الملف كله مثل لو أطفأت Silero، لكن يقطّع عند السكتات ويضبط التوقيت على الكلام وارتفاع الصوت، فلا يصير متصلاً. ما يضيع شيء، وأبطأ حسب كمية السكتات في الملف.",o.keepAll,enabled) { v -> set { it.copy(keepAll=v) } }
+    Toggle("لا تتخطَّ أي جزء","يوسّع الفحص بين الجمل، وقد يستبعد الفجوات الهادئة جداً. مع Ultra استخدم «قراءة المسار كاملًا» في شاشة التفريغ لتغطية كل الوقت.",o.keepAll,enabled) { v -> set { it.copy(keepAll=v) } }
    }
    Toggle("ضبط التوقيت على الكلام","يقصّ بداية ونهاية كل مقطع على حدود الكلام المكتشف، أو على ارتفاع الصوت حيث لم يُكتشف كلام، فلا تظهر الترجمة قبل الكلام أو تبقى بعده.",o.snap,enabled) { v -> set { it.copy(snap=v) } }
    Text("أقصى طول للسطر",style=MaterialTheme.typography.bodyMedium)
