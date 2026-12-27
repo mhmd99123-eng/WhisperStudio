@@ -34,6 +34,7 @@ ap.add_argument("--surround", default="", help="decoder harness (tools/decode_ha
 ap.add_argument("--denoise", default="", help="ATTEN[:MIX]: clean every recording with DPDFNet (the app's 16 kHz model, ATTEN dB cap) before the engine; MIX < 1 keeps that share of the cleaned sound and the rest of the original")
 ap.add_argument("--denoise-model", default="", help="DPDFNet ONNX model (16 kHz) for --denoise")
 ap.add_argument("--normalize", nargs="?", const="I=-16:TP=-1.5:LRA=11", default="", help="loudness-normalize every recording with FFmpeg's loudnorm (EBU R128) before the engine; optionally override the filter args, e.g. --normalize I=-23:TP=-2:LRA=7")
+ap.add_argument("--music-dir", default="", help="real music (audio files) for the music recordings, instead of the generated one")
 ap.add_argument("--dump", default="", help="only build the recordings and write them (pcm path, references) to this JSON file")
 args = ap.parse_args()
 RATE, WORK = 16000, "/tmp/eval"
@@ -110,7 +111,16 @@ def pink(n):
     return np.fft.irfft(s, n)
 
 
+real_music = sorted(os.path.join(d, f) for d, _, names in os.walk(args.music_dir) for f in names if f.endswith((".flac", ".wav"))) if args.music_dir else []
+
+
 def music(n):
+    if real_music:
+        for _ in range(20):
+            x = load(real_music[int(rng.integers(0, len(real_music)))])
+            if len(x) < 5 * RATE: continue
+            x = np.tile(x, n // len(x) + 1); at = int(rng.integers(0, len(x) - n + 1)); x = x[at:at + n]
+            if rms(x) > 1e-3: return x
     t = np.arange(n) / RATE
     chords = [(220.0, 277.2, 329.6), (196.0, 246.9, 293.7), (174.6, 220.0, 261.6), (196.0, 246.9, 311.1)]
     out = np.zeros(n)

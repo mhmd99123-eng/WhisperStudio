@@ -1,0 +1,43 @@
+name: Readings lab
+# Several readings of the same recordings, for combining them (tools/readings_lab.py).
+on:
+ workflow_dispatch:
+ push:
+  branches: [lab-241-ultra-complete]
+  paths: ['.github/workflows/readings-lab.yml']
+permissions:
+ contents: read
+jobs:
+ read:
+  runs-on: ubuntu-latest
+  timeout-minutes: 60
+  strategy:
+   fail-fast: false
+   matrix:
+    set: ['23 synth', '59 synth', '71 synth', '101 real', '102 real', '103 real', '83 synth', '97 synth', '201 real', '202 real', '203 real']
+  steps:
+   - uses: actions/checkout@v4
+   - name: Prepare
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg time; pip install -q numpy scipy
+      git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git fetch -q --depth 1 origin "$(sed -n 's/.*FetchContent_Declare(whisper .*GIT_TAG \([0-9a-f]\{40\}\).*/\1/p' "$GITHUB_WORKSPACE/app/src/main/cpp/CMakeLists.txt")" && git checkout -q FETCH_HEAD
+      cd "$GITHUB_WORKSPACE"; cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null
+      cmake --build /tmp/head --target engine-harness ultra-reader -j 4 > /dev/null
+      mkdir -p /tmp/m /tmp/ls /tmp/music; cp /tmp/wcpp/models/for-tests-silero-v6.2.0-ggml.bin /tmp/m/silero.bin
+      gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -D /tmp/m
+      gh release download lab-data -R "$GITHUB_REPOSITORY" -p test-other.tar.gz -p musan-part.tar -D /tmp
+      echo "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  /tmp/m/silero.bin" | sha256sum -c -
+      tar -xzf /tmp/test-other.tar.gz -C /tmp/ls; tar -xf /tmp/musan-part.tar -C /tmp/music
+   - name: Read
+     run: |
+      set -- ${{ matrix.set }}
+      extra=""; [ "$2" = real ] && extra="--music-dir /tmp/music"
+      python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other x x --head x --sentences 10 --seed $1 $extra --dump /tmp/rec.json
+      python3 tools/readings_lab.py /tmp/rec.json /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin /tmp/head/ultra-reader \
+       n13:13:0:1000:1,b13:13:0:1000:3,n20:20:11:1000:1,b20:20:11:1000:3,s13:13:6.5:1000:11,b8:8:3:1000:3,r13:13:6.5:1000:0 \
+       --engine default=/tmp/head/engine-harness:sensitivity=1,enhance=1,quality=1,second=1,adaptive=1 \
+        deep=/tmp/head/engine-harness:sensitivity=1,enhance=513,quality=2,second=1,adaptive=1 \
+        track=/tmp/head/engine-harness:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1 \
+        boost=/tmp/head/engine-harness:sensitivity=2,enhance=3,quality=1,second=1,adaptive=1
