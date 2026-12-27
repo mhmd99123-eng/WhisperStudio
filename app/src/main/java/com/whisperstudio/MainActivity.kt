@@ -2523,6 +2523,51 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
 
 // ───────────────────────── Settings ─────────────────────────
 
+@Composable private fun TurboChipCard(s: StudioState) {
+ val c=LocalContext.current
+ val full=WhisperChip.full(s.selectedModel)
+ val title=if(full) "Large V3" else "Turbo"
+ val scope=rememberCoroutineScope()
+ var ready by remember(full) { mutableStateOf(WhisperChip.ready(c,full)) }
+ var active by remember { mutableStateOf(WhisperChip.enabled(c)) }
+ var busy by remember { mutableStateOf(false) }
+ var msg by remember { mutableStateOf("") }
+ val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+  if(uri!=null && !busy && !s.running) {
+   busy=true;msg="جارٍ فحص الحزمة…"
+   scope.launch {
+    try {
+     withContext(Dispatchers.IO) { WhisperChip.install(c,uri,full) }
+     ready=true;msg="تم التحقق من الملفات. فعّل الخيار ثم جرّب اختبار السرعة."
+    } catch(e:Exception) {msg="تعذّر استيراد الحزمة. تحقق من المساحة والملف. "+e.message.orEmpty().take(90)}
+    finally {busy=false}
+   }
+  }
+ }
+ Card(Modifier.fillMaxWidth()) {
+  Column(Modifier.padding(12.dp)) {
+   Toggle("تسريع Whisper $title التجريبي","للتفريغ الأساسي على S23 Ultra. قارن السرعة مع إيقاف الخيار وراجع تقرير الجودة.",active && ready,ready && !busy && !s.running) {v->WhisperChip.enable(c,v);active=v}
+   if(!ready) {
+    Hint("نزّل الحزمة من GitHub بعد تسجيل الدخول، ثم استورد ZIP بدون فك الضغط. تحتاج مساحة إضافية.")
+    TextButton(enabled=!busy,onClick={runCatching {c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if(full) "https://github.com/mhmd99123-eng/WhisperStudio/actions/runs/52110770592/artifacts/17978116757" else "https://github.com/mhmd99123-eng/WhisperStudio/actions/runs/52110770592/artifacts/17977147062")))}.onFailure{msg="افتح الرابط في المتصفح"}}){ Text("تنزيل حزمة $title") }
+    OutlinedButton(enabled=!busy && !s.running,onClick={picker.launch(arrayOf("*/*"))}){Text("استيراد ZIP")}
+   }
+   
+   if(ready) TextButton(enabled=!busy && !s.running,onClick={
+    busy=true
+    scope.launch {
+     try {
+      withContext(Dispatchers.IO) { WhisperChip.remove(c,full) }
+      ready=WhisperChip.ready(c,full)
+      if(!ready){ WhisperChip.enable(c,false);active=false;msg="أزيلت حزمة التسريع فقط" }
+     } finally { busy=false }
+    }
+   }){Text("إزالة حزمة التسريع فقط")}
+   if(msg.isNotBlank()) Hint(msg)
+  }
+ }
+}
+
 @Composable private fun SettingsScreen(s: StudioState, modifier: Modifier, onModels: ()->Unit) {
  val context = LocalContext.current
  val files by Models.files.collectAsStateWithLifecycle()
@@ -2583,6 +2628,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
     (0..2).forEach { q -> FilterChip(selected=o.quality==q,onClick={set { it.copy(quality=q,gapFill=q>0,secondPass=q>0,deepRecovery=it.deepRecovery && q>0) }},enabled=enabled,label={Text(qualityName(q))}) }
    }
+   if(NpuEncoder.supported && WhisperChip.fits(s.selectedModel)) TurboChipCard(s)
    val npuTools by Models.tools.collectAsStateWithLifecycle()
    if(NpuEncoder.supported) Toggle("شريحة NPU مع Ultra",if(ModernCatalog.NPU in npuTools) "Ultra يقرأ على شريحة الذكاء بدل المعالج: أسرع وأبرد. إذا وقفت الشريحة يكمّل المعالج من نفس المكان."
      else "يحتاج تنزيل «تسريع Ultra · شريحة NPU» من تبويب النماذج.",o.npu && ModernCatalog.NPU in npuTools,enabled && ModernCatalog.NPU in npuTools) { v -> set { it.copy(npu=v) } }
