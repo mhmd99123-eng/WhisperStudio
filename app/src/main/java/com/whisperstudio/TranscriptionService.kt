@@ -319,7 +319,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), if(it.options.readsTrack(it.selectedModel)) "Ultra · قراءة المسار كاملًا · تداخل حتى ثانيتين" else null, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -575,12 +575,18 @@ class TranscriptionService : Service() {
         val totalMs=speech.length()/64
         // Time for the second reader: a share of what the main pass took, at least the seconds
         // chosen in the settings (they alone were the limit before: 20 s for a whole film).
-        val deep=session.options.deepRecovery && session.options.vad && session.options.secondPass && session.options.gapFill && Models.isParakeet(session.selectedModel)
-        val wallMs=if(deep) 0L else maxOf(session.options.recoverySeconds*1000L, mainMs*(if(session.options.quality==2) 50 else 20)/100)
+        val deep=!session.options.readsTrack(session.selectedModel) && session.options.deepRecovery && session.options.vad && session.options.secondPass && session.options.gapFill && Models.isParakeet(session.selectedModel)
+        val track=session.options.readsTrack(session.selectedModel)
+        val wallMs=when {
+            deep -> 0L
+            track -> minOf(session.options.recoverySeconds*1000L, maxOf(3000L,mainMs/4))
+            else -> maxOf(session.options.recoverySeconds*1000L, mainMs*(if(session.options.quality==2) 50 else 20)/100)
+        }
         val rate=getSharedPreferences("service",MODE_PRIVATE).getFloat("refine_rate_$file",0f).takeIf { it>0f } ?: SecondReader.typicalRate(file)
         var audioLeft=minOf(totalMs*(if(session.options.quality==2) 25 else 12)/100, (wallMs/rate).toLong())
         if(totalMs<60000) audioLeft=minOf(totalMs/2,(wallMs/rate).toLong())
         if(deep) audioLeft=totalMs
+        if(track) audioLeft=minOf(audioLeft,maxOf(4000L,totalMs/8))
         val readsSilence=SecondReader.readsSilence(file)
         val intervals=ArrayList<Pair<Long,Long>>()
         val cues=Sessions.state.value.cues
