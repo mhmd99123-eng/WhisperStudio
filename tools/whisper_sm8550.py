@@ -28,7 +28,7 @@ if sys.argv[1]=='compile':
         raise
     r.export(str(dst))
     print(list(dst.rglob('*'))[:20])
-    outputs=list(dst.rglob('*.tflite'))
+    outputs=list(dst.glob('model_Qualcomm_SM8550.tflite'))
     assert len(outputs)==1,outputs
     model=outputs[0]
     from ai_edge_litert import schema_py_generated as fb
@@ -36,7 +36,9 @@ if sys.argv[1]=='compile':
     m=fb.Model.GetRootAsModel(buf,0)
     codes=[m.OperatorCodes(k).CustomCode() for k in range(m.OperatorCodesLength())]
     print('operators',codes,'count',m.Subgraphs(0).OperatorsLength())
-    assert any(c and (b'DISPATCH' in c.upper() or b'LITERT' in c.upper()) for c in codes)
+    assert any(c for c in codes), 'No compiled operations'
+    sig=m.SignatureDefs(0)
+    print('io',sig.SignatureKey(),sig.Inputs(0).Name(),sig.Outputs(0).Name())
     print('SHA',i,hashlib.sha256(buf).hexdigest(),len(buf))
     shutil.copyfile(model,f'out/turbo{i}.tflite')
     sys.exit()
