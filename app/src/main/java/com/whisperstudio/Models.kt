@@ -119,7 +119,12 @@ object Models {
   * else Cohere (when it reads every language asked for), else the best multilingual Whisper
   * installed, Turbo first. Never the model of the run itself. One choice for the hint on the
   * screen and for the run (2.32-2.34 said Turbo and ran Small). */
- fun smartModel(o: Options, selected: String): String? = SecondReader.pick(files.value, o, selected)
+ fun smartModel(o: Options, selected: String): String? {
+  val pick=SecondReader.pick(files.value, o, selected)
+  // Never silently fall back to a large Whisper in full-track mode.
+  if(o.readsTrack(selected) && pick!=o.smartModel && pick?.contains("large",ignoreCase=true)==true) return null
+  return pick
+ }
  /** The best multilingual Whisper installed (a locked language needs one, Parakeet has no lock). */
  fun multilingualWhisper(o: Options): String? = SecondReader.whispers(files.value, o).firstOrNull()
  fun select(file: String) {
