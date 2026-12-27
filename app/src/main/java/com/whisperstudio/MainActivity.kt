@@ -2529,7 +2529,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
  val title=if(full) "Large V3" else "Turbo"
  val scope=rememberCoroutineScope()
  var ready by remember(full) { mutableStateOf(WhisperChip.ready(c,full)) }
- var active by remember { mutableStateOf(WhisperChip.enabled(c)) }
+ var active by remember(s.running) { mutableStateOf(WhisperChip.enabled(c)) }
  var busy by remember { mutableStateOf(false) }
  var msg by remember { mutableStateOf("") }
  val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
