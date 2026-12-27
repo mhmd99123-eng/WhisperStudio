@@ -260,16 +260,16 @@ Not verified: time, heat and memory on the phone, the NPU with the full track, a
 
 ## 2.42 Lab: quick review (Ultra once, Cohere on the doubtful places)
 
-2026-12-27, GitHub runners, four threads, recordings not used before (seeds 501-507, long sets 4 and 6; 91 min, 13168
+2026-12-27, GitHub runners, four threads, recordings not used before (seeds 501-507, long sets 2, 4 and 6; 15380
 words; `quick_review_lab.py`, a port of VoiceCheck.kt). The full track is off by default from here on.
 
 | | Wrong | Lost | Extra | WER | Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2.38.1, recovery of short words | 882 | 403 | 149 | 10.89% | 1455 s |
-| Ultra, balanced | 821 | 440 | 133 | 10.59% | 905 s |
-| 2.42, quick review | 702 | 414 | 150 | 9.61% | 1138 s |
+| 2.38.1, recovery of short words | 1030 | 419 | 167 | 10.51% | 1736 s |
+| Ultra, balanced | 972 | 461 | 151 | 10.30% | 1091 s |
+| 2.42, quick review | 823 | 426 | 166 | 9.20% | 1383 s |
 
-Cohere read 52 % of the sound. Better than 2.38.1 in 7 of 9 sets. Lost words did not improve on 2.38.1 here (403 -> 414),
+Cohere read about half of the sound. Better than 2.38.1 in 8 of 10 sets. Lost words did not improve on 2.38.1 here (419 -> 426),
 unlike the estimate made on the older sets. Four synthesized sentences with swear words came back unmasked; a masked
 word never replaces another in any case. The app itself weaves the words into the lines, which keeps a line whose words
 Cohere did not hear, so its text can differ slightly from this port.
