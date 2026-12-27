@@ -428,6 +428,9 @@ def run(harness, rec, profile, vad):
     r = subprocess.run([harness, args.model, rec["pcm"], vad, f"threads={args.threads}"] + profiles[profile],
                        capture_output=True, text=True, errors="replace")
     items = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+    # Full track: the whole subtitle is written again once the readings are compared.
+    for k in [k for k, x in enumerate(items) if x["type"] == "rewrite"][-1:]:
+        items = [x for x in items[:k] if x["type"] != "cue" or x["start"] < items[k]["start"]] + items[k + 1:]
     errors = [x for x in items if x["type"] == "error"]
     if r.returncode != 0 or errors: print(f"  harness failed on {rec['name']}: {errors or r.stderr[-300:]}")
     result = score(rec, items); result["seconds"] = time.time() - started

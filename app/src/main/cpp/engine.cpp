@@ -10,6 +10,7 @@
 #include "cue_split.h"
 #include "cpu_cores.h"
 #include "cue_layout.h"
+#include "second_opinion.h"
 #include "dsp.h"
 #include "voice_net.h"
 #include <whisper.h>
@@ -80,6 +81,7 @@ struct Bridge {
  std::string language;                                    // language of the current window
  std::string rescueLabel;                                 // "3/12" during the second pass
  std::vector<studio::SpeechWindow> *words = nullptr;      // gap fill only: where each written word is
+ std::vector<studio::Word> *kept = nullptr;               // full track: every written word, to compare with the other readings
 };
 
 // [method]: the callback to call (default: onSegment, a finished cue).
@@ -132,6 +134,23 @@ const char *rejectionReason(Bridge &b, long long start, long long end, const std
 // One recognized segment on the source timeline, with its tokens (word timing, confidence).
 struct Segment { long long start = 0, end = 0; std::string text; std::vector<studio::Piece> pieces; };
 
+// Cues trimmed to the speech they cover, kept readable, and handed to the app.
+void emitCues(Bridge &b, std::vector<studio::LaidCue> cues, int64_t window_end) {
+ for (auto &c : cues) {
+  long long s = c.start, e = c.end;
+  // Models open a cue early and close it late across pauses; trim it to the speech it covers
+  // (never past detected speech). Where the speech map found nothing (or there is none), loudness.
+  if (b.snap) {
+   const long long minimum = 16000 * 3 / 10;
+   const bool done = b.tight && studio::snap_to_speech(*b.tight, s, e, minimum);
+   if (!done && b.loud) studio::snap_to_speech(*b.loud, s, e, minimum);
+  }
+  c.start = s; c.end = e;
+ }
+ studio::ensure_readable(cues, window_end);
+ for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf, c.times); }
+}
+
 // Turns the segments of one window into laid-out, trimmed, readable cues.
 void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t window_end) {
  std::vector<studio::Word> words;
@@ -151,6 +170,7 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
   b.covered.push_back({static_cast<size_t>(start), static_cast<size_t>(end), true});
   auto segment = studio::words_of_segment(s.pieces, start, end);
   if (segment.empty()) segment = studio::words_of_segment({{" " + s.text, start, end}}, start, end);
+  if (b.kept) b.kept->insert(b.kept->end(), segment.begin(), segment.end());
   if (b.words) for (const auto &w : segment) b.words->push_back({static_cast<size_t>(std::max<int64_t>(0, w.start)), static_cast<size_t>(std::max<int64_t>(w.end, w.start + 1)), true});
   if (b.max_chars <= 0) {
    // The model's own segments, unchanged (one cue each).
@@ -161,37 +181,7 @@ void layoutAndEmit(Bridge &b, const std::vector<Segment> &segments, int64_t wind
   }
   words.insert(words.end(), segment.begin(), segment.end());
  }
- auto cues = b.max_chars > 0 ? studio::layout_cues(words, b.max_chars, b.max_lines) : plain;
- for (auto &c : cues) {
-  long long s = c.start, e = c.end;
-  // Models open a cue early and close it late across pauses; trim it to the speech it covers
-  // (never past detected speech). Where the speech map found nothing (or there is none), loudness.
-  if (b.snap) {
-   const long long minimum = 16000 * 3 / 10;
-   const bool done = b.tight && studio::snap_to_speech(*b.tight, s, e, minimum);
-   if (!done && b.loud) studio::snap_to_speech(*b.loud, s, e, minimum);
-  }
-  c.start = s; c.end = e;
- }
- studio::ensure_readable(cues, window_end);
- for (const auto &c : cues) { if (cancelled) return; emit(b, c.start, c.end, c.text, c.conf, c.times); }
-}
-
-// Complement of the original speech windows. Never move a cut in the main pass.
-// Revisit a shared edge only if it cuts through detected speech.
-std::vector<studio::SpeechWindow> ultraChecks(const std::vector<studio::SpeechWindow> &windows,
- const std::vector<studio::SpeechWindow> &speech, size_t from, size_t total) {
- std::vector<studio::SpeechWindow> checks;
- size_t cursor=from;
- for(const auto &w:windows){
-  if(w.start>cursor) checks.push_back({cursor,w.start,true});
-  else if(w.start==cursor && cursor>from+4800 && cursor+4800<total &&
-    studio::speech_coverage(speech,cursor-1600,cursor+1600)>0.65)
-   checks.push_back({cursor-4800,cursor+4800,true});
-  cursor=std::max(cursor,w.end);
- }
- if(cursor<total) checks.push_back({cursor,total,true});
- return studio::merge_ranges(std::move(checks),3200);
+ emitCues(b, b.max_chars > 0 ? studio::layout_cues(words, b.max_chars, b.max_lines) : plain, window_end);
 }
 
 // One whisper_full result as segments.
@@ -421,7 +411,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   Bridge b{};
   b.env=env; b.callback=cb; b.segment=env->GetMethodID(cls,"onSegment","(JJ[B[B[ILjava/lang/String;)V");
   b.trace=&trace; b.audio=audio.data; b.snap=snap; b.max_chars=max_chars; b.max_lines=std::clamp<int>(max_lines,1,2);
-  auto status=[&](int progress,const std::string &text) { auto s=env->NewStringUTF(text.c_str()); env->CallVoidMethod(cb,progressMethod,progress,s); env->DeleteLocalRef(s); if(env->ExceptionCheck()) cancelled=true; };
+  // Full track: the first reading and its passes are the first half of the bar, the comparison the second.
+  bool firstHalf = false;
+  auto status=[&](int progress,const std::string &text) { if (firstHalf) progress = progress / 2; auto s=env->NewStringUTF(text.c_str()); env->CallVoidMethod(cb,progressMethod,progress,s); env->DeleteLocalRef(s); if(env->ExceptionCheck()) cancelled=true; };
   // Library logging is formatted even though Android discards stderr.
   whisper_log_set([](enum ggml_log_level, const char *, void *) {}, nullptr);
   // 0 = automatic: fast cores currently available to this process (changes
@@ -529,6 +521,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const bool multi = std::string(lang) == "multi";
   const bool parakeetModel = std::string(m).find("parakeet") != std::string::npos;
   const bool ultraTrack = (enhance & 1024) && !partial && std::string(m).find("parakeet-ultra") != std::string::npos;
+  firstHalf = ultraTrack;
   if (partial) {
    // Each requested range as one window (split at quiet points if long).
    for (const auto &r : only) {
@@ -559,7 +552,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   }
   // Nothing skipped: the stretches between speech windows become windows too (cut at quiet
   // points, at most 28 s); a stretch with nothing above the background is left out.
-  if (!ultraTrack && keepAll && haveSpeechMap && !partial) {
+  if (keepAll && haveSpeechMap && !partial) {
    std::vector<studio::SpeechWindow> all;
    size_t cursor = 0;
    auto fill = [&](size_t a, size_t z) {
@@ -612,7 +605,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    mainShare = std::clamp(static_cast<int>(90 * expected), 60, 88);
   }
   // Gap fill runs last (95-99%); the app asks for it only with a Parakeet model.
-  const bool gapFill = (ultraTrack || (enhance & GapFill) != 0) && !partial && std::string(m).find("parakeet") != std::string::npos;
+  // The full track compares whole readings instead; with it, gap fill runs only when the recovery
+  // of short words was asked for too, and offers only what another reading heard as well.
+  const bool gapFill = (enhance & GapFill) != 0 && (!ultraTrack || deepRecovery) && !partial && std::string(m).find("parakeet") != std::string::npos;
   if (gapFill && !rescue) mainShare = 88;
 
   std::string detectedLanguage;
@@ -654,6 +649,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   const jmethodID gapMethod = gapFill && pk ? env->GetMethodID(cls, "onGap", "(JJ[B[B[ILjava/lang/String;)V") : nullptr;
   if (gapFill && pk && !gapMethod && env->ExceptionCheck()) env->ExceptionClear();
   if (pk) b.words = &wordSpans;
+  std::vector<studio::Word> firstReading;
+  if (pk && ultraTrack) b.kept = &firstReading;
+  struct Offer { long long start, end; std::string text; std::vector<float> conf; std::vector<int64_t> times; };
+  std::vector<Offer> offers; // full track: what gap fill heard, until the readings are compared
   const jmethodID holeMethod = (enhance & ReportHoles) && !partial ? env->GetMethodID(cls, "onHole", "(JJI)V") : nullptr;
   if ((enhance & ReportHoles) && !partial && !holeMethod && env->ExceptionCheck()) env->ExceptionClear();
   const bool auto_language = std::string(lang) == "auto" || multi;
@@ -924,17 +923,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    const size_t target = remaining > 16000 ? remaining-16000 : 0;
    std::unique_ptr<Mapping> original;
    if (!rawPath.empty() && rawPath != p) original=std::make_unique<Mapping>(rawPath.c_str());
-   const auto holes = (enhance & GapFill) ? wordless(wordSpans, adaptive ? target : std::max<size_t>(60 * 16000, speechSamples / 4)) : std::vector<studio::SpeechWindow>{};
+   const auto holes = wordless(wordSpans, adaptive ? target : std::max<size_t>(60 * 16000, speechSamples / 4));
    const auto writtenForRecovery = studio::merge_ranges(wordSpans,0);
    // One reading of [h] with context; the words whose middle lies in the stretch.
    struct Heard { std::string text; std::vector<float> conf; std::vector<int64_t> times; long long first = -1, last = -1; float mean = 0; };
-   auto hear = [&](const studio::SpeechWindow &h, int chain, int channel = -1, bool track = false) {
+   auto hear = [&](const studio::SpeechWindow &h, int chain, int channel = -1) {
     Heard out;
     // Shift the boosted window so a second reading sees different word boundaries.
-    const size_t pad = track ? 16000 : deepRecovery && chain != 0 ? 14400 : 8000;
+    const size_t pad = deepRecovery && chain != 0 ? 14400 : 8000;
     const size_t a = h.start > pad ? h.start - pad : 0, z = std::min(total, h.end + pad);
     const size_t cost = std::max<size_t>(z-a, 19200);
-    if (!track && adaptive && (cost > remaining || Clock::now() >= deadline)) return out;
+    if (adaptive && (cost > remaining || Clock::now() >= deadline)) return out;
     const float *base = original && original->bytes/4 >= z ? original->data : audio.data;
     std::vector<float> buffer;
     if (channel >= 0) {
@@ -946,13 +945,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
      return out;
 #endif
     } else buffer.assign(base+a,base+z);
-    if (adaptive && !track) remaining -= cost;
+    if (adaptive) remaining -= cost;
     studio::enhance(buffer, chain, noise);
     if (buffer.size() < 16000 * 12 / 10) buffer.resize(16000 * 12 / 10, 0.f);
     auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
     pp.n_threads = threadCount(); pp.no_context = true;
     pp.abort_callback = abortRun; pp.abort_callback_user_data = timeLimit ? &runDeadline : nullptr;
-    if (adaptive && !track) pp.abort_callback_user_data = &deadline;
+    if (adaptive) pp.abort_callback_user_data = &deadline;
     if (parakeet_full(pk, pp, buffer.data(), static_cast<int>(buffer.size())) != 0 || cancelled) return out;
     for (const auto &s : parakeetSegments(pk, static_cast<int64_t>(a), static_cast<int64_t>(z))) {
      for (const auto &w : studio::words_of_segment(s.pieces, s.start, s.end)) {
@@ -961,7 +960,6 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
       const std::string word = studio::trim(w.text);
       // Unsure words are left out, as in the second pass (measured: more wrong than right).
       if (word.empty() || (!adaptive && w.p < 0.5f)) continue;
-      if (track && (middle < static_cast<long long>(h.start) || middle >= static_cast<long long>(h.end) || w.p < 0.62f || studio::speech_coverage(heardGaps,middle-1600,middle+1600)>0)) continue;
       if (adaptive && studio::speech_coverage(writtenForRecovery,middle-1600,middle+1600)>0.5) continue;
       if (!out.text.empty()) out.text += ' ';
       out.text += word; out.conf.push_back(w.p); out.times.push_back(w.start); out.times.push_back(w.end);
@@ -992,31 +990,132 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
     // Raised background (wind, music) can come out as a few unsure words: kept only when the
     // model is reasonably sure of them; anything kept is still only a suggestion.
     if (heard.text.empty() || (!speech && heard.mean < 0.45f && (!adaptive || studio::speech_coverage(hybrid,h.start,h.end) < 0.6))) continue;
+    if (ultraTrack) { offers.push_back({heard.first, std::max(heard.last, heard.first + 1), heard.text, heard.conf, heard.times}); continue; }
     emit(b, heard.first, std::max(heard.last, heard.first + 1), heard.text, heard.conf, heard.times, gapMethod);
     heardGaps.push_back(h);
    }
-   if(ultraTrack && !cancelled) {
-    const auto checks=ultraChecks(windows,tight,from,total);
-    heardGaps=studio::merge_ranges(std::move(heardGaps),0);
-    size_t count=0;
-    std::vector<studio::SpeechWindow> extra;
-    for(const auto &region:checks) {
-     if(cancelled) break;
-     status(99,"Ultra · مراجعة المسار " + std::to_string(++count) + "/" + std::to_string(checks.size()));
-     for(size_t a=region.start;a<region.end && !cancelled;) {
-      size_t z=std::min(a+size_t(12*16000),region.end);
-      if(z<region.end) z=studio::quietest_point(audio.data,z-16000,z);
-      studio::SpeechWindow part{a,z,true};
-      const Heard candidate=hear(part,flags,-1,true);
-      if(!candidate.text.empty() && candidate.mean>=0.72f) {
-       emit(b,candidate.first,std::max(candidate.last,candidate.first+1),candidate.text,candidate.conf,candidate.times,gapMethod);
-       extra.push_back({static_cast<size_t>(candidate.first),static_cast<size_t>(candidate.last),true});
-      }
-      a=z;
-     }
+  }
+
+  // 6b) Full track (Parakeet Ultra): two more readings, compared with the first word by word
+  // (second_opinion.h). The first ("around") covers the whole track in plain windows with a second
+  // of context on each side; it is left out only where every written word is sure and nothing that
+  // could be a voice went without words. The second ("raised") reads the speech windows again with
+  // quiet voices raised, only where the first two differ: elsewhere it could not change anything.
+  if (pk && ultraTrack && !cancelled) {
+   firstHalf = false;
+   b.kept = nullptr;
+   const jmethodID rewrite = env->GetMethodID(cls, "onRewrite", "(JI)V");
+   if (!rewrite && env->ExceptionCheck()) env->ExceptionClear();
+   const auto byStart = [](const studio::Word &l, const studio::Word &r) { return l.start < r.start; };
+   std::stable_sort(firstReading.begin(), firstReading.end(), byStart);
+   std::vector<studio::SpeechWindow> activity = hybrid;
+   activity.insert(activity.end(), loud.begin(), loud.end());
+   if (haveSpeechMap) { activity.insert(activity.end(), tight.begin(), tight.end()); activity.insert(activity.end(), b.loose->begin(), b.loose->end()); }
+   const auto silentSpeech = studio::wordless_speech(studio::merge_ranges(std::move(activity), 0), studio::merge_ranges(wordSpans, 0), 2400, 3200, 4800, from);
+   auto wordsIn = [](const std::vector<studio::Word> &all, size_t a, size_t z) {
+    std::vector<studio::Word> out;
+    for (auto it = std::lower_bound(all.begin(), all.end(), static_cast<int64_t>(a) - 480000, [](const studio::Word &w, int64_t t) { return w.start < t; }); it != all.end() && it->start < static_cast<int64_t>(z); ++it) {
+     const int64_t middle = (it->start + it->end) / 2;
+     if (middle >= static_cast<int64_t>(a) && middle < static_cast<int64_t>(z)) out.push_back(*it);
     }
-    heardGaps.insert(heardGaps.end(),extra.begin(),extra.end());
-    heardGaps=studio::merge_ranges(std::move(heardGaps),0);
+    return out;
+   };
+   // One plain reading of [a, z) with [context] around it; only words whose middle lies inside.
+   auto read = [&](size_t a, size_t z, size_t context, int chain, std::vector<studio::Word> &into) {
+    const size_t s = a > context ? a - context : 0, e = std::min(total, z + context);
+    std::vector<float> buffer(audio.data + s, audio.data + e);
+    studio::enhance(buffer, chain, noise);
+    if (buffer.size() < 19200) buffer.resize(19200, 0.f);
+    auto pp = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+    pp.n_threads = threadCount(); pp.no_context = true;
+    pp.abort_callback = abortRun; pp.abort_callback_user_data = nullptr;
+    if (parakeet_full(pk, pp, buffer.data(), static_cast<int>(buffer.size())) != 0 || cancelled) return;
+    for (const auto &segment : parakeetSegments(pk, static_cast<int64_t>(s), static_cast<int64_t>(e)))
+     for (const auto &w : studio::words_of_segment(segment.pieces, segment.start, segment.end)) {
+      const int64_t middle = (w.start + w.end) / 2;
+      if (middle >= static_cast<int64_t>(a) && middle < static_cast<int64_t>(z)) into.push_back(w);
+     }
+   };
+   std::vector<studio::SpeechWindow> grid;
+   for (size_t a = from; a < total;) {
+    size_t z = std::min(total, a + size_t(13 * 16000));
+    if (z < total) { z = studio::quietest_point(audio.data, z - 2 * 16000, z); if (total - z < 16000) z = total; }
+    const auto written = wordsIn(firstReading, a, z);
+    const bool unsure = std::any_of(written.begin(), written.end(), [](const studio::Word &w) { return w.p < 0.85f; });
+    if (unsure || studio::speech_coverage(silentSpeech, static_cast<long long>(a), static_cast<long long>(z)) > 0) grid.push_back({a, z, true});
+    a = z;
+   }
+   std::vector<studio::Word> around, raised;
+   size_t step = 0;
+   const std::string npu = studio_encoder ? " · NPU" : "";
+   for (const auto &w : grid) {
+    if (cancelled) break;
+    ++step;
+    status(50 + static_cast<int>(28 * step / grid.size()), "قراءة المسار كاملًا " + std::to_string(step) + "/" + std::to_string(grid.size()) + npu);
+    read(w.start, w.end, 16000, flags, around);
+   }
+   std::stable_sort(around.begin(), around.end(), byStart);
+   // Where the two readings differ, and where the second heard words outside the speech windows.
+   std::vector<studio::SpeechWindow> again;
+   if (!cancelled) {
+    auto differs = [&](size_t a, size_t z) {
+     const auto one = wordsIn(firstReading, a, z), two = wordsIn(around, a, z);
+     if (one.size() != two.size()) return true;
+     for (size_t i = 0; i < one.size(); ++i) if (studio::opinion_key(one[i].text) != studio::opinion_key(two[i].text)) return true;
+     return false;
+    };
+    for (const auto &w : windows) if (studio::speech_coverage(grid, static_cast<long long>(w.start), static_cast<long long>(w.end)) > 0 && differs(w.start, w.end)) again.push_back(w);
+    const auto already = studio::merge_ranges(wordSpans, 0);
+    std::vector<studio::SpeechWindow> outside;
+    for (const auto &w : around) if (studio::speech_coverage(windows, w.start, std::max(w.end, w.start + 1)) < 0.5 && studio::speech_coverage(already, w.start, std::max(w.end, w.start + 1)) < 0.5)
+     outside.push_back({static_cast<size_t>(std::max<int64_t>(0, w.start)), static_cast<size_t>(std::max(w.end, w.start + 1)), true});
+    auto extra = studio::pack_windows(audio.data, total, studio::merge_ranges(std::move(outside), 0), 16000, 16000, 14 * 16000);
+    again.insert(again.end(), extra.begin(), extra.end());
+   }
+   step = 0;
+   for (const auto &w : again) {
+    if (cancelled) break;
+    ++step;
+    status(78 + static_cast<int>(20 * step / again.size()), "مقارنة القراءات " + std::to_string(step) + "/" + std::to_string(again.size()) + npu);
+    read(w.start, w.end, 0, flags | studio::EnhanceOn | studio::EnhanceBoost, raised);
+   }
+   if (!cancelled) {
+    std::stable_sort(raised.begin(), raised.end(), byStart);
+    const auto opinion = studio::compare_readings(firstReading, around, raised);
+    const int touched = opinion.added + opinion.changed + opinion.dropped;
+    if(trace.active()) trace.notes << "المسار كامل · أضيف " << opinion.added << " · صُحح " << opinion.changed << " · حُذف " << opinion.dropped << "\n";
+    if (rewrite && touched > 0 && !opinion.words.empty()) {
+     env->CallVoidMethod(cb, rewrite, static_cast<jlong>(from * 1000 / 16000), static_cast<jint>(touched));
+     if (env->ExceptionCheck()) cancelled = true;
+     const auto &all = opinion.words;
+     for (size_t i = 0; i < all.size() && !cancelled;) {
+      size_t j = i + 1;
+      while (j < all.size() && all[j].start - all[j - 1].end <= 24000 && !(j - i >= 60 && all[j - 1].sentence_end) && !(max_chars <= 0 && all[j - 1].segment_end)) ++j;
+      const std::vector<studio::Word> group(all.begin() + static_cast<std::ptrdiff_t>(i), all.begin() + static_cast<std::ptrdiff_t>(j));
+      emitCues(b, studio::layout_cues(group, max_chars > 0 ? max_chars : 1000, b.max_lines), j < all.size() ? all[j].start - 1280 : static_cast<int64_t>(total));
+      i = j;
+     }
+     wordSpans.clear();
+     for (const auto &w : all) wordSpans.push_back({static_cast<size_t>(std::max<int64_t>(0, w.start)), static_cast<size_t>(std::max<int64_t>(w.end, w.start + 1)), true});
+    }
+    // Gap fill's words that nobody else heard are nearly always wrong (16 of 296 right): not offered.
+    const auto written = studio::merge_ranges(wordSpans, 0);
+    for (const auto &o : offers) {
+     if (cancelled) break;
+     if (studio::speech_coverage(written, o.start, o.end) > 0.5) continue;
+     size_t same = 0, count = 0, at = 0;
+     for (size_t i = 0; i <= o.text.size(); ++i) if (i == o.text.size() || o.text[i] == ' ') {
+      const std::string key = studio::opinion_key(o.text.substr(at, i - at)); at = i + 1;
+      if (key.empty()) continue;
+      ++count;
+      const int64_t t = 2 * count - 2 < o.times.size() ? o.times[2 * count - 2] : o.start;
+      for (const auto *other : {&around, &raised}) if (std::any_of(other->begin(), other->end(), [&](const studio::Word &w) { return std::llabs(w.start - t) < 9600 && studio::opinion_key(w.text) == key; })) { ++same; break; }
+     }
+     if (!count || 2 * same < count) continue;
+     emit(b, o.start, o.end, o.text, o.conf, o.times, gapMethod);
+     heardGaps.push_back({static_cast<size_t>(o.start), static_cast<size_t>(o.end), true});
+    }
+    heardGaps = studio::merge_ranges(std::move(heardGaps), 0);
    }
   }
 

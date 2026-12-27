@@ -55,7 +55,7 @@ void startEncoder(const char *command) {
 struct Str : _jobject { std::string s; };
 template <typename T> struct Arr : _jobject { std::vector<T> v; };
 _jobject callbackObject, classObject;
-int segmentId, gapId, progressId, noticeId, holeId;
+int segmentId, gapId, progressId, noticeId, holeId, rewriteId;
 std::string pendingError;
 std::vector<std::unique_ptr<_jobject>> objects; // freed at exit (a run makes a few thousand)
 
@@ -84,6 +84,7 @@ jmethodID JNICALL GetMethodID(JNIEnv *, jclass, const char *name, const char *) 
     if (n == "onProgress") return reinterpret_cast<jmethodID>(&progressId);
     if (n == "onNotice") return reinterpret_cast<jmethodID>(&noticeId);
     if (n == "onHole") return reinterpret_cast<jmethodID>(&holeId);
+    if (n == "onRewrite") return reinterpret_cast<jmethodID>(&rewriteId);
     return nullptr;
 }
 void JNICALL DeleteLocalRef(JNIEnv *, jobject) {}
@@ -120,6 +121,10 @@ void JNICALL CallVoidMethodV(JNIEnv *, jobject, jmethodID id, va_list args) {
         const jlong start = va_arg(args, jlong), end = va_arg(args, jlong);
         const jint sure = va_arg(args, jint);
         std::printf("{\"type\":\"hole\",\"start\":%lld,\"end\":%lld,\"sure\":%d}\n", static_cast<long long>(start), static_cast<long long>(end), static_cast<int>(sure));
+        std::fflush(stdout);
+    } else if (id == reinterpret_cast<jmethodID>(&rewriteId)) {
+        const jlong from = va_arg(args, jlong); const jint touched = va_arg(args, jint);
+        std::printf("{\"type\":\"rewrite\",\"start\":%lld,\"touched\":%d}\n", static_cast<long long>(from), static_cast<int>(touched));
         std::fflush(stdout);
     } else if (id == reinterpret_cast<jmethodID>(&noticeId)) {
         std::fprintf(stderr, "\nnotice %d\n", va_arg(args, jint));
