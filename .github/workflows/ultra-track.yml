@@ -1,4 +1,4 @@
-name: Ultra track comparison
+name: Ultra gap comparison
 on:
  push:
   branches: [lab-240-ultra]
