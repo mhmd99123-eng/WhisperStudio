@@ -54,7 +54,7 @@ object CrashLog {
  fun take(context: Context): String? = runCatching {
   val file = File(context.filesDir, FILE)
   val prefs = context.getSharedPreferences("service", Context.MODE_PRIVATE)
-  val exit = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
+  val exit = context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 12).firstOrNull { it.processName == context.packageName }
   // Only a recent one (not an old exit found the first time this runs).
   val fresh = exit != null && exit.timestamp > prefs.getLong("exit_seen", 0L) && exit.timestamp > System.currentTimeMillis() - 86_400_000L
   if (exit != null) prefs.edit().putLong("exit_seen", maxOf(exit.timestamp, prefs.getLong("exit_seen", 0L))).apply()
