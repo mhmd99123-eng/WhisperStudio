@@ -19,6 +19,7 @@ for rec in recs:
         s = r.create_stream(); s.accept_waveform(16000, c); r.decode_stream(s); rows.append([a // 16, z // 16, s.result.text]); a = z
     out.append({"name": rec["name"], "sec": time.time() - t, "rows": rows}); print(rec["name"], round(time.time() - t, 1), rows[0][2][:80], flush=True)
 b = base64.b85encode(lzma.compress(json.dumps({"engine": {}, "readings": {}, "cohere": out}).encode())).decode()
+if not any(r[2] for o in out for r in o["rows"]): sys.exit("no text at all")
 print("BLOCK-BEGIN")
 for i in range(0, len(b), 4000): print("|" + b[i:i + 4000])
 print("BLOCK-END")
