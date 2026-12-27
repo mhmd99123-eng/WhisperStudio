@@ -1,0 +1,33 @@
+name: Compare Whisper encoder weights
+on:
+  push:
+    branches: [lab-239-whisper-sm8550]
+    paths: ['.github/workflows/compare-whisper-weights.yml']
+permissions:
+  contents: read
+jobs:
+  weights:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install -q huggingface-hub numpy safetensors
+          HF_HUB_DISABLE_XET=1 python -u - <<'PY'
+          import hashlib
+          from huggingface_hub import hf_hub_download
+          from safetensors import safe_open
+          import numpy as np
+          def parts(name):
+              data=hf_hub_download('openai/whisper-large-v3'+name, 'model.safetensors')
+              print(data)
+              with safe_open(data,framework='np') as f:
+                  return {k:hashlib.sha256(f.get_tensor(k).astype('<f4').tobytes()).hexdigest() for k in f.keys() if k.startswith('model.encoder.')}
+          turbo=parts('-turbo')
+          full=parts('')
+          assert len(turbo)>450 and turbo.keys()==full.keys()
+          changes=[k for k in full if full[k]!=turbo[k]]
+          print('Encoder tensors:',len(turbo),'different:',len(changes),changes[:5])
+          PY
