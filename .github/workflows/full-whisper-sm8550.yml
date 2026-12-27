@@ -1,0 +1,55 @@
+name: Large v3 SM8550
+on:
+  push:
+    branches: [lab-239-whisper-sm8550]
+    paths: ['.github/workflows/full-whisper-sm8550.yml']
+permissions:
+  contents: read
+jobs:
+  encoder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: whisper-pip-239-v2
+          save-always: true
+      - run: |
+          pip install -q ai-edge-litert==2.3.0
+          python - <<'PY'
+          from ai_edge_litert.aot.vendors.qualcomm import target
+          from ai_edge_litert.aot import aot_compile
+          import inspect
+          print(target.Target(target.SocModel.SM8550))
+          print(inspect.signature(aot_compile.aot_compile))
+          PY
+          pip index versions ai-edge-litert-sdk-qualcomm || true
+          df -h .
+      - if: hashFiles('tools/whisper_sm8550.py') != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libc++1 libc++abi1
+          pip install -q tensorflow-cpu==2.19.1 safetensors huggingface-hub
+          pip install ai-edge-litert-sdk-qualcomm==2.3.0
+          ldd $(find "$pythonLocation" -name libLiteRtCompilerPlugin_Qualcomm.so | head -1)
+          sed -e 's@openai/whisper-large-v3-turbo@openai/whisper-large-v3@g' -e 's@out/turbo@out/large@g' tools/whisper_sm8550.py > full.py
+          python -u full.py
+          python - <<'PY'
+          from ai_edge_litert import schema_py_generated as fb
+          from pathlib import Path
+          for path in sorted(Path("out").glob('*')):
+              model=fb.Model.GetRootAsModel(path.read_bytes(),0)
+              sig=model.SignatureDefs(0)
+              print(path,sig.SignatureKey(),sig.Inputs(0).Name(),sig.Outputs(0).Name())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: success() && hashFiles('out/*.tflite') != ''
+        with:
+          name: large-v3-sm8550
+          path: out/
+          retention-days: 7
