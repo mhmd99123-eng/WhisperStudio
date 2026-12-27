@@ -876,7 +876,7 @@ class TranscriptionService : Service() {
                 WhisperChip.enabled(this) && WhisperChip.ready(this,WhisperChip.full(file.name)) && (bench || ranges==null)) {
                 callback.onProgress(0,"تجهيز شريحة Whisper")
                 CrashLog.beginChip(this,WhisperChip.full(file.name))
-                try { WhisperChip.open(this,WhisperChip.full(file.name)) }
+                try { WhisperClient(this,WhisperChip.full(file.name)).connect() }
                 catch(e:Exception){ CrashLog.finishChip();npuNote="تعذّر تحميل تسريع Whisper، استُخدم المعالج. "+e.message.orEmpty().take(100);null }
                 catch(e:LinkageError){ CrashLog.finishChip();npuNote="مكتبة التسريع غير متاحة، استُخدم المعالج.";null }
             } else null
