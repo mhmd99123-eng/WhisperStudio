@@ -467,10 +467,10 @@ private object Performance { val on = kotlinx.coroutines.flow.MutableStateFlow(f
      }
     }
     if(s.selectedModel.contains("parakeet-ultra",ignoreCase=true)) {
-     Toggle("قراءة المسار كاملًا","يفحص Ultra ما بين الجمل وحدود الكلام بسياق إضافي حتى ثانية من كل جهة. راجع الاقتراحات في «مشاهدة».",s.options.ultraTrack,!s.running) { v ->
+     Toggle("قراءة المسار كاملًا","يعيد Ultra قراءة الأماكن المشكوك فيها من الملف كله، ويقارن القراءات: يضيف الكلمة الناقصة ويصحح الغلط في النص نفسه. أدق وأبطأ.",s.options.ultraTrack,!s.running) { v ->
       Sessions.update { st -> st.copy(options=st.options.copy(ultraTrack=v)) }
      }
-     if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "المسار كامل، وقد يظل الكلام الخافت أو المتداخل صعبًا على النموذج.")
+     if(s.options.ultraTrack) Hint(if(s.options.smart && s.options.quality>0) "المراجعة الإضافية للفجوات والأسطر المشكوك فيها فقط. اختر Cohere Nano للمراجعة الخفيفة." else "تنكتب الكلمة الجديدة إذا سمعتها قراءتان. الكلام الخافت جدًا أو المتداخل قد يظل صعبًا.")
     }
     if(Models.isParakeet(s.selectedModel)) Toggle("استعادة الكلمات القصيرة","يفحص الفجوات بدقة أعلى ويستغرق وقتاً أطول.",s.options.deepRecovery && s.options.gapFill && s.options.secondPass && s.options.vad && s.options.recoverySeconds>0 && s.options.quality>0,!s.running) { v ->
      Sessions.update { st -> st.copy(options=if(v) st.options.copy(deepRecovery=true,quality=2,vad=true,gapFill=true,secondPass=true,recoverySeconds=maxOf(20,st.options.recoverySeconds)) else st.options.copy(deepRecovery=false)) }
@@ -2659,7 +2659,7 @@ private fun highlightDoubt(c: Cue, color: Color) = buildAnnotatedString {
      2 -> "للهمس والصوت الواطي. المرور الثاني يرجع أيضاً لما صوته أعلى بوضوح من الخلفية."
      else -> "إذا ضاع كلام خافت ارفعها إلى «عالية» أو «عالية جداً»."
     })
-    Toggle("لا تتخطَّ أي جزء","يوسّع الفحص بين الجمل، وقد يستبعد الفجوات الهادئة جداً. مع Ultra استخدم «قراءة المسار كاملًا» في شاشة التفريغ لتغطية كل الوقت.",o.keepAll,enabled) { v -> set { it.copy(keepAll=v) } }
+    Toggle("لا تتخطَّ أي جزء","يوسّع الفحص بين الجمل، وقد يستبعد الفجوات الهادئة جداً. مع Ultra الأفضل «قراءة المسار كاملًا» في شاشة التفريغ.",o.keepAll,enabled) { v -> set { it.copy(keepAll=v) } }
    }
    Toggle("ضبط التوقيت على الكلام","يقصّ بداية ونهاية كل مقطع على حدود الكلام المكتشف، أو على ارتفاع الصوت حيث لم يُكتشف كلام، فلا تظهر الترجمة قبل الكلام أو تبقى بعده.",o.snap,enabled) { v -> set { it.copy(snap=v) } }
    Text("أقصى طول للسطر",style=MaterialTheme.typography.bodyMedium)

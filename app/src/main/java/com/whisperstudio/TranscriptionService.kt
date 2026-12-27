@@ -103,6 +103,8 @@ class TranscriptionService : Service() {
     /** Speech that got no words in this run (from the engine), for «كلام ممكن ضايع». */
     private val holesFound = java.util.Collections.synchronizedList(mutableListOf<Missed>())
     @Volatile private var gapAdded = 0
+    /** Full track: what comparing the readings changed in this run. */
+    @Volatile private var trackNote: String? = null
     private var diagnose: LongArray? = null
     @Volatile private var diagnosisReport: String? = null
     /** The run was started for [ranges] (refinement or a picked stretch), not a whole file. */
@@ -178,7 +180,7 @@ class TranscriptionService : Service() {
         if (diagnose != null) { ranges = null; refineRun = false; region = false }
         diagnosisReport = null
         speakerNote = null; smartNote = null; smartPhase = false; mainDone = false; offsetMs = 0L
-        gapsFound.clear(); gapNote = null; gapAdded = 0; dialogueNote = null
+        gapsFound.clear(); gapNote = null; gapAdded = 0; trackNote = null; dialogueNote = null
         refined.clear()
         emitted = BooleanArray((ranges?.size ?: 0) / 2)
         suggested = 0
@@ -319,7 +321,7 @@ class TranscriptionService : Service() {
                                 status = "ما لقيت كلام في الملف. إذا فيه كلام واطي: ارفع الحساسية أو فعّل «لا تتخطَّ أي جزء» وأعد التفريغ.")
                             error != null -> it.copy(running = false, status = "فشل التفريغ: ${error.message.orEmpty()}", resumeMs = resume)
                             else -> it.copy(running = false, progress = 100, status = "اكتمل · ${it.cues.size} مقطع" + (if (gapAdded > 0) " · $gapAdded اقتراح لسد الثغرات" else "") + (if (smartAdded > 0) " · $smartAdded اقتراح من التفريغ الذكي" else "") + " · ${elapsed()}",
-                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), if(it.options.readsTrack(it.selectedModel)) "Ultra · قراءة المسار كاملًا · فحص الفجوات وحدود الكلام" else null, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
+                                report = listOfNotNull(Reports.of(it.cues, lastNativeStatus, it.options), AdaptiveLanguage.summary(it.cues), trackNote, voices, npuNote, dialogueNote, overlapNote, speakerNote, gapNote, smartNote, memoryNote).joinToString("\n"))
                         }
                     }
                     // Queue: each file's result is kept for the list; a failed file does not stop the
@@ -522,7 +524,8 @@ class TranscriptionService : Service() {
 
             mainDone = !cancelled.get() && !refineRun
             if (mainDone && ranges == null) Sessions.setMissed(holesFound.toList(), append = resumeMs > 0)
-            if (mainDone && ((o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel)) || o.readsTrack(session.selectedModel))) offerGaps(o)
+            // With the full track, gap fill runs only when the recovery of short words is on too.
+            if (mainDone && o.quality>0 && o.gapFill && Models.isParakeet(session.selectedModel) && (!o.readsTrack(session.selectedModel) || o.deepRecovery)) offerGaps(o)
             val hot=getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
             if (mainDone && Models.isParakeet(model.name) &&
                 ((o.smart && smartModel == null && holesFound.isNotEmpty()) || o.languages.any { it !in Models.parakeetLanguages } && smartModel == null))
@@ -812,6 +815,7 @@ class TranscriptionService : Service() {
                                     primary+=Cue(startMs=start,endMs=end,text=line,words=if(wordTimes.size==tokens.size*2) wordTimes.map { (it-start).toInt().coerceAtLeast(0) } else emptyList())
                                     if(wordTimes.size==tokens.size*2) tokens.forEachIndexed { k,w -> timed+=RecognitionScore.Word(wordTimes[k*2].toLong(),wordTimes[k*2+1].toLong(),w) }
                                 }
+                                override fun onRewrite(from: Long, changed: Int) { primary.clear(); timed.clear() }
                                 override fun onGap(start: Long,end: Long,utf8: ByteArray,confidence: ByteArray,wordTimes: IntArray,language:String) {
                                     extra+=Gap(start,end,Speakers.words(utf8.toString(Charsets.UTF_8)),wordTimes.map { it.toLong() },confidence.map { it.toInt() })
                                 }
@@ -906,10 +910,15 @@ class TranscriptionService : Service() {
             Sessions.addBatch(batch)
             batch.clear()
         }
+        // Full track: the cues of the compared readings wait here until all of them are in.
+        var rewriteFrom = -1L; var rewriteWords = 0
+        val rewritten = mutableListOf<Cue>()
         try {
             runRecognizer(
                 model.absolutePath, pcm.absolutePath, detector, settings.gpu, settings.vad,
-                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null), settings.quality,
+                settings.sensitivity, settings.engineFlags(forced = region, gaps = ranges == null && Models.isParakeet(session.selectedModel), holes = ranges == null),
+                // The full track was measured with the careful windows (wider margins around speech).
+                if (ranges == null && settings.quality == 1 && settings.readsTrack(session.selectedModel)) 2 else settings.quality,
                 if (Models.isEnglishOnly(session.selectedModel)) "en" else if(settings.language in setOf("multi","auto")) "multi" else settings.language,
                 settings.threads, settings.maxChars, settings.lines, settings.snap, settings.quality>0 && settings.vad && settings.secondPass, resumeMs,
                 settings.translate && !Models.isEnglishOnly(session.selectedModel), settings.prompt,
@@ -933,7 +942,7 @@ class TranscriptionService : Service() {
                         val timing = if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it], wordTimes[2 * it + 1]) }.map { (it - clipStart).toInt().coerceIn(0, span) } else emptyList()
                         val localLang = if (Models.isParakeet(session.selectedModel)) AdaptiveLanguage.detect(raw) else language
                         val cue = Cue(startMs = start, endMs = end, text = text, doubt = doubt, lang = localLang, words = timing)
-                        if (ranges != null) refined += cue else batch += cue
+                        if (ranges != null) refined += cue else if (rewriteFrom >= 0) rewritten += cue else batch += cue
                     }
                     override fun onGap(clipStart: Long, clipEnd: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String) {
                         val raw = utf8.toString(Charsets.UTF_8).trim()
@@ -946,6 +955,10 @@ class TranscriptionService : Service() {
                         gapsFound += Gap(clipStart + offsetMs, clipEnd + offsetMs, words,
                             if (map != null && wordTimes.size == rawCount * 2) map.flatMap { listOf(wordTimes[2 * it] + offsetMs, wordTimes[2 * it + 1] + offsetMs) } else emptyList(),
                             if (map != null && confidence.size == rawCount) map.map { confidence[it].toInt() } else emptyList())
+                    }
+                    override fun onRewrite(from: Long, changed: Int) {
+                        flush()
+                        rewriteFrom = from + offsetMs; rewriteWords = changed; rewritten.clear()
                     }
                     override fun onHole(start: Long, end: Long, sure: Int) {
                         if (ranges == null) holesFound += Missed(start + offsetMs, end + offsetMs, sure.coerceIn(0, 100))
@@ -962,6 +975,11 @@ class TranscriptionService : Service() {
                     }
                 }
             )
+            if (ranges == null && settings.readsTrack(session.selectedModel) && !cancelled.get() && !destroyed) {
+                flush()
+                trackNote = if (rewriteFrom >= 0 && Sessions.rewrite(rewriteFrom, rewritten)) "قراءة المسار كاملًا: قورنت القراءات وتعدّل $rewriteWords كلمة. زر ↶ يرجّع القراءة الأولى."
+                    else "قراءة المسار كاملًا: قورنت القراءات وما احتاج النص تعديلًا."
+            }
         } finally {
             flush()
         }

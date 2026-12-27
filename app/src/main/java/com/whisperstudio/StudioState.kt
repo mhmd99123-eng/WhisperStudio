@@ -253,7 +253,21 @@ object Srt {
  }
 }
 
-class StudioApp : Application() { override fun onCreate() { super.onCreate(); CrashLog.install(this); Sessions.init(this); Models.init(this); BurnStyles.init(this)
+object FullTrack {
+ /** The cues from [from] on give way to [fresh]; null when [fresh] is clearly incomplete (never
+  * trade a good transcript for less of it). */
+ fun replace(old: List<Cue>, from: Long, fresh: List<Cue>): List<Cue>? {
+  fun words(list: List<Cue>) = list.sumOf { Speakers.words(it.text).size }
+  val (kept, replaced) = old.partition { it.startMs < from }
+  if (fresh.isEmpty() || words(fresh) * 10 < words(replaced) * 8) return null
+  return (kept + fresh).sortedBy(Cue::startMs)
+ }
+}
+
+class StudioApp : Application() { override fun onCreate() { super.onCreate(); CrashLog.install(this)
+ // Left by 2.39 (Whisper on the chip, withdrawn): about 1.6 GB each.
+ Thread { listOf("turbo-sm8550-239","full-sm8550-239","turbo-import").forEach { java.io.File(noBackupFilesDir,it).deleteRecursively() }; java.io.File(filesDir,"whisper_chip_phase").delete() }.start()
+ Sessions.init(this); Models.init(this); BurnStyles.init(this)
  // The previous process was closed by Android 17 over its memory limit: say so, and do not resume on its own.
  if (MemoryWatch.newLimiterExit(this) != null) { MemoryWatch.closedForMemory = true; Sessions.update { it.copy(running = false, status = MemoryWatch.CLOSED_MESSAGE) } }
 } }
@@ -416,6 +430,12 @@ object Sessions {
    it.copy(cues = if ((it.cues.lastOrNull()?.startMs ?: 0L) <= valid.first().startMs) merged
                  else merged.sortedBy(Cue::startMs))
   }
+ }
+ /** Full track: the compared readings take the place of the first one's cues (one undo step). */
+ fun rewrite(from: Long, fresh: List<Cue>): Boolean {
+  var done=false
+  edit { old -> FullTrack.replace(old,from,fresh.filter(Srt::validate))?.also { done=true } ?: old }
+  return done
  }
  /** Replaces the cues inside [ranges] (ms pairs) with re-transcribed ones; undoable. */
  fun replaceRanges(ranges: LongArray, fresh: List<Cue>) { edit { cues ->
@@ -746,6 +766,9 @@ object NativeEngine {
   fun onSegment(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
   /** Gap fill: words heard in speech that got no words (same layout as [onSegment]); a suggestion, not a cue. */
   fun onGap(start: Long, end: Long, utf8: ByteArray, confidence: ByteArray, wordTimes: IntArray, language: String)
+  /** Full track: the readings were compared; the cues that follow (onSegment) replace every cue
+   * from [from] ms on. [changed]: how many words differ from the first reading. */
+  fun onRewrite(from: Long, changed: Int) {}
   /** Speech that still got no words after the run (ms), and how sure Silero is of it (0-100). */
   fun onHole(start: Long, end: Long, sure: Int) {}
   fun onProgress(percent: Int, message: String)
