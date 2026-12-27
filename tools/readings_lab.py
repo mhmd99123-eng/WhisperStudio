@@ -9,9 +9,10 @@ out = {"recordings": [{k: r[k] for k in ("name", "seconds", "refs", "sounds")} f
 args = sys.argv[6:]
 for spec in [a for a in args if a != "--engine"]:
     name, rest = spec.split("=", 1); harness, settings = rest.split(":", 1); rows = []
+    env = dict(__import__("os").environ, **dict(x.split("=") for x in settings.split(",") if x.startswith("WS_")))
     for r in recs:
         t = time.time()
-        p = subprocess.run(["/usr/bin/time", "-f", "RSS %M", harness, model, r["pcm"], vad, "threads=4"] + settings.split(","), capture_output=True, text=True, errors="replace")
+        p = subprocess.run(["/usr/bin/time", "-f", "RSS %M", harness, model, r["pcm"], vad, "threads=4"] + [x for x in settings.split(",") if not x.startswith("WS_")], env=env, capture_output=True, text=True, errors="replace")
         items = [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")]
         rss = [int(l.split()[-1]) for l in p.stderr.splitlines() if l.startswith("RSS ")]
         rows.append({"items": items, "sec": round(time.time() - t, 2), "rss": rss[0] if rss else 0, "rc": p.returncode})

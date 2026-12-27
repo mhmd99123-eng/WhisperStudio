@@ -10,7 +10,7 @@ permissions:
 jobs:
  read:
   runs-on: ubuntu-latest
-  timeout-minutes: 60
+  timeout-minutes: 100
   strategy:
    fail-fast: false
    matrix:
@@ -38,7 +38,12 @@ jobs:
       else python3 tools/engine_eval.py /tmp/ls/LibriSpeech/test-other x x --head x --sentences 10 --seed $1 $extra --dump /tmp/rec.json; fi
       H=/tmp/head/engine-harness
       python3 tools/readings_lab.py /tmp/rec.json /tmp/m/ggml-parakeet-ultra-q8_0.bin /tmp/m/silero.bin - - \
-       --engine default=$H:sensitivity=1,enhance=1,quality=1,second=1,adaptive=1 \
-        deep=$H:sensitivity=1,enhance=513,quality=2,second=1,adaptive=1 \
-        full=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1 \
-        fulldeep=$H:sensitivity=1,enhance=1537,quality=2,second=1,adaptive=1
+       --engine \
+        f1=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1,WS_FT_PAD=.3 \
+        f2=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6 \
+        f3=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GAP=1,WS_FT_LEN=20 \
+        f4=$H:sensitivity=1,enhance=1025,quality=2,second=1,adaptive=1,WS_FT_PAD=.3,WS_FT_GAP=1,WS_FT_LEN=9 \
+        f5=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1 \
+        f6=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_GRID=20 \
+        f7=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_SURE=1.1 \
+        f8=$H:sensitivity=1,enhance=1025,quality=1,second=1,adaptive=1,WS_FT_PAD=.6,WS_FT_DROP=.7

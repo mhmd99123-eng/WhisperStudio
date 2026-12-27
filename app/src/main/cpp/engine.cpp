@@ -1003,6 +1003,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
   // quiet voices raised, only where the first two differ: elsewhere it could not change anything.
   if (pk && ultraTrack && !cancelled) {
    firstHalf = false;
+   static const float gridSeconds = studio::tuned("WS_FT_GRID", 13.f), sureEnough = studio::tuned("WS_FT_SURE", 0.85f),
+    otherPad = studio::tuned("WS_FT_PAD", 0.f), otherGap = studio::tuned("WS_FT_GAP", 3.f), otherLength = studio::tuned("WS_FT_LEN", 14.f), dropBelow = studio::tuned("WS_FT_DROP", 0.5f);
    b.kept = nullptr;
    const jmethodID rewrite = env->GetMethodID(cls, "onRewrite", "(JI)V");
    if (!rewrite && env->ExceptionCheck()) env->ExceptionClear();
@@ -1038,10 +1040,10 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    };
    std::vector<studio::SpeechWindow> grid;
    for (size_t a = from; a < total;) {
-    size_t z = std::min(total, a + size_t(13 * 16000));
+    size_t z = std::min(total, a + size_t(gridSeconds * 16000));
     if (z < total) { z = studio::quietest_point(audio.data, z - 2 * 16000, z); if (total - z < 16000) z = total; }
     const auto written = wordsIn(firstReading, a, z);
-    const bool unsure = std::any_of(written.begin(), written.end(), [](const studio::Word &w) { return w.p < 0.85f; });
+    const bool unsure = std::any_of(written.begin(), written.end(), [](const studio::Word &w) { return w.p < sureEnough; });
     if (unsure || studio::speech_coverage(silentSpeech, static_cast<long long>(a), static_cast<long long>(z)) > 0) grid.push_back({a, z, true});
     a = z;
    }
@@ -1064,7 +1066,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
      for (size_t i = 0; i < one.size(); ++i) if (studio::opinion_key(one[i].text) != studio::opinion_key(two[i].text)) return true;
      return false;
     };
-    for (const auto &w : windows) if (studio::speech_coverage(grid, static_cast<long long>(w.start), static_cast<long long>(w.end)) > 0 && differs(w.start, w.end)) again.push_back(w);
+    // Its own windows: read in the same ones, it repeats the first reading's mistakes.
+    const auto others = otherPad > 0 && !padded.empty() ? studio::pack_windows(audio.data, total, padded, size_t(otherPad * 16000), size_t(otherGap * 16000), size_t(otherLength * 16000)) : windows;
+    for (const auto &w : others) if (w.end > from && studio::speech_coverage(grid, static_cast<long long>(w.start), static_cast<long long>(w.end)) > 0 && differs(w.start, w.end)) again.push_back(w);
     const auto already = studio::merge_ranges(wordSpans, 0);
     std::vector<studio::SpeechWindow> outside;
     for (const auto &w : around) if (studio::speech_coverage(windows, w.start, std::max(w.end, w.start + 1)) < 0.5 && studio::speech_coverage(already, w.start, std::max(w.end, w.start + 1)) < 0.5)
@@ -1081,7 +1085,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_whisperstudio_NativeEngine_transcribe
    }
    if (!cancelled) {
     std::stable_sort(raised.begin(), raised.end(), byStart);
-    const auto opinion = studio::compare_readings(firstReading, around, raised);
+    const auto opinion = studio::compare_readings(firstReading, around, raised, {0.6f, 0.8f, 0.8f, dropBelow});
     const int touched = opinion.added + opinion.changed + opinion.dropped;
     if(trace.active()) trace.notes << "المسار كامل · أضيف " << opinion.added << " · صُحح " << opinion.changed << " · حُذف " << opinion.dropped << "\n";
     if (rewrite && touched > 0 && !opinion.words.empty()) {
