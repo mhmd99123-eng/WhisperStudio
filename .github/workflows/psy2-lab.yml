@@ -45,7 +45,7 @@ jobs:
       echo "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3  /tmp/co.tar.bz2" | sha256sum -c -
       tar -xjf /tmp/co.tar.bz2 -C /tmp/co --strip-components=1
       git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
-      sed -i 's/\(PARAKEET_HPARAM_N_VOCAB, *\)8192/\18202/' src/parakeet.cpp; git diff --stat; git diff | grep 8202
+      sed -i 's/\(PARAKEET_HPARAM_N_VOCAB, *\)8192/\18202/' src/parakeet-arch.h; git diff --stat; git diff | grep 8202
       cd "$GITHUB_WORKSPACE"; cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null; cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -D /tmp
       curl -sfL -o /tmp/ggml-parakeet-v3-q8_0.bin https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
