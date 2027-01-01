@@ -1,0 +1,52 @@
+name: Psy2 probe
+# Test branch only: looks inside TranscribePsy2-0.6B and builds the Cohere reader used by the measurement.
+on:
+ push:
+  paths: ['.github/workflows/psy2-probe.yml']
+permissions:
+ contents: read
+jobs:
+ library:
+  runs-on: ubuntu-latest
+  timeout-minutes: 90
+  steps:
+   - uses: actions/setup-python@v5
+     with:
+      python-version: '3.12'
+   - run: |
+      git clone -q --filter=blob:none https://github.com/k2-fsa/sherpa-onnx.git /tmp/so && cd /tmp/so && git checkout -q 37c91a1
+      pip install -q setuptools wheel cmake; export SHERPA_ONNX_MAKE_ARGS="-j4"
+      python3 setup.py -q bdist_wheel > /tmp/b.log 2>&1 || { tail -40 /tmp/b.log; exit 1; }; ls -la dist
+   - uses: actions/upload-artifact@v4
+     with:
+      name: sherpa-wheel
+      path: /tmp/so/dist/*.whl
+      retention-days: 14
+ probe:
+  runs-on: ubuntu-latest
+  timeout-minutes: 40
+  steps:
+   - run: |
+      pip install -q torch --index-url https://download.pytorch.org/whl/cpu; pip install -q pyyaml numpy
+      curl -sf https://huggingface.co/api/models/qvac/TranscribePsy2-0.6B | python3 -c "import json,sys; d=json.load(sys.stdin); print('revision',d['sha'],d['lastModified']); [print(s['rfilename']) for s in d['siblings']]"
+      cd /tmp; B=https://huggingface.co/qvac/TranscribePsy2-0.6B/resolve/main
+      curl -sfL -O $B/transcribepsy2.py; curl -sfL -o p.nemo $B/TranscribePsy2-0.6B.nemo; sha256sum p.nemo
+      echo ==== LOADER; cat transcribepsy2.py
+      echo ==== TAR; tar -tvf p.nemo; mkdir x; tar -xf p.nemo -C x
+      cat > i.py <<'P'
+      import torch, yaml, glob, collections
+      c=yaml.safe_load(open(glob.glob('x/**/model_config.yaml',recursive=True)[0]))
+      def cut(v):
+          if isinstance(v,dict): return {k:cut(w) for k,w in v.items() if k not in('train_ds','validation_ds','test_ds')}
+          if isinstance(v,list) and len(v)>12: return [len(v),v[:3],v[-14:]]
+          return v
+      print(yaml.safe_dump(cut(c),allow_unicode=True)[:9000])
+      s=torch.load(glob.glob('x/**/model_weights.ckpt',recursive=True)[0],map_location='cpu',weights_only=True); s=s.get('state_dict',s)
+      print(len(s)); g=collections.Counter()
+      for k,v in s.items():
+          if '.layers.' in k and '.layers.0.' not in k: g[k.split('.layers.')[0]]+=1; continue
+          print(k,tuple(v.shape),v.dtype)
+      print(g)
+      P
+      python3 i.py
+      for f in $(find x -name '*.vocab'); do echo $f; wc -l $f; tail -14 $f; done
