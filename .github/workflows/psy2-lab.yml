@@ -7,34 +7,7 @@ permissions:
  contents: read
  actions: read
 jobs:
- convert:
-  runs-on: ubuntu-latest
-  timeout-minutes: 60
-  steps:
-   - run: |
-      pip install -q torch --index-url https://download.pytorch.org/whl/cpu; pip install -q numpy pyyaml
-      git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
-      cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF > /dev/null; cmake --build build --target parakeet-quantize -j 4 > /dev/null
-      mkdir -p /tmp/m/x; cd /tmp/m
-      curl -sfL -o p.nemo https://huggingface.co/qvac/TranscribePsy2-0.6B/resolve/262713ce81f8284619a16847a53c98554b07ee4c/TranscribePsy2-0.6B.nemo
-      echo "d6cf872099bfaab732c62c071d8efcda275ce46819d5a8e9c6c5f5030491bccc  p.nemo" | sha256sum -c -
-      tar -xf p.nemo -C x; rm p.nemo
-      python3 - <<'P'
-      import torch
-      f='x/model_weights.ckpt'; s=torch.load(f,map_location='cpu',weights_only=True)
-      k=[n for n in s if n.startswith('clean_mode.')]; [s.pop(n) for n in k]; print('verbatim: removed',len(k),'kept',len(s)); torch.save(s,f)
-      P
-      tar -cf v.nemo -C x .; rm -r x
-      python3 /tmp/wcpp/models/convert-parakeet-to-ggml.py --model v.nemo --out-dir . --use-f32 --out-name f32.bin | grep -iv '^processing\|reshaped'
-      rm v.nemo; /tmp/wcpp/build/bin/parakeet-quantize f32.bin ggml-parakeet-psy2-q8_0.bin q8_0 | tail -5; rm f32.bin; ls -l; sha256sum ggml-parakeet-psy2-q8_0.bin
-   - uses: actions/upload-artifact@v4
-     with:
-      name: psy2-model
-      path: /tmp/m/ggml-parakeet-psy2-q8_0.bin
-      compression-level: 0
-      retention-days: 14
  read:
-  needs: convert
   runs-on: ubuntu-latest
   timeout-minutes: 120
   strategy:
@@ -60,6 +33,8 @@ jobs:
      with:
       name: psy2-model
       path: /tmp/psy2
+      run-id: 53124178642
+      github-token: ${{ github.token }}
    - name: Prepare
      env:
       GH_TOKEN: ${{ github.token }}
@@ -70,6 +45,7 @@ jobs:
       echo "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3  /tmp/co.tar.bz2" | sha256sum -c -
       tar -xjf /tmp/co.tar.bz2 -C /tmp/co --strip-components=1
       git clone -q https://github.com/ggml-org/whisper.cpp.git /tmp/wcpp && cd /tmp/wcpp && git checkout -q d1be6fde11ac6e0407606b4e42fe72d34add8037
+      sed -i 's/\(PARAKEET_HPARAM_N_VOCAB, *\)8192/\18202/' src/parakeet.cpp; git diff --stat; git diff | grep 8202
       cd "$GITHUB_WORKSPACE"; cmake -S tools/engine_harness -B /tmp/head -DWHISPER_DIR=/tmp/wcpp > /dev/null; cmake --build /tmp/head --target engine-harness -j 4 > /dev/null
       gh release download models -R "$GITHUB_REPOSITORY" -p ggml-parakeet-ultra-q8_0.bin -D /tmp
       curl -sfL -o /tmp/ggml-parakeet-v3-q8_0.bin https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q8_0.bin
